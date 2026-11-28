@@ -5,6 +5,7 @@ description = "闲鱼自动回复系统 - WebSocket服务"
 requires-python = ">=3.11"
 
 dependencies = [
+    "email-validator>=2.1.0",
     "fastapi>=0.104.0",
     "uvicorn[standard]>=0.24.0",
     "sqlalchemy>=2.0.0",
