@@ -5,18 +5,17 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
-from loguru import logger
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
-from app.services.search import search_xianyu_items
-from app.api.deps import get_db_session as get_db
-from common.models import User
+from app.services.websocket_client import websocket_client
+from common.schemas.browser_search import ItemBrowserSearchRequest
 from common.schemas.common import ApiResponse
+from common.utils.rate_limit_message import normalize_rate_limit_message
 
 router = APIRouter(prefix="/search", tags=["商品搜索"])
+legacy_items_router = APIRouter(prefix="/items", tags=["items"])
 
 
 class ItemSearchRequest(BaseModel):
@@ -29,55 +28,53 @@ class ItemSearchRequest(BaseModel):
 @router.post("/items")
 async def search_items(
     request: ItemSearchRequest,
-    current_user: User = Depends(deps.get_current_active_user),
-    db: AsyncSession = Depends(get_db),
+    http_request: Request,
+    user_id: int = Depends(deps.get_browser_search_user_id),
 ) -> ApiResponse:
-    """
-    搜索闲鱼商品
-    
-    使用Playwright进行商品搜索，支持自动处理滑块验证
-    """
-    try:
-        logger.info(
-            f"用户 {current_user.id} 搜索商品: keyword={request.keyword}, "
-            f"page={request.page}, page_size={request.page_size}"
-        )
-        
-        # 调用搜索服务
-        result = await search_xianyu_items(
-            keyword=request.keyword,
-            page=request.page,
-            page_size=request.page_size,
-            db_session=db
-        )
-        
-        # 检查是否有错误
-        if result.get("error"):
-            logger.error(f"商品搜索失败: {result['error']}")
-            return ApiResponse(
-                success=False,
-                message=result["error"],
-            )
-        
-        items = result.get("items", [])
-        total = result.get("total", 0)
-        
-        logger.info(f"商品搜索成功: 找到 {total} 个商品")
-        
+    """使用登录用户的闲鱼账号搜索商品，返回现有分页字段。"""
+    result = await websocket_client.search_items(
+        ItemBrowserSearchRequest(user_id=user_id, keyword=request.keyword, page=request.page),
+        http_request,
+    )
+    if not result.success:
         return ApiResponse(
-            success=True,
-            message="搜索成功",
-            data={
-                "items": items,
-                "total": total,
-                "page": request.page,
-                "page_size": request.page_size,
-            }
+            success=False, code=result.code,
+            message=normalize_rate_limit_message(result.message, result.code),
         )
-        
-    except Exception as e:
-        logger.exception(f"商品搜索异常: {str(e)}")
-        return ApiResponse(
-            success=False,
-            message=f"搜索失败: {str(e)}",
-        )
+    return ApiResponse(
+        success=True,
+        message="搜索成功",
+        data={
+            "items": result.data["items"],
+            "total": result.data["total"],
+            "page": request.page,
+            "page_size": request.page_size,
+        },
+    )
+
+
+class LegacyItemSearchRequest(BaseModel):
+    """旧版商品搜索页请求。"""
+
+    keyword: str
+    page: int = 1
+    page_size: int = 20
+
+
+@legacy_items_router.post("/search", operation_id="search_items_api_v1_items_search_post")
+async def search_legacy_items(
+    request: LegacyItemSearchRequest,
+    http_request: Request,
+    user_id: int = Depends(deps.get_browser_search_user_id),
+) -> dict:
+    """委托搜索并返回旧版商品搜索页使用的列表结构。"""
+    result = await websocket_client.search_items(
+        ItemBrowserSearchRequest(user_id=user_id, keyword=request.keyword, page=max(1, request.page)),
+        http_request,
+    )
+    if not result.success:
+        return {
+            "success": False, "data": [],
+            "error": normalize_rate_limit_message(result.message, result.code),
+        }
+    return {"success": True, "data": result.data["items"], "total": result.data["total"]}

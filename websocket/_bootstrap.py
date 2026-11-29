@@ -27,7 +27,7 @@ from loguru import logger
 
 from app.core.config import get_settings
 from app.core.error_handlers import setup_error_handlers
-from app.api.routes import cookies_refresh, internal, password_login
+from app.api.routes import browser_search, cookies_refresh, internal, password_login
 from app.services.account_startup import AccountStartup
 from app.services.service_health import check_database_connection
 from app.services.xianyu.cookie_manager import get_manager
@@ -155,6 +155,7 @@ setup_error_handlers(app)
 # 挂载API路由
 app.include_router(internal.router)
 app.include_router(cookies_refresh.router)
+app.include_router(browser_search.router)
 app.include_router(password_login.router)
 
 # 开启本进程内浏览器续期执行：所有浏览器续期（含 scheduler / backend-web 的 HTTP 委托）

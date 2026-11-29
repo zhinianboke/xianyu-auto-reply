@@ -67,6 +67,16 @@ async def get_current_active_user(current_user: User = Depends(get_current_user)
     return current_user
 
 
+async def get_browser_search_user_id(
+    current_user: User = Depends(get_current_active_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> int:
+    """提取已认证用户 ID，并在等待远程浏览器前归还只读鉴权连接。"""
+    user_id = current_user.id
+    await session.close()
+    return user_id
+
+
 async def get_current_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
     """获取当前管理员用户"""
     if current_user.role != UserRole.ADMIN:

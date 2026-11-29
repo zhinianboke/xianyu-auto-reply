@@ -1,4 +1,6 @@
 import { del, get, post } from '@/utils/request'
+import { ApiBusinessError } from '@/utils/apiError'
+import type { ApiResponse } from '@/types'
 
 const PREFIX = '/api/v1/goofish/crawler'
 
@@ -59,17 +61,21 @@ export const createGoofishCrawlJob = async (
   return post(`${PREFIX}/jobs`, payload)
 }
 
-export const startGoofishCrawlJob = async (jobId: number): Promise<{ success: boolean }> => {
-  return post(`${PREFIX}/jobs/${jobId}/start`)
+const changeGoofishCrawlJobState = async (jobId: number, action: 'start' | 'stop'): Promise<ApiResponse> => {
+  const response = await post<ApiResponse>(`${PREFIX}/jobs/${jobId}/${action}`)
+  if (!response.success) {
+    throw new ApiBusinessError(response.message || (action === 'start' ? '启动失败' : '停止失败'), response.code)
+  }
+  return response
 }
 
-export const stopGoofishCrawlJob = async (jobId: number): Promise<{ success: boolean }> => {
-  return post(`${PREFIX}/jobs/${jobId}/stop`)
-}
+export const startGoofishCrawlJob = (jobId: number) => changeGoofishCrawlJobState(jobId, 'start')
+
+export const stopGoofishCrawlJob = (jobId: number) => changeGoofishCrawlJobState(jobId, 'stop')
 
 export const runOnceGoofishCrawlJob = async (
   jobId: number,
-): Promise<{ success: boolean; upserted: number; total: number; error?: string }> => {
+): Promise<{ success: boolean; upserted: number; total: number; error?: string; message?: string }> => {
   return post(`${PREFIX}/jobs/${jobId}/run-once`)
 }
 

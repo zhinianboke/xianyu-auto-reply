@@ -6,20 +6,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import random
-import socket
-from typing import Any, Optional
+from typing import Optional
 
 from loguru import logger
 
-try:
-    from playwright.async_api import Page, BrowserContext
-    PLAYWRIGHT_AVAILABLE = True
-except ImportError:
-    PLAYWRIGHT_AVAILABLE = False
-    Page = Any
-    BrowserContext = Any
+from playwright.async_api import Page
 
 
 class SliderHandler:
@@ -46,9 +38,6 @@ class SliderHandler:
         '#nocaptcha .button', '#nocaptcha .scratch-captcha-slider .button',
         '.button'
     ]
-
-    def __init__(self, user_id: str = "default"):
-        self.user_id = user_id
 
     async def detect_slider(self, page: Page) -> tuple[bool, Optional[str]]:
         """检测页面是否有滑块验证"""
@@ -93,7 +82,7 @@ class SliderHandler:
                             except Exception:
                                 continue
                 except Exception as e:
-                    logger.debug(f"检查iframe时出错: {e}")
+                    logger.warning(f"检查iframe时出错: {e}")
 
             # 如果找到元素但不可见，仍然尝试处理
             if found_elements:
@@ -120,87 +109,6 @@ class SliderHandler:
             return has_scratch_features
 
         return False
-
-    async def handle_scratch_captcha_manual(
-        self,
-        page: Page,
-        max_retries: int = 3,
-        wait_for_completion: bool = True
-    ) -> bool | str:
-        """人工处理刮刮乐滑块（远程控制）"""
-        logger.warning("=" * 60)
-        logger.warning("🎨 检测到刮刮乐验证，需要人工处理！")
-        logger.warning("=" * 60)
-
-        try:
-            from app.utils.captcha_remote_control import captcha_controller
-
-            # 创建远程控制会话
-            logger.warning(f"🌐 启动远程控制会话: {self.user_id}")
-            await captcha_controller.create_session(self.user_id, page)
-
-            # 获取控制页面URL
-            local_ip = self._get_server_ip()
-            control_url = f"http://{local_ip}:8000/api/captcha/control/{self.user_id}"
-
-            logger.warning("=" * 60)
-            logger.warning(f"🌐 远程控制已启动！")
-            logger.warning(f"📱 请访问以下网址进行验证：")
-            logger.warning(f"   {control_url}")
-            logger.warning("=" * 60)
-
-            if not wait_for_completion:
-                logger.warning("⚠️ 不等待验证完成，立即返回给前端处理")
-                return 'need_captcha'
-
-            # 等待用户完成验证
-            logger.warning("⏳ 等待用户通过网页完成验证...")
-            max_wait_time = 90
-            check_interval = 1
-            elapsed_time = 0
-
-            while elapsed_time < max_wait_time:
-                await asyncio.sleep(check_interval)
-                elapsed_time += check_interval
-
-                if captcha_controller.is_completed(self.user_id):
-                    logger.success("✅ 远程验证成功！")
-                    await captcha_controller.close_session(self.user_id)
-                    return True
-
-                if elapsed_time % 10 == 0:
-                    logger.info(f"⏳ 仍在等待...已等待 {elapsed_time} 秒")
-
-            logger.error(f"❌ 远程验证超时（{max_wait_time}秒）")
-            await captcha_controller.close_session(self.user_id)
-            return False
-
-        except Exception as e:
-            logger.error(f"远程控制启动失败: {e}")
-            return False
-
-    def _get_server_ip(self) -> str:
-        """获取服务器IP"""
-        local_ip = os.getenv('SERVER_HOST') or os.getenv('PUBLIC_IP')
-
-        if not local_ip:
-            try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                s.connect(("8.8.8.8", 80))
-                local_ip = s.getsockname()[0]
-                s.close()
-
-                if local_ip.startswith('172.') or local_ip.startswith('10.'):
-                    logger.warning(f"⚠️ 检测到Docker内网IP: {local_ip}")
-                    local_ip = None
-            except Exception:
-                pass
-
-        if not local_ip:
-            local_ip = "localhost"
-            logger.warning("⚠️ 无法获取外网IP，使用 localhost")
-
-        return local_ip
 
     async def handle_scratch_captcha_auto(
         self,
@@ -386,9 +294,7 @@ class SliderHandler:
     async def handle_verification(
         self,
         page: Page,
-        context: Optional[BrowserContext] = None,
         max_retries: int = 5,
-        allow_manual: bool = True,
     ) -> bool:
         """通用滑块验证处理入口"""
         try:
@@ -413,38 +319,11 @@ class SliderHandler:
                 if auto_ok:
                     logger.success("✅ 刮刮乐滑块自动处理成功！")
                     return True
-                if not allow_manual:
-                    logger.error("❌ 刮刮乐滑块自动处理失败（已禁用人工处理）")
-                    return False
-                logger.warning("🧑‍💻 刮刮乐滑块自动处理失败，进入人工处理流程")
-                return await self.handle_scratch_captcha_manual(page, max_retries=3, wait_for_completion=True)
-            else:
-                # 普通滑块使用PlaywrightSliderService处理
-                try:
-                    from app.services.captcha import PlaywrightSliderService
-                    slider_service = PlaywrightSliderService(
-                        user_id=self.user_id,
-                        enable_learning=True,
-                        headless=True
-                    )
-                    slider_service.page = page
-                    slider_service.context = context
+                logger.error("自动验证失败，请确认账号登录状态后重试")
+                return False
 
-                    success = slider_service.solve_slider(max_retries=max_retries)
-
-                    slider_service.page = None
-                    slider_service.context = None
-
-                    if success:
-                        logger.success("✅ 滑块验证成功！")
-                        return True
-                    else:
-                        logger.error("❌ 滑块验证失败")
-                        return False
-
-                except ImportError:
-                    logger.warning("PlaywrightSliderService不可用，尝试自动处理")
-                    return await self.handle_scratch_captcha_auto(page, max_retries)
+            logger.error("商品搜索遇到滑块验证，请确认账号登录状态后重试")
+            return False
 
         except Exception as e:
             logger.error(f"❌ 滑块检测过程异常: {str(e)}")

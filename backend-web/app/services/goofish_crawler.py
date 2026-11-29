@@ -6,18 +6,27 @@ Goofish 定时采集任务管理器
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.service_status_service import health_url, probe_health
+from app.services.websocket_client import websocket_client
 from common.db.session import async_session_maker
 from common.models.goofish_crawl_item import GoofishCrawlItem
 from common.models.goofish_crawl_job import GoofishCrawlJob
-from common.models.xy_account import XYAccount
+from common.schemas.browser_search import (
+    COMPASS_SEARCH_TIMEOUT,
+    INTERACTIVE_SEARCH_TIMEOUT,
+    CompassBrowserSearchRequest,
+)
+from common.utils.async_cleanup import complete_before_cancellation
+from common.utils.time_utils import get_beijing_now_naive
 
 
 @dataclass(frozen=True)
@@ -27,6 +36,7 @@ class GoofishRunOnceResult:
     upserted: int = 0
     total: int = 0
     error: str | None = None
+    code: int | None = None
 
 
 class GoofishCrawlManager:
@@ -45,8 +55,13 @@ class GoofishCrawlManager:
         self.loop = loop
         self.tasks: Dict[int, asyncio.Task] = {}
         self._task_locks: Dict[int, asyncio.Lock] = {}
-        self._lock = asyncio.Lock()
+        self._executing: set[tuple[int, int]] = set()
+        self._execution_tasks: set[asyncio.Task] = set()
+        self._lifecycle_lock = asyncio.Lock()
+        self._closing = False
         self._run_semaphore = asyncio.Semaphore(1)
+        self._websocket_ready = asyncio.Event()
+        self._websocket_start_lock = asyncio.Lock()
     
     @classmethod
     def get_instance(cls, loop: asyncio.AbstractEventLoop | None = None) -> "GoofishCrawlManager":
@@ -80,57 +95,93 @@ class GoofishCrawlManager:
         task = self.tasks.get(job_id)
         return bool(task and not task.done())
     
-    def start_job(self, *, job_id: int) -> None:
-        """启动采集任务"""
-        loop = self._get_loop()
-        loop.create_task(self._start_job_async(job_id=job_id))
-    
-    async def _start_job_async(self, *, job_id: int) -> None:
-        """异步启动采集任务"""
-        lock = self._get_task_lock(job_id)
-        async with lock:
-            # 如果任务已存在，先停止
-            existing = self.tasks.get(job_id)
-            if existing and not existing.done():
-                existing.cancel()
-                try:
-                    await existing
-                except asyncio.CancelledError:
-                    pass
-                except Exception:
-                    pass
-            
-            # 创建新任务
-            loop = self._get_loop()
-            self.tasks[job_id] = loop.create_task(self._job_loop(job_id=job_id))
-    
+    async def start_job(self, *, job_id: int) -> None:
+        """为启用的采集任务注册调度。"""
+        self._ensure_open()
+        async with self._lifecycle_lock:
+            async with self._get_task_lock(job_id):
+                self._start_worker(job_id)
+
+    async def create_job(self, session: AsyncSession, job: GoofishCrawlJob) -> int:
+        """保存新任务并为已启用的任务登记调度，返回任务 ID。"""
+        self._ensure_open()
+        async with self._lifecycle_lock:
+            self._ensure_open()
+            session.add(job)
+            await session.commit()
+            if job.enabled:
+                self._start_worker(job.id)
+            return job.id
+
+    def _ensure_open(self) -> None:
+        """关闭流程开始后，拒绝登记或修改新的采集工作。"""
+        if self._closing:
+            raise RuntimeError("采集任务管理器正在关闭，请稍后重试")
+
+    def _start_worker(self, job_id: int) -> None:
+        """在任务生命周期锁内登记调度，保留已在运行的循环。"""
+        self._ensure_open()
+        if not self.is_running(job_id):
+            self.tasks[job_id] = self._get_loop().create_task(self._job_loop(job_id=job_id))
+
+    async def set_job_enabled(self, *, job_id: int, owner_id: int, enabled: bool) -> bool:
+        """按归属设置任务启停状态，确保持久状态和本进程调度按同一顺序更新。"""
+        self._ensure_open()
+        async with self._lifecycle_lock:
+            self._ensure_open()
+            async with self._get_task_lock(job_id):
+                async with async_session_maker() as session:
+                    statement = select(GoofishCrawlJob).where(
+                        GoofishCrawlJob.id == job_id, GoofishCrawlJob.owner_id == owner_id,
+                    ).with_for_update()
+                    job = (await session.execute(statement)).scalar_one_or_none()
+                    if job is None:
+                        return False
+                    job.enabled = enabled
+                    await session.commit()
+
+                if enabled:
+                    self._start_worker(job_id)
+                else:
+                    await self._stop_worker(job_id)
+                return True
+
     async def stop_job(self, *, job_id: int) -> None:
-        """停止采集任务"""
-        lock = self._get_task_lock(job_id)
-        async with lock:
-            existing = self.tasks.get(job_id)
-            if not existing:
-                return
-            if not existing.done():
-                existing.cancel()
-                try:
-                    await existing
-                except asyncio.CancelledError:
-                    pass
-                except Exception:
-                    pass
-            self.tasks.pop(job_id, None)
-    
+        """停止本进程的调度并等待请求退出，用于服务关闭。"""
+        async with self._get_task_lock(job_id):
+            await self._stop_worker(job_id)
+
+    async def _stop_worker(self, job_id: int) -> None:
+        """在任务生命周期锁内取消调度并等待收尾。"""
+        worker = self.tasks.get(job_id)
+        if worker is None:
+            return
+        if not worker.done():
+            worker.cancel()
+        outcome, = await asyncio.gather(worker, return_exceptions=True)
+        self.tasks.pop(job_id, None)
+        if isinstance(outcome, Exception):
+            logger.opt(exception=outcome).error("关闭 Goofish 采集任务 {} 失败", job_id)
+
     async def stop_all(self) -> None:
-        """停止所有采集任务"""
-        async with self._lock:
-            job_ids = list(self.tasks.keys())
-        for job_id in job_ids:
-            await self.stop_job(job_id=job_id)
-    
+        """停止接受新工作，取消自动和手动采集并等待全部收尾完成。"""
+        await complete_before_cancellation(self._close(), operation="关闭全部 Goofish 采集任务")
+
+    async def _close(self) -> None:
+        """与创建和启停串行进入关闭状态，排空本进程的执行任务。"""
+        async with self._lifecycle_lock:
+            self._closing = True
+            job_ids = tuple(self.tasks)
+            await asyncio.gather(*(self.stop_job(job_id=job_id) for job_id in job_ids))
+            executing = tuple(self._execution_tasks)
+            for task in executing:
+                task.cancel()
+            await asyncio.gather(*executing, return_exceptions=True)
+
     async def _job_loop(self, *, job_id: int) -> None:
         """任务执行循环"""
         try:
+            await self._wait_for_websocket_startup()
             while True:
                 async with async_session_maker() as session:
                     row = await session.execute(
@@ -149,115 +200,98 @@ class GoofishCrawlManager:
             return
         except Exception as exc:
             logger.warning(f"Goofish 采集任务循环异常 job_id={job_id}: {exc}")
+
+    async def _wait_for_websocket_startup(self) -> None:
+        """等 WebSocket 完成初始化，避免启动顺序导致首次定时采集失败。"""
+        if self._websocket_ready.is_set():
+            return
+        async with self._websocket_start_lock:
+            if self._websocket_ready.is_set():
+                return
+            url = health_url("websocket")
+            while not (await probe_health(url))["online"]:
+                await asyncio.sleep(5)
+            self._websocket_ready.set()
     
-    async def run_once(self, *, job_id: int, owner_id: int) -> Dict[str, Any]:
-        """立即执行一次采集"""
-        lock = self._get_task_lock(job_id)
-        async with lock:
-            async with async_session_maker() as session:
-                # 查询任务
-                job_result = await session.execute(
-                    select(GoofishCrawlJob).where(
-                        GoofishCrawlJob.id == job_id,
-                        GoofishCrawlJob.owner_id == owner_id,
-                    )
-                )
-                job = job_result.scalars().first()
-                
-                if not job:
-                    return GoofishRunOnceResult(success=False, error="job_not_found").__dict__
-                if not bool(job.enabled):
-                    return GoofishRunOnceResult(success=False, error="job_disabled").__dict__
-                
-                # 查询账号
-                account_result = await session.execute(
-                    select(XYAccount).where(XYAccount.account_id == job.cookie_id)
-                )
-                account = account_result.scalars().first()
-                
-                if not account or not account.cookie:
-                    await self._record_run(session, job_id, success=False, error="account_cookie_missing")
-                    return GoofishRunOnceResult(success=False, error="account_cookie_missing").__dict__
-                
-                # 执行采集
-                try:
-                    from app.services.compass.goofish_compass import (
-                        GoofishCompassConfig,
-                        GoofishCompassService,
-                    )
-                    
-                    config = GoofishCompassConfig(
-                        headless=not bool(getattr(account, "show_browser", False)),
-                        detail_concurrency=3,
-                        navigation_timeout_ms=30000,
-                        network_idle_timeout_ms=15000,
-                        detail_response_timeout_ms=7000,
-                    )
-                    
-                    async def _do_search() -> Dict[str, Any]:
-                        service = GoofishCompassService(
-                            user_id=str(owner_id),
-                            cookie_value=account.cookie,
-                            config=config,
-                        )
-                        return await service.search(
-                            keyword=job.keyword,
-                            start_page=job.start_page,
-                            pages=job.pages,
-                            page_size=job.page_size,
-                            fetch_detail=bool(job.fetch_detail),
-                            detail_limit=job.detail_limit,
-                        )
-                    
-                    async with self._run_semaphore:
-                        result = await _do_search()
-                        
-                except Exception as exc:
-                    await self._record_run(session, job_id, success=False, error=str(exc))
-                    return GoofishRunOnceResult(success=False, error=str(exc)).__dict__
-                
-                error = result.get("error")
-                items = result.get("items") or []
-                total = int(result.get("total") or len(items) or 0)
-                
-                if error:
-                    await self._record_run(session, job_id, success=False, error=str(error))
-                    return GoofishRunOnceResult(success=False, total=total, error=str(error)).__dict__
-                
-                # 保存采集结果
-                upserted = await self._upsert_items(session, job_id, items)
-                await self._record_run(session, job_id, success=True, error=None)
-                
-                return GoofishRunOnceResult(success=True, upserted=upserted, total=total).__dict__
-    
-    async def _record_run(
-        self,
-        session: AsyncSession,
-        job_id: int,
-        success: bool,
-        error: str | None = None,
-    ) -> None:
-        """记录执行结果"""
-        from sqlalchemy import update
-        
-        now = datetime.now(timezone.utc)
-        await session.execute(
-            update(GoofishCrawlJob)
-            .where(GoofishCrawlJob.id == job_id)
-            .values(last_run_at=now, last_error=None if success else (error or "unknown_error"))
+    async def run_once(
+        self, *, job_id: int, owner_id: int, manual: bool = False,
+    ) -> GoofishRunOnceResult:
+        """执行一次采集。手动执行可运行已停用任务，同任务执行中明确返回。"""
+        if self._closing:
+            return GoofishRunOnceResult(success=False, error="采集任务管理器正在关闭，请稍后重试", code=503)
+        key = (job_id, owner_id)
+        if key in self._executing:
+            return GoofishRunOnceResult(success=False, error="该任务正在采集，请稍后重试")
+        self._executing.add(key)
+        task = asyncio.current_task()
+        self._execution_tasks.add(task)
+        try:
+            return await self._run_job(job_id=job_id, owner_id=owner_id, manual=manual)
+        except Exception:
+            logger.exception("采集任务 {} 读取或写入失败", job_id)
+            return GoofishRunOnceResult(success=False, error="无法读取或保存采集结果，请查看服务日志")
+        finally:
+            self._executing.remove(key)
+            self._execution_tasks.discard(task)
+
+    async def _run_job(self, *, job_id: int, owner_id: int, manual: bool) -> GoofishRunOnceResult:
+        """读取授权任务，委托搜索并在新事务写入本次结果。"""
+        statement = select(GoofishCrawlJob).where(
+            GoofishCrawlJob.id == job_id, GoofishCrawlJob.owner_id == owner_id,
         )
-        await session.commit()
-    
+        async with nullcontext() if manual else self._run_semaphore:
+            # 自动采集排队结束后再读取状态，停止的任务不再发送浏览器请求。
+            async with async_session_maker() as session:
+                job = (await session.execute(statement)).scalar_one_or_none()
+                if job is None:
+                    return GoofishRunOnceResult(success=False, error="任务不存在")
+                if not manual and not job.enabled:
+                    return GoofishRunOnceResult(success=False, error="采集任务已停止")
+                # 保留历史任务曾由浏览器服务执行的参数归一化。
+                payload = CompassBrowserSearchRequest(
+                    user_id=owner_id,
+                    account_id=job.cookie_id,
+                    keyword=job.keyword,
+                    start_page=max(1, min(job.start_page, 50)),
+                    pages=max(1, min(job.pages, 10)),
+                    page_size=max(1, min(job.page_size, 50)),
+                    fetch_detail=bool(job.fetch_detail),
+                    detail_limit=max(0, min(job.detail_limit, 50)),
+                    timeout_seconds=INTERACTIVE_SEARCH_TIMEOUT if manual else COMPASS_SEARCH_TIMEOUT,
+                )
+            response = await websocket_client.search_compass(payload)
+
+        async with async_session_maker() as session:
+            job = (await session.execute(statement.with_for_update())).scalar_one_or_none()
+            if job is None or (not manual and not job.enabled):
+                return GoofishRunOnceResult(success=False, error="采集任务已停止或不存在")
+
+            if response.success:
+                items = response.data["items"]
+                count = await self._upsert_items(session, job_id, items)
+                result = GoofishRunOnceResult(success=True, upserted=count, total=response.data["total"])
+            else:
+                result = GoofishRunOnceResult(
+                    success=False, error=response.message or "闲鱼商品采集失败", code=response.code,
+                )
+            job.last_run_at = get_beijing_now_naive()
+            job.last_error = result.error
+            await complete_before_cancellation(session.commit(), operation=f"提交采集任务 {job_id} 的执行结果")
+
+        if result.success:
+            logger.info("采集任务 {} 完成，抓取 {} 条，写入 {} 条", job_id, result.total, result.upserted)
+        else:
+            logger.warning("采集任务 {} 失败，原因 {}", job_id, result.error)
+        return result
+
     async def _upsert_items(
         self,
         session: AsyncSession,
         job_id: int,
         items: list[Dict[str, Any]],
     ) -> int:
-        """保存采集结果"""
-        from sqlalchemy.dialects.mysql import insert as mysql_insert
-        
-        now = datetime.now(timezone.utc)
+        """写入本轮采集结果，由调用者与任务状态一并提交。"""
+        now = get_beijing_now_naive()
         values: list[Dict[str, Any]] = []
         
         for item in items:
@@ -294,13 +328,12 @@ class GoofishCrawlManager:
             main_image=stmt.inserted.main_image,
             publish_time=stmt.inserted.publish_time,
             want_count=stmt.inserted.want_count,
-            view_count=stmt.inserted.view_count,
-            description=stmt.inserted.description,
+            view_count=func.coalesce(stmt.inserted.view_count, GoofishCrawlItem.view_count),
+            description=func.coalesce(stmt.inserted.description, GoofishCrawlItem.description),
             detail_error=stmt.inserted.detail_error,
             fetched_at=stmt.inserted.fetched_at,
         )
         await session.execute(stmt)
-        await session.commit()
         return len(values)
     
     def get_running_tasks(self) -> list[int]:

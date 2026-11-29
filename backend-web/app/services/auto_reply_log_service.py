@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-import re
 
 from sqlalchemy import func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,30 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.auto_reply_stats_service import AutoReplyStatsService
 from common.models.auto_reply_message_log import XYAutoReplyMessageLog
 from common.utils.date_filters import date_filter_bounds
+from common.utils.rate_limit_message import normalize_rate_limit_message
 from common.utils.time_utils import safe_isoformat
-
-_RATE_LIMIT_CODES = {"429", "FAIL_SYS_FLOW_LIMITED", "TOO_MANY_REQUESTS"}
-_RATE_LIMIT_MARKERS = (
-    "FAIL_SYS_FLOW_LIMITED", "TOO_MANY_REQUESTS", "TOO MANY REQUESTS", "过于频繁", "请求频繁",
-    "闲鱼发送回执返回状态码 429",
-)
-_RATE_LIMIT_MESSAGE = "请求过于频繁，请稍后重试"
-
-
-def _send_error_for_web(message: str | None, status_code: str | None = None) -> str | None:
-    """在网页日志中简化限流说明，保留同一记录中的其它失败原因。"""
-    if message:
-        parts = re.split(r"[；;\n]", message)
-        normalized = [
-            _RATE_LIMIT_MESSAGE if any(marker in part.upper() for marker in _RATE_LIMIT_MARKERS) else part.strip()
-            for part in parts
-        ]
-        if _RATE_LIMIT_MESSAGE in normalized:
-            return "；".join(dict.fromkeys(part for part in normalized if part))
-    if (status_code or "").upper() in _RATE_LIMIT_CODES:
-        return _RATE_LIMIT_MESSAGE
-    return message
-
 
 class AutoReplyLogService:
     def __init__(self, session: AsyncSession):
@@ -70,12 +47,12 @@ class AutoReplyLogService:
             "ai_provider_name": row["ai_provider_name"],
             "reply_text": row["reply_text"],
             "reply_image_url": row["reply_image_url"],
-            "error_message": _send_error_for_web(row["error_message"]),
+            "error_message": normalize_rate_limit_message(row["error_message"]),
             "send_status": row["send_status"],
-            "send_fail_reason": _send_error_for_web(row["send_fail_reason"]),
+            "send_fail_reason": normalize_rate_limit_message(row["send_fail_reason"]),
             "ai_pre_reply_text": row["ai_pre_reply_text"],
             "ai_pre_reply_status": row["ai_pre_reply_status"],
-            "ai_pre_reply_message": _send_error_for_web(row["ai_pre_reply_message"], row["ai_pre_reply_code"]),
+            "ai_pre_reply_message": normalize_rate_limit_message(row["ai_pre_reply_message"], row["ai_pre_reply_code"]),
             "created_at": safe_isoformat(row["created_at"]),
             "updated_at": safe_isoformat(row["updated_at"]),
         }

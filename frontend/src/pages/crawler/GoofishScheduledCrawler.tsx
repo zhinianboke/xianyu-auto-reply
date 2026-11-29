@@ -7,9 +7,6 @@ import {
   deleteGoofishCrawlJob,
   listGoofishCrawlItems,
   listGoofishCrawlJobs,
-  runOnceGoofishCrawlJob,
-  startGoofishCrawlJob,
-  stopGoofishCrawlJob,
   type GoofishCrawlItem,
   type GoofishCrawlJob,
 } from '@/api/goofishCrawler'
@@ -19,20 +16,8 @@ import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { useUIStore } from '@/store/uiStore'
 import type { AccountDetail } from '@/types'
 import { cn } from '@/utils/cn'
-
-function formatDateTime(value?: string) {
-  if (!value) return '-'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
-  return d.toLocaleString()
-}
-
-function secondsToText(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '-'
-  if (seconds < 60) return `${seconds}s`
-  if (seconds % 60 === 0) return `${seconds / 60}min`
-  return `${Math.floor(seconds / 60)}min ${seconds % 60}s`
-}
+import { formatBeijingDateTime } from '@/utils/date'
+import { secondsToText, useGoofishCrawlActions } from './useGoofishCrawlActions'
 
 function StatPill({ label, value }: { label: string; value: string }) {
   return (
@@ -178,52 +163,9 @@ export function GoofishScheduledCrawler() {
     }
   }
 
-  const runOnce = async (job: GoofishCrawlJob) => {
-    try {
-      setLoadingAction(true)
-      addToast({ type: 'info', message: '开始执行一次采集，请稍候…', duration: 2500 })
-      const res = await runOnceGoofishCrawlJob(job.id)
-      if (!res.success) {
-        addToast({ type: 'error', message: res.error || '执行失败' })
-      } else {
-        addToast({ type: 'success', message: `执行完成：写入 ${res.upserted} 条（抓到 ${res.total} 条）` })
-      }
-      await refreshJobs()
-      if (itemsModalOpen && itemsJob?.id === job.id) {
-        await openItems(job)
-      }
-    } catch {
-      addToast({ type: 'error', message: '执行失败' })
-    } finally {
-      setLoadingAction(false)
-    }
-  }
-
-  const start = async (job: GoofishCrawlJob) => {
-    try {
-      setLoadingAction(true)
-      await startGoofishCrawlJob(job.id)
-      addToast({ type: 'success', message: '已启动' })
-      await refreshJobs()
-    } catch {
-      addToast({ type: 'error', message: '启动失败' })
-    } finally {
-      setLoadingAction(false)
-    }
-  }
-
-  const stop = async (job: GoofishCrawlJob) => {
-    try {
-      setLoadingAction(true)
-      await stopGoofishCrawlJob(job.id)
-      addToast({ type: 'success', message: '已停止' })
-      await refreshJobs()
-    } catch {
-      addToast({ type: 'error', message: '停止失败' })
-    } finally {
-      setLoadingAction(false)
-    }
-  }
+  const { runOnce, start, stop } = useGoofishCrawlActions(setLoadingAction, refreshJobs, async (job) => {
+    if (itemsModalOpen && itemsJob?.id === job.id) await openItems(job)
+  })
 
   const remove = async (job: GoofishCrawlJob) => {
     try {
@@ -387,7 +329,7 @@ export function GoofishScheduledCrawler() {
                           {job.enabled ? (job.running ? '运行中' : '已启用') : '已停止'}
                         </span>
                       </td>
-                      <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">{formatDateTime(job.last_run_at)}</td>
+                      <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">{formatBeijingDateTime(job.last_run_at)}</td>
                       <td className="py-2 pr-3 max-w-[260px] truncate text-slate-500" title={job.last_error || ''}>
                         {job.last_error || '-'}
                       </td>
@@ -503,13 +445,13 @@ export function GoofishScheduledCrawler() {
                               {it.title || it.item_id}
                             </div>
                             <div className="text-xs text-slate-500 mt-0.5">
-                              {it.price ? `￥${it.price}` : '-'}
+                              {it.price || '-'}
                               {' · '}
                               想要 {it.want_count ?? 0}
                               {' · '}
-                              浏览 {it.view_count ?? 0}
+                              浏览 {it.view_count ?? '-'}
                               {' · '}
-                              {formatDateTime(it.fetched_at)}
+                              {formatBeijingDateTime(it.fetched_at)}
                             </div>
                           </div>
                           {it.item_url && (

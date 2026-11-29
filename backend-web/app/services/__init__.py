@@ -8,7 +8,6 @@ from app.services.default_reply_service import DefaultReplyService
 from app.services.item_service import ItemService
 from app.services.keyword_service import KeywordService
 from app.services.order_service import OrderService
-from app.services.search import ItemSearchService, search_xianyu_items, search_multiple_pages_xianyu
 
 __all__ = [
     "AccountService",
@@ -19,8 +18,4 @@ __all__ = [
     "ItemService",
     "KeywordService",
     "OrderService",
-    # 商品搜索服务
-    "ItemSearchService",
-    "search_xianyu_items",
-    "search_multiple_pages_xianyu",
 ]

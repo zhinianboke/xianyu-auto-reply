@@ -235,7 +235,7 @@ async def start_goofish_crawl_jobs():
         started_count = 0
         for job in jobs:
             try:
-                manager.start_job(job_id=job.id)
+                await manager.start_job(job_id=job.id)
                 started_count += 1
                 logger.info(f"已启动 Goofish 采集任务: job_id={job.id}, keyword={job.keyword}")
             except Exception as e:

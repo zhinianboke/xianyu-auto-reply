@@ -2,7 +2,7 @@
 # 单阶段构建，直接使用Python源码
 #
 # 体积优化说明（详见 PR 描述）：
-#   1. 三个后端镜像共用系统基础包层，Backend-Web 和 WebSocket 另共用浏览器运行库层；
+#   1. 三个后端镜像共用系统基础包层，浏览器及运行库由 WebSocket 镜像安装；
 #   2. gcc / libc6-dev 只在 pip 安装期间存在，同层安装并卸载，不会残留在镜像里；
 #   3. playwright 先用 --with-deps 装一轮系统依赖，patchright 复用这些依赖，
 #      不再触发第二次 apt 安装；

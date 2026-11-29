@@ -11,6 +11,10 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 
+from common.services.xianyu_direct_payload import extract_item_id_from_url
+from common.utils.time_utils import BEIJING_TZ
+from common.utils.xianyu_utils import canonical_goofish_item_url
+
 
 class ItemParser:
     """商品数据解析器"""
@@ -104,10 +108,13 @@ class ItemParser:
                     item_data, "data", "item", "main", "targetUrl", default=""
                 )
             image_url = await self.safe_get(main_data, "picUrl", default="")
-            item_id = await self.safe_get(click_params, "item_id", default="未知ID")
-            if not item_id or item_id == "未知ID":
-                item_id = await self.safe_get(click_params, "itemId", default=item_id)
-                item_id = await self.safe_get(click_params, "id", default=item_id)
+            item_id = (
+                click_params.get("item_id") or click_params.get("itemId") or click_params.get("id")
+                or main_data.get("itemId") or extract_item_id_from_url(raw_link)
+            )
+            if not item_id or not str(item_id).isascii() or not str(item_id).isdigit():
+                logger.warning("闲鱼搜索结果缺少有效商品标识")
+                return None
 
             # 处理发布时间
             publish_time = await self._parse_publish_time(click_params)
@@ -116,11 +123,11 @@ class ItemParser:
             want_count = self.extract_want_count(fish_tags_content)
 
             return {
-                "item_id": item_id,
+                "item_id": str(item_id),
                 "title": title,
                 "price": price,
                 "seller_name": seller,
-                "item_url": raw_link.replace("fleamarket://", "https://www.goofish.com/"),
+                "item_url": canonical_goofish_item_url(item_id),
                 "main_image": f"https:{image_url}" if image_url and not image_url.startswith("http") else image_url,
                 "publish_time": publish_time,
                 "tags": [fish_tags_content] if fish_tags_content else [],
@@ -189,7 +196,7 @@ class ItemParser:
         if publish_timestamp and str(publish_timestamp).isdigit():
             try:
                 publish_time = datetime.fromtimestamp(
-                    int(publish_timestamp) / 1000
+                    int(publish_timestamp) / 1000, tz=BEIJING_TZ,
                 ).strftime("%Y-%m-%d %H:%M")
             except Exception:
                 pass

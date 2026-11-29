@@ -82,6 +82,7 @@ class HTTPClient:
         params: Optional[Dict[str, Any]] = None,
         timeout: Optional[int] = None,
         max_retries: Optional[int] = None,
+        allow_redirects: bool = True,
     ) -> Dict[str, Any]:
         """
         发送HTTP请求(带重试)
@@ -97,6 +98,7 @@ class HTTPClient:
                      用于个别耗时较长的接口（如 create-chat 触发断线重连），避免用全局默认误伤。
             max_retries: 本次请求的最大重试次数，不传则用实例默认(3)。
                      对「有副作用/不可安全重试」的接口应显式传 1（不重试）。
+            allow_redirects: 是否跟随 HTTP 重定向。
 
         Returns:
             响应数据
@@ -131,6 +133,7 @@ class HTTPClient:
                     data=data,
                     params=params,
                     timeout=req_timeout,
+                    allow_redirects=allow_redirects,
                 ) as response:
                     # 检查HTTP状态码
                     if response.status >= 500:
@@ -201,11 +204,12 @@ class HTTPClient:
         data: Optional[Any] = None,
         timeout: Optional[int] = None,
         max_retries: Optional[int] = None,
+        allow_redirects: bool = True,
     ) -> Dict[str, Any]:
         """POST请求（timeout/max_retries 不传则用实例默认）"""
         return await self.request(
             "POST", url, headers=headers, json=json, data=data,
-            timeout=timeout, max_retries=max_retries,
+            timeout=timeout, max_retries=max_retries, allow_redirects=allow_redirects,
         )
     
     async def put(

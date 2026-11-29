@@ -4,22 +4,31 @@ WebSocket 服务客户端
 功能：
 1. 封装对 WebSocket 服务的 HTTP 调用
 2. 提供账号任务管理接口（启动、停止、重启、查询状态）
+3. 委托商品搜索和数据罗盘采集
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
 
 import aiohttp
+from starlette.requests import Request
 
 from app.core.config import get_settings
 from app.core.http_client import get_http_client
+from common.schemas.browser_search import (
+    INTERACTIVE_SEARCH_TIMEOUT,
+    MOBILE_COMPASS_TIMEOUT,
+    CompassBrowserSearchRequest,
+    ItemBrowserSearchRequest,
+)
+from common.schemas.common import ApiResponse
 from common.services.captcha.remote_timeout import get_remote_solve_timeout
 from common.utils.internal_auth import (
     build_internal_auth_headers,
     is_internal_api_url,
 )
+from common.utils.request_disconnect import run_until_disconnected
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -31,6 +40,66 @@ class WebSocketServiceClient:
     def __init__(self):
         self.base_url = settings.websocket_service_url.rstrip('/')
         self.http_client = get_http_client()
+
+    async def search_items(self, payload: ItemBrowserSearchRequest, request: Request | None = None) -> ApiResponse:
+        """委托旧版商品搜索并返回业务响应。"""
+        return await self._browser_search("items", payload, INTERACTIVE_SEARCH_TIMEOUT, request)
+
+    async def search_compass(self, payload: CompassBrowserSearchRequest, request: Request | None = None) -> ApiResponse:
+        """委托数据罗盘实时搜索或采集并返回业务响应。"""
+        return await self._browser_search("compass", payload, payload.timeout_seconds, request)
+
+    async def _browser_search(
+        self,
+        operation: str,
+        payload: ItemBrowserSearchRequest | CompassBrowserSearchRequest,
+        execution_timeout: int,
+        request: Request | None,
+    ) -> ApiResponse:
+        """使用内部鉴权调用浏览器服务，并为服务端清理预留响应时间。"""
+        url = f"{self.base_url}/internal/browser-search/{operation}"
+        try:
+            if not is_internal_api_url(url, (settings.websocket_service_url,)):
+                raise ValueError("WebSocket 服务地址配置无效")
+            headers = build_internal_auth_headers(settings.internal_api_token)
+
+            async def send() -> dict:
+                response = await self.http_client.post(
+                    url,
+                    headers=headers,
+                    json=payload.model_dump(),
+                    timeout=execution_timeout + (5 if execution_timeout == MOBILE_COMPASS_TIMEOUT else 12),
+                    max_retries=1,
+                    allow_redirects=False,
+                )
+                if not isinstance(response, dict):
+                    raise ValueError("浏览器服务响应格式错误")
+                return response
+
+            result = await send() if request is None else await run_until_disconnected(request, send)
+            if result is None:
+                return ApiResponse(success=False, code=499, message="搜索请求已断开")
+            response = ApiResponse.model_validate(result)
+            if not response.success and response.code == 401:
+                logger.error("WebSocket 浏览器搜索内部鉴权失败，操作=%s，响应=%s", operation, result)
+                return ApiResponse(success=False, code=502, message="闲鱼商品搜索服务内部鉴权失败")
+            if response.success and (
+                not isinstance(response.data, dict)
+                or not isinstance(response.data.get("items"), list)
+                or any(not isinstance(item, dict) for item in response.data["items"])
+                or not isinstance(response.data.get("total"), int)
+            ):
+                raise ValueError("浏览器服务响应缺少商品列表或总数")
+            return response
+        except TimeoutError:
+            logger.exception("等待 WebSocket 浏览器搜索结果超时")
+            return ApiResponse(success=False, code=504, message="闲鱼商品搜索超时，请稍后重试")
+        except aiohttp.ClientError:
+            logger.exception("调用 WebSocket 浏览器搜索失败")
+            return ApiResponse(success=False, code=503, message="闲鱼商品搜索服务暂不可用，请稍后重试")
+        except (ValueError, RuntimeError):
+            logger.exception("浏览器搜索内部调用配置或响应无效")
+            return ApiResponse(success=False, code=502, message="闲鱼商品搜索服务配置或响应异常")
 
     async def start_account(self, account_id: str, cookie_value: str = None, user_id: int = None) -> dict:
         """启动账号任务
