@@ -37,7 +37,7 @@
 | --- | --- |
 | 多账号管理 | 闲鱼多账号登录、状态管理、Cookie 维护与续期 |
 | 自动回复 | 文本、图片、API 关键词、默认回复及商品专属回复 |
-| AI 回复 | 大模型上下文对话与智能回复 |
+| AI 回复 | 大模型上下文对话、智能回复及可选的生成前确认消息 |
 | 在线聊天 | 会话管理、消息收发与聊天记录 |
 | 自动发货 | 卡券与虚拟商品发货、自动补发及发货记录 |
 | 商品发布 | 素材库、地址库、AI 上架、单品与批量发布、定时发布及自动续售 |
@@ -145,16 +145,18 @@ bash build.sh rebuild
    python -m venv .venv
    source .venv/bin/activate
    python -m pip install -e .
-   python -m playwright install chromium
    ```
 
-   Windows 激活命令为 `.venv\Scripts\activate.bat`（CMD）或 `.\.venv\Scripts\Activate.ps1`（PowerShell）。Linux 缺少浏览器系统依赖时，使用 `python -m playwright install --with-deps chromium`。
+   Windows 激活命令为 `.venv\Scripts\activate.bat`（CMD）或 `.\.venv\Scripts\Activate.ps1`（PowerShell）。
 
-   Backend-Web 与 WebSocket 还需安装 Patchright 浏览器：
+   在 Backend-Web 和 WebSocket 的虚拟环境中安装浏览器：
 
    ```bash
+   python -m playwright install chromium
    python -m patchright install chromium
    ```
+
+   Linux 缺少浏览器系统依赖时，使用 `python -m playwright install --with-deps chromium`。
 
 3. 在各服务终端执行 `python main.py`，先启动 Backend-Web 并等待数据库初始化成功，再启动 WebSocket 和 Scheduler。
 4. 在仓库根目录打开另一个终端启动网页：
@@ -167,7 +169,7 @@ bash build.sh rebuild
 
    默认访问 `http://127.0.0.1:9000`；后端地址不同则在 `frontend/.env.local` 配置 `VITE_BACKEND_SERVICE_URL`。
 
-更新直接运行的源码时，在仓库根目录执行 `git pull --ff-only`；分别在三个后端的虚拟环境中重新执行依赖和浏览器安装命令，在前端目录执行 `npm ci`，再重启四个进程。有本地修改时先保存或合并修改，保留已有 `.env`。
+更新直接运行的源码时，在仓库根目录执行 `git pull --ff-only`。在三个后端的虚拟环境中重新安装 Python 依赖，在 Backend-Web 和 WebSocket 的虚拟环境中重新执行浏览器安装命令。然后在前端目录执行 `npm ci`，再重启四个进程。有本地修改时先保存或合并修改，保留已有 `.env`。
 
 ### Docker 访问配置
 

@@ -174,15 +174,21 @@ class AutoReplyLogsMixin:
             log_id: 日志主键ID
             waiters: 本次发出消息的 (send_future, mid) 列表
         """
+        coro = self._writeback_send_status(log_id, waiters)
         try:
-            coro = self._writeback_send_status(log_id, waiters)
             tracker = getattr(self.xianyu_instance, "_create_tracked_task", None)
-            if callable(tracker):
-                tracker(coro)
-            else:
-                asyncio.create_task(coro)
+            task = tracker(coro) if callable(tracker) else asyncio.create_task(coro)
         except Exception as e:
+            coro.close()
+            self._discard_send_waiters(waiters)
             logger.warning(f"【{self.cookie_id}】启动发送状态回写任务失败 log_id={log_id}: {e}")
+            return
+        task.add_done_callback(lambda _: self._discard_send_waiters(waiters))
+
+    def _discard_send_waiters(self, waiters: list) -> None:
+        """释放本次发送已登记的回执，可重复调用。"""
+        for future, mid in waiters:
+            self.xianyu_instance.discard_message_send_response(future, mid)
 
     async def _writeback_send_status(self, log_id: int, waiters: list) -> None:
         """等待各发送响应，按结果回写日志发送状态
@@ -198,11 +204,8 @@ class AutoReplyLogsMixin:
             wait_fn = getattr(self.xianyu_instance, "wait_send_reject_reason", None)
             if not callable(wait_fn):
                 return
-            reasons: List[str] = []
-            for send_future, mid in waiters:
-                reason = await wait_fn(send_future, mid)
-                if reason:
-                    reasons.append(reason)
+            results = await asyncio.gather(*(wait_fn(future, mid) for future, mid in waiters))
+            reasons = [reason for reason in results if reason]
             if reasons:
                 await self.auto_reply_log_service.safe_update_send_status(
                     log_id, "failed", "；".join(reasons)
@@ -230,18 +233,17 @@ class AutoReplyLogsMixin:
             chat_id: 会话ID
             send_user_id: 接收者用户ID
             text: 消息内容
-            before_send: 可选异步检查，每段实际发送前执行；失败停止后续发送。
+            before_send: 可选异步检查，返回 False 时停止后续发送。
         """
         send_results: List[Dict[str, Any]] = []
-         
-        # 检查是否包含分隔符
-        if '######' in text:
-            messages = [msg.strip() for msg in text.split('######') if msg.strip()]
+        messages = [msg.strip() for msg in text.split('######') if msg.strip()] if '######' in text else [text]
+        if len(messages) > 1:
             logger.info(f"【{self.cookie_id}】检测到分隔符，拆分为 {len(messages)} 条消息")
-             
+
+        try:
             for i, msg in enumerate(messages):
-                if before_send is not None:
-                    await before_send()
+                if before_send is not None and await before_send() is False:
+                    break
                 result = await self.xianyu_instance.send_msg(
                     websocket=websocket,
                     chat_id=chat_id,
@@ -250,22 +252,12 @@ class AutoReplyLogsMixin:
                 )
                 send_results.append(result or self._build_empty_send_result("text", msg))
                 logger.info(f"【{self.cookie_id}】发送文本回复 {i+1}/{len(messages)}: {msg[:50]}...")
-                 
-                # 多条消息之间添加短暂延迟
+                # 多条消息之间添加短暂延迟。
                 if i < len(messages) - 1:
                     await asyncio.sleep(0.5)
-        else:
-            # 单条消息直接发送
-            if before_send is not None:
-                await before_send()
-            result = await self.xianyu_instance.send_msg(
-                websocket=websocket,
-                chat_id=chat_id,
-                send_user_id=send_user_id,
-                content=text,
-            )
-            send_results.append(result or self._build_empty_send_result("text", text))
-            logger.info(f"【{self.cookie_id}】发送文本回复: {text[:50]}...")
+        except (Exception, asyncio.CancelledError):
+            self._discard_send_waiters([(result.get("send_future"), result.get("mid")) for result in send_results])
+            raise
 
         return send_results
 

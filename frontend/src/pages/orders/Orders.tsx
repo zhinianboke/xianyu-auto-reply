@@ -102,7 +102,7 @@ export function Orders() {
   const [deleting, setDeleting] = useState(false)
 
   // 筛选面板展开状态
-  const [showFilters, setShowFilters] = useState(false)
+  const [showFilters, setShowFilters] = useState(true)
 
   // 拉黑弹窗状态
   const [blacklistModal, setBlacklistModal] = useState<{ open: boolean; orders: Array<{ buyer_id: string; cookie_id: string; item_id: string }> }>({ open: false, orders: [] })
@@ -393,8 +393,7 @@ export function Orders() {
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="vben-card flex flex-col"
-        style={{ height: 'calc(100vh - 220px)', minHeight: '420px' }}
+        className="vben-card flex min-h-[420px] flex-col lg:h-[calc(100vh-220px)]"
       >
         {/* 卡片头：标题 + 总数 + 操作按钮组 */}
         <div className="vben-card-header flex-shrink-0 flex items-center justify-between flex-wrap gap-3">
@@ -432,6 +431,7 @@ export function Orders() {
             )}
             <button
               onClick={() => setShowFilters(!showFilters)}
+              aria-expanded={showFilters}
               className={`btn-ios-secondary btn-sm flex items-center gap-1 ${hasActiveFilters ? 'text-blue-600 border-blue-300' : ''}`}
             >
               <Filter className="w-4 h-4" />
@@ -589,7 +589,7 @@ export function Orders() {
             </div>
           </div>
         )}
-        <div className="flex-1 overflow-x-auto overflow-y-auto scrollbar-visible">
+        <div className="table-scroll scrollbar-visible h-[min(50dvh,24rem)] flex-none lg:h-auto lg:flex-1">
           <table className="table-ios min-w-[1800px]">
             <thead className="sticky top-0 bg-slate-50 dark:bg-slate-700/50 z-10">
               <tr>

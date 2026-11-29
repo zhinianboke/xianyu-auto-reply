@@ -10,6 +10,7 @@ from app.services.xianyu.api_keyword_handler import ApiKeywordHandler
 from app.services.xianyu.rate_service import check_item_belongs_to_account
 from app.services.xianyu.resource_manager import pause_manager
 from common.db.session import async_session_maker
+from common.utils.xianyu_official_accounts import is_xianyu_system_notification_user, normalize_goofish_user_id
 
 
 class AutoReplyChatMixin:
@@ -36,6 +37,8 @@ class AutoReplyChatMixin:
         log_payload = self._build_auto_reply_log_payload(parsed_message)
         reply_trace_token = self._reply_trace_var.set(log_payload)
         api_handler = None
+        send_results: List[Dict[str, Any]] = []
+        ai_waiting_to_send = False
         try:
             send_user_id = parsed_message.get("send_user_id", "")
             send_user_name = parsed_message.get("send_user_name", "")
@@ -48,7 +51,7 @@ class AutoReplyChatMixin:
             # 使用myid判断（参照旧框架）
             myid = getattr(self.xianyu_instance, 'myid', self.cookie_id)
             self._merge_log_context(log_payload, myid=myid)
-            if send_user_id == myid:
+            if myid and normalize_goofish_user_id(send_user_id) == normalize_goofish_user_id(myid):
                 # 手动发出消息。启用 AI 专用暂停时，仅暂停同买家同商品的 AI；
                 # 未启用时保留原有按会话暂停全部自动回复的行为。
                 log_payload["process_status"] = "skipped"
@@ -62,7 +65,7 @@ class AutoReplyChatMixin:
             
             # 2. 检查是否是系统消息（参照旧框架message_handler_core.py）
             # 这些系统消息不需要自动回复
-            if self.is_system_message_to_skip(send_message):
+            if is_xianyu_system_notification_user(send_user_id) or self.is_system_message_to_skip(send_message):
                 logger.info(f"【{self.cookie_id}】系统消息跳过自动回复: {send_message}")
                 log_payload["process_status"] = "skipped"
                 log_payload["decision_reason"] = "system_message"
@@ -151,7 +154,6 @@ class AutoReplyChatMixin:
             logger.info(f"【{self.cookie_id}】消息过滤结果: should_skip={should_skip}, message={send_message[:30]}")
             
             # 7. 获取并发送自动回复
-            send_results: List[Dict[str, Any]] = []
             if not should_skip:
                 # 清除之前的待发送文本
                 log_payload.pop("pending_text_reply", None)
@@ -163,11 +165,13 @@ class AutoReplyChatMixin:
                     chat_id=chat_id,
                     item_id=item_id,
                     msg_time=msg_time,
+                    websocket=websocket,
                 )
                 
                 if reply:
                     # 标记该消息已处理(在发送回复前标记，参照旧框架)
                     await self._mark_chat_processed(chat_id, send_message)
+                    ai_waiting_to_send = log_payload.get("reply_strategy") == "ai"
                     
                     # 自动回复延迟：按账号配置在发送前等待指定秒数
                     reply_delay = await self._load_reply_delay()
@@ -176,13 +180,24 @@ class AutoReplyChatMixin:
                         await asyncio.sleep(reply_delay)
                     
                     # 延迟结束后再次检测是否被人工介入暂停
-                    if pause_manager.is_chat_paused(chat_id, self.cookie_id):
+                    check_ai_pause = log_payload.pop("_check_ai_pause_before_send", False)
+
+                    def is_reply_paused() -> bool:
+                        return pause_manager.is_chat_paused(chat_id, self.cookie_id) or (
+                            check_ai_pause
+                            and pause_manager.is_ai_reply_paused(self.cookie_id, send_user_id, item_id or "")
+                        )
+
+                    if is_reply_paused():
                         logger.info(f"【{self.cookie_id}】自动回复延迟结束，但检测到会话 {chat_id} 已被人工介入暂停，放弃发送回复")
                         log_payload["process_status"] = "skipped"
-                        if isinstance(reply, dict) and reply.get("_reply_mode") in ("external_contact", "api_keyword"):
+                        if log_payload.get("reply_strategy") == "ai" or (
+                            isinstance(reply, dict) and reply.get("_reply_mode") in ("external_contact", "api_keyword")
+                        ):
                             await self._unmark_chat_processed(chat_id, send_message)
                         log_payload["decision_reason"] = "chat_paused_after_delay"
                         return
+                    ai_waiting_to_send = False
                     
                     # 检查是否是图片发送指令
                     # 格式：__IMAGE_SEND__|类型标识|image_url
@@ -305,12 +320,23 @@ class AutoReplyChatMixin:
                             )
                     else:
                         # 普通文本消息，支持分隔符拆分
+
+                        async def check_ai_send() -> bool:
+                            """逐段发送前核对人工接管状态。"""
+                            if is_reply_paused():
+                                log_payload.update(process_status="skipped", decision_reason="chat_paused_after_delay")
+                                return False
+                            return True
+
                         send_results = await self._send_text_with_separator(
                             websocket=websocket,
                             chat_id=chat_id,
                             send_user_id=send_user_id,
                             text=reply,
+                            before_send=check_ai_send if log_payload.get("reply_strategy") == "ai" else None,
                         )
+                        if not send_results and log_payload.get("decision_reason") == "chat_paused_after_delay":
+                            await self._unmark_chat_processed(chat_id, send_message)
             
             else:
                 log_payload["process_status"] = "skipped"
@@ -320,8 +346,9 @@ class AutoReplyChatMixin:
                 log_payload["send_result_json"] = send_results
                 failed_results = [result for result in send_results if not result.get("success", False)]
                 if not failed_results:
-                    log_payload["process_status"] = "success"
-                    log_payload["decision_reason"] = "reply_sent"
+                    if log_payload.get("decision_reason") != "chat_paused_after_delay":
+                        log_payload["process_status"] = "success"
+                        log_payload["decision_reason"] = "reply_sent"
                     # API同步发货已等待拦截检测；其他未等待的消息由后台继续回写。
                     api_send_checked = log_payload.pop("_api_send_checked", False)
                     has_pending_send = any(result.get("send_future") is not None for result in send_results)
@@ -378,6 +405,13 @@ class AutoReplyChatMixin:
                 )
             
         except asyncio.CancelledError:
+            if ai_waiting_to_send:
+                await self._unmark_chat_processed(chat_id, send_message)
+            if log_payload.get("process_status") == "processing":
+                log_payload.update(process_status="skipped", decision_reason="reply_cancelled")
+            receipt_task = log_payload.get("_ai_pre_reply_receipt")
+            if receipt_task is not None:
+                receipt_task.cancel()
             if api_handler is not None and log_payload.get("process_status") != "success":
                 log_payload.update(process_status="failed", decision_reason="failed", error_message="API关键词处理被取消，可重新触发")
                 await self._unmark_chat_processed(chat_id, send_message)
@@ -395,25 +429,46 @@ class AutoReplyChatMixin:
                     await self._unmark_chat_processed(chat_id, send_message)
         finally:
             log_id = None
+            writeback_started = False
+            pending_send_waiters = log_payload.pop("_pending_send_waiters", None)
             try:
                 log_payload.pop("_api_send_checked", None)
                 log_payload.pop("_api_keyword_error", None)
                 log_payload.pop("_api_confirmation_paused", None)
                 # 取出待检测的发送 (future, mid)（临时键，不写入数据库）
-                pending_send_waiters = log_payload.pop("_pending_send_waiters", None)
+                pre_reply_receipt = log_payload.pop("_ai_pre_reply_receipt", None)
+                log_payload.pop("_check_ai_pause_before_send", None)
+                receipt_wait_cancelled = None
+                if pre_reply_receipt is not None:
+                    # 回执和模型调用并行，写日志前收齐结果，避免永久保留等待状态。
+                    try:
+                        await asyncio.gather(asyncio.shield(pre_reply_receipt), return_exceptions=True)
+                    except asyncio.CancelledError as exc:
+                        pre_reply_receipt.cancel()
+                        await asyncio.gather(pre_reply_receipt, return_exceptions=True)
+                        receipt_wait_cancelled = exc
                 ai_pause_log_recorded = log_payload.pop("_manual_reply_ai_pause_log_recorded", False)
                 # AI 暂停后没有其他规则实际回复时，AI 暂停日志已单独写入，无需重复记录“未匹配规则”。
                 should_skip_final_log = (
                     ai_pause_log_recorded
                     and log_payload.get("decision_reason") == "no_rule_matched"
                     and not pending_send_waiters
+                    and not log_payload["context_snapshot"].get("ai_pre_reply")
                 )
                 log_id = None if should_skip_final_log else await self._record_auto_reply_log(log_payload)
                 # 若消息已发出且日志写入成功，起后台任务异步等待发送结果并回写状态
                 if log_id and pending_send_waiters:
                     self._spawn_send_status_writeback(log_id, pending_send_waiters)
+                    writeback_started = True
+                if receipt_wait_cancelled is not None:
+                    raise receipt_wait_cancelled
             finally:
                 try:
+                    if not writeback_started:
+                        self._discard_send_waiters([
+                            (result.get("send_future"), result.get("mid"))
+                            for result in send_results if result.get("send_future") is not None
+                        ])
                     if api_handler is not None:
                         try:
                             await api_handler.finalize_log(log_id)

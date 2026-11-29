@@ -14,9 +14,9 @@ from typing import Dict, Any, Optional, Callable
 from loguru import logger
 
 from .utils import safe_str
-from common.utils.xianyu_official_accounts import is_xianyu_official_robot_user
+from common.utils.xianyu_official_accounts import is_xianyu_official_robot_user, normalize_goofish_user_id
 from common.utils.xianyu_utils import decrypt
-from common.utils.xianyu_message_parser import decode_first_content, interpret_content
+from common.utils.xianyu_message_parser import decode_first_content, extract_push_message_ids, interpret_content
 
 
 class MessageHandler:
@@ -196,48 +196,11 @@ class MessageHandler:
             return False
     
     def extract_message_id(self, message_data: dict) -> Optional[str]:
-        """从消息数据中提取消息ID"""
-        try:
-            if isinstance(message_data, dict) and "1" in message_data:
-                message_1 = message_data.get("1")
-                if isinstance(message_1, dict) and "10" in message_1:
-                    message_10 = message_1.get("10")
-                    if isinstance(message_10, dict) and "bizTag" in message_10:
-                        biz_tag = message_10.get("bizTag", "")
-                        if isinstance(biz_tag, str):
-                            try:
-                                biz_tag_dict = json.loads(biz_tag)
-                                if isinstance(biz_tag_dict, dict) and "messageId" in biz_tag_dict:
-                                    return biz_tag_dict.get("messageId")
-                            except (json.JSONDecodeError, TypeError):
-                                pass
-                        
-                        if "extJson" in message_10:
-                            ext_json = message_10.get("extJson", "")
-                            if isinstance(ext_json, str):
-                                try:
-                                    ext_json_dict = json.loads(ext_json)
-                                    if isinstance(ext_json_dict, dict) and "messageId" in ext_json_dict:
-                                        return ext_json_dict.get("messageId")
-                                except (json.JSONDecodeError, TypeError):
-                                    pass
-            # 卡片更新消息：消息ID在message["4"]中
-            if isinstance(message_data, dict) and "4" in message_data:
-                message_4 = message_data.get("4")
-                if isinstance(message_4, dict):
-                    ext_json = message_4.get("extJson", "")
-                    if isinstance(ext_json, str):
-                        try:
-                            ext_json_dict = json.loads(ext_json)
-                            if isinstance(ext_json_dict, dict) and "messageId" in ext_json_dict:
-                                return ext_json_dict.get("messageId")
-                        except (json.JSONDecodeError, TypeError):
-                            pass
-        except Exception as e:
-            logger.debug(f"【{self.cookie_id}】提取消息ID失败: {safe_str(e)}")
-        
-        return None
-    
+        """返回用于去重和日志的推送消息 ID。"""
+        if not isinstance(message_data, dict):
+            return None
+        return next(iter(extract_push_message_ids(message_data)), None)
+
     async def is_message_processed(self, message_id: str) -> bool:
         """检查消息是否已处理"""
         async with self.processed_message_ids_lock:
@@ -291,7 +254,7 @@ class MessageHandler:
             # 判断消息格式：有"10"字段且有reminderContent是普通聊天消息
             if message_10 and message_10.get("reminderContent"):
                 # 普通聊天消息格式
-                send_user_id = message_10.get("senderUserId", "unknown")
+                send_user_id = normalize_goofish_user_id(message_10.get("senderUserId")) or "unknown"
                 reminder_content = message_10.get("reminderContent", "")
                 # 提取发送者名称（参照旧框架：优先使用senderNick，再用reminderTitle）
                 # 注意：需要检查空字符串
@@ -377,7 +340,7 @@ class MessageHandler:
             
             # 从message["4"]中提取消息内容（结构与标准消息的message["1"]["10"]相同）
             reminder_content = message_4.get("reminderContent", "")
-            send_user_id = message_4.get("senderUserId", "unknown")
+            send_user_id = normalize_goofish_user_id(message_4.get("senderUserId")) or "unknown"
             send_user_name = message_4.get("reminderTitle", "系统")
             
             # 提取商品ID

@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # 已知的消息内容标识键：命中任一即认为该 dict 是一条消息内容载荷
 _CONTENT_KEYS = ("text", "image", "picUrl", "audio")
+AI_PRE_REPLY_EXTENSION_KEY = "aiPreReplyId"
 
 
 def load_content_json(raw: Any) -> Optional[Dict[str, Any]]:
@@ -153,6 +154,95 @@ def parse_content_payloads(candidates: Sequence[Any]) -> Tuple[str, List[str], s
         return ("", [], "text")
     text, images, msg_type = interpret_content(decoded)
     return (text, images, msg_type or "text")
+
+
+def extract_sent_message_id(response: Any) -> str:
+    """提取闲鱼发送回执中的服务端消息 ID，缺失时返回空字符串。"""
+    body = response.get("body") if isinstance(response, dict) else None
+    for payload in body if isinstance(body, list) else [body]:
+        if not isinstance(payload, dict):
+            continue
+        candidates = (payload.get("messageId"), payload.get("1"))
+        for message_id in candidates:
+            if isinstance(message_id, dict):
+                message_id = message_id.get("messageId") or message_id.get("1")
+            normalized_id = _normalize_message_id(message_id)
+            if normalized_id:
+                return normalized_id
+    return ""
+
+
+def extract_send_rejection(response: Any) -> tuple[str, str]:
+    """返回明确被拒绝的回执错误码和原始原因，没有拒绝时两项为空。"""
+    if not isinstance(response, dict):
+        return "", ""
+    raw_code = response.get("code")
+    transport_code = str(raw_code).strip() if raw_code is not None else ""
+    body = response.get("body")
+    for detail in body if isinstance(body, list) else [body]:
+        if not isinstance(detail, dict):
+            continue
+        business_code = str(detail.get("code") or "").strip()
+        reason = detail.get("reason")
+        business_failed = _is_send_failure_code(business_code)
+        if reason or business_failed:
+            code = business_code if business_failed else transport_code
+            message = str(reason) if reason else f"闲鱼发送回执返回状态码 {business_code}"
+            more_info = detail.get("moreInfo")
+            return code, f"{message}（{more_info}）" if more_info else message
+    if transport_code and transport_code != "200":
+        return transport_code, f"闲鱼发送回执返回状态码 {transport_code}"
+    return "", ""
+
+
+def _is_send_failure_code(code: str) -> bool:
+    """识别业务失败标记和标准的 4xx、5xx 回执码。"""
+    return code.upper().startswith(("FAIL_", "ERROR_")) or (
+        len(code) == 3 and code.isascii() and code.isdecimal() and code[0] in "45"
+    )
+
+
+def extract_push_message_ids(message: dict) -> tuple[str, ...]:
+    """读取推送元数据和聊天消息中的服务端 ID，历史的元数据 ID 优先。"""
+    envelope = message.get("1")
+    chat_meta = envelope.get("10") if isinstance(envelope, dict) else None
+    ids: list[str] = []
+    for meta in (chat_meta, message.get("4")):
+        if not isinstance(meta, dict):
+            continue
+        for key in ("bizTag", "extJson"):
+            metadata = _decode_message_metadata(meta.get(key))
+            ids.append(_normalize_message_id(metadata.get("messageId")))
+    if isinstance(envelope, dict):
+        ids.append(_normalize_message_id(envelope.get("3")))
+    return tuple(dict.fromkeys(message_id for message_id in ids if message_id))
+
+
+def extract_push_pre_reply_token(message: dict) -> str:
+    """读取普通聊天推送回传的前置确认标识。"""
+    envelope = message.get("1")
+    meta = envelope.get("10") if isinstance(envelope, dict) else None
+    extension = _decode_message_metadata(meta.get("extJson")) if isinstance(meta, dict) else {}
+    token = extension.get(AI_PRE_REPLY_EXTENSION_KEY)
+    return token if isinstance(token, str) else ""
+
+
+def _decode_message_metadata(raw: Any) -> dict:
+    """将闲鱼推送的元数据读取为字典，兼容 JSON 字符串与已解析对象。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _normalize_message_id(value: Any) -> str:
+    """将字符串或正整数消息 ID 转成非空字符串。"""
+    if isinstance(value, str):
+        normalized = value.strip()
+        return "" if normalized in ("0", "-1") else normalized
+    return str(value) if type(value) is int and value > 0 else ""
 
 
 def _extract_text(text_obj: Any) -> str:

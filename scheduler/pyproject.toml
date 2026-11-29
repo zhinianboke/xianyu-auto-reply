@@ -28,7 +28,6 @@ dependencies = [
     "python-jose[cryptography]==3.3.0",
     "passlib[bcrypt]==1.7.4",
     "bcrypt==5.0.0",
-    "playwright",
     "Pillow>=10.0.0",
     # 公共单品发布的图片/视频模块依赖，与网页后端保持一致。
     "pycryptodome>=3.19.0",

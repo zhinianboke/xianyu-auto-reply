@@ -2,7 +2,7 @@
 # 单阶段构建，直接使用Python源码
 #
 # 体积优化说明（详见 PR 描述）：
-#   1. 系统基础包层与 scheduler / websocket 保持完全一致，三个镜像可以复用同一层；
+#   1. 三个后端镜像共用系统基础包层，Backend-Web 和 WebSocket 另共用浏览器运行库层；
 #   2. gcc / libc6-dev 只在 pip 安装期间存在，同层安装并卸载，不会残留在镜像里；
 #   3. playwright 先用 --with-deps 装一轮系统依赖，patchright 复用这些依赖，
 #      不再触发第二次 apt 安装；
@@ -11,7 +11,6 @@
 # 基础镜像走 docker.io 官方名（由 buildx 的 buildkitd 镜像加速配置拉取，见流水线 BUILDKIT 配置）
 FROM python:3.11-slim
 
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
@@ -24,12 +23,16 @@ RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
 
 WORKDIR /app
 
-# 系统基础包：三个服务保持完全一致的命令，这层才能跨镜像复用
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl ca-certificates \
-        fonts-dejavu-core fonts-liberation \
+# 系统基础包：三个后端镜像共用该构建层
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# Playwright 的 Node 驱动启动前需要 libatomic1，显式安装以便在清理 gcc 后保留。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libatomic1 fonts-dejavu-core fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 # 复制项目源码
 COPY common /app/common

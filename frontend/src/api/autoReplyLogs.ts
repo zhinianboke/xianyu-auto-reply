@@ -33,6 +33,9 @@ export interface AutoReplyLogItem {
   error_message: string | null
   send_status: string
   send_fail_reason: string | null
+  ai_pre_reply_text?: string | null
+  ai_pre_reply_status?: string | null
+  ai_pre_reply_message?: string | null
   created_at: string | null
   updated_at: string | null
 }
@@ -55,6 +58,7 @@ export const getAutoReplyLogs = async (params?: {
   matched_rule_type?: string
   send_status?: string
   message_type?: string
+  ai_pre_reply_only?: boolean
   page?: number
   page_size?: number
 }): Promise<AutoReplyLogListResponse> => {
@@ -66,6 +70,7 @@ export const getAutoReplyLogs = async (params?: {
   if (params?.matched_rule_type) queryParams.append('matched_rule_type', params.matched_rule_type)
   if (params?.send_status) queryParams.append('send_status', params.send_status)
   if (params?.message_type) queryParams.append('message_type', params.message_type)
+  if (params?.ai_pre_reply_only) queryParams.append('ai_pre_reply_only', 'true')
   if (params?.page) queryParams.append('page', params.page.toString())
   if (params?.page_size) queryParams.append('page_size', params.page_size.toString())
 

@@ -9,6 +9,7 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.xianyu.ai_pre_reply import AIPreReplyReceipts
 from app.services.xianyu.auto_reply_ai import AutoReplyAiMixin
 from app.services.xianyu.auto_reply_chat import AutoReplyChatMixin
 from app.services.xianyu.auto_reply_defaults import AutoReplyDefaultsMixin
@@ -98,6 +99,7 @@ class AutoReplyService(
         self.cookie_id = cookie_id
         self.xianyu_instance = xianyu_instance
         self.auto_reply_log_service = AutoReplyLogService(cookie_id)
+        self.ai_pre_reply_receipts = AIPreReplyReceipts()
         self._account: Optional[XYAccount] = None
         # 消息过滤关键词缓存
         self._filter_keywords_cache: Dict[str, List[str]] = {}
@@ -131,6 +133,7 @@ class AutoReplyService(
         chat_id: str,
         item_id: Optional[str] = None,
         msg_time: str = "",
+        websocket=None,
     ) -> Optional[Any]:
         """获取自动回复(主入口)
         
@@ -144,6 +147,7 @@ class AutoReplyService(
             chat_id: 会话ID
             item_id: 商品ID(可选)
             msg_time: 消息时间
+            websocket: 当前 WebSocket，供 AI 生成前发送确认消息
             
         Returns:
             回复内容,None表示不回复
@@ -172,10 +176,15 @@ class AutoReplyService(
                     return keyword_reply
                 
                 ai_reply = await self.get_ai_reply(
-                    session, send_user_name, send_user_id, send_message, item_id, chat_id
+                    session, send_user_name, send_user_id, send_message, item_id, chat_id,
+                    websocket=websocket,
                 )
                 if ai_reply:
                     return ai_reply
+                if pause_manager.is_chat_paused(chat_id, self.cookie_id):
+                    if reply_trace is not None:
+                        reply_trace.update(process_status="skipped", decision_reason="chat_paused")
+                    return None
                 
                 default_reply = await self.get_default_reply(
                     session, send_user_name, send_user_id, send_message, chat_id, item_id, msg_time

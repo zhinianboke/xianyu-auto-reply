@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 from loguru import logger
 
+from common.utils.xianyu_message_parser import extract_sent_message_id
 from common.utils.xianyu_official_accounts import ensure_xianyu_message_recipient
 from common.utils.xianyu_utils import generate_device_id, generate_mid, generate_uuid, trans_cookies
 from .im_token import (
@@ -348,15 +349,7 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
         # 需在此识别为发送失败并抛出明文原因，供上层反馈给前端。
         self._raise_if_send_rejected(response)
         # 解析服务端返回的 messageId，供消息撤回功能使用
-        body = response.get("body", {})
-        message_id = ""
-        if isinstance(body, dict):
-            raw_message_id = body.get("messageId") or body.get("1")
-            if isinstance(raw_message_id, dict):
-                raw_message_id = raw_message_id.get("messageId") or raw_message_id.get("1")
-            if isinstance(raw_message_id, str):
-                message_id = raw_message_id
-        return {"response": response, "messageId": message_id, "uuid": message_uuid}
+        return {"response": response, "messageId": extract_sent_message_id(response), "uuid": message_uuid}
 
     async def send_image_message(
         self,
@@ -435,15 +428,7 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
         )
         # 与文本发送一致，识别安全拦截等业务错误并抛出明文原因
         self._raise_if_send_rejected(response)
-        body = response.get("body", {})
-        message_id = ""
-        if isinstance(body, dict):
-            raw_message_id = body.get("messageId") or body.get("1")
-            if isinstance(raw_message_id, dict):
-                raw_message_id = raw_message_id.get("messageId") or raw_message_id.get("1")
-            if isinstance(raw_message_id, str):
-                message_id = raw_message_id
-        return {"response": response, "messageId": message_id, "uuid": message_uuid}
+        return {"response": response, "messageId": extract_sent_message_id(response), "uuid": message_uuid}
 
     async def recall_message(self, message_id: str) -> Dict[str, Any]:
         """通过闲鱼官方 IM 协议撤回一条消息"""

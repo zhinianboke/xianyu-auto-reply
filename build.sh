@@ -193,7 +193,7 @@ build_images() {
     echo -e "${GREEN}✓ WebSocket 镜像构建完成${NC}"
     echo ""
 
-    echo -e "${CYAN}>>> 构建 Scheduler 镜像（含Playwright）...${NC}"
+    echo -e "${CYAN}>>> 构建 Scheduler 镜像...${NC}"
     $DC_CMD build scheduler
     echo -e "${GREEN}✓ Scheduler 镜像构建完成${NC}"
     echo ""

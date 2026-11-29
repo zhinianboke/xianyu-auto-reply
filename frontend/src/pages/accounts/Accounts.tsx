@@ -17,6 +17,7 @@ import { getUserSetting } from '@/api/settings'
 import { DeliveryBlockRulesModal } from './DeliveryBlockRulesModal'
 import { RefundCancelModal } from './RefundCancelModal'
 import { AgreeDeliverModal } from './AgreeDeliverModal'
+import { AIPreReplyFields, DEFAULT_AI_PRE_REPLY } from './AIPreReplyFields'
 import type { AccountDetail } from '@/types'
 
 type ModalType = 'qrcode' | 'password' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
@@ -207,8 +208,11 @@ export function Accounts() {
   const [aiTimeRangeEnd, setAiTimeRangeEnd] = useState('')
   const [aiManualReplyPauseEnabled, setAiManualReplyPauseEnabled] = useState(false)
   const [aiManualReplyPauseMinutes, setAiManualReplyPauseMinutes] = useState(10)
+  const [aiPreReply, setAiPreReply] = useState(DEFAULT_AI_PRE_REPLY)
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false)
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
+  const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false)
+  const aiSettingsRequest = useRef(0)
   const [aiTesting, setAiTesting] = useState(false)
   const [aiModelOptions, setAiModelOptions] = useState<AIModelOption[]>([])
   const [aiModelsLoading, setAiModelsLoading] = useState(false)
@@ -488,6 +492,7 @@ export function Accounts() {
 
   // 关闭弹窗时清理
   const closeModal = useCallback(() => {
+    if (activeModal === 'ai-settings') aiSettingsRequest.current += 1
     if (activeModal === 'password' && pwdStatus !== 'success') {
       pwdLoginClosedRef.current = true
       pwdLoginRequestIdRef.current += 1
@@ -1428,12 +1433,15 @@ export function Accounts() {
 
   // ==================== AI设置管理 ====================
   const openAISettings = async (account: AccountWithKeywordCount) => {
+    const requestId = ++aiSettingsRequest.current
     setAiSettingsAccount(account)
     setActiveModal('ai-settings')
     setAiSettingsLoading(true)
+    setAiSettingsLoaded(false)
     setAiModelOptions([])
     try {
       const settings = await getAIReplySettings(account.id)
+      if (requestId !== aiSettingsRequest.current) return
       const providerType = (settings.provider_type as AIProviderType) || 'openai_compatible'
       setAiProviderType(providerType)
       setAiEnabled(settings.ai_enabled ?? settings.enabled ?? false)
@@ -1453,11 +1461,18 @@ export function Accounts() {
       setAiTimeRangeEnd(formatTime(settings.ai_time_range_end))
       setAiManualReplyPauseEnabled(settings.manual_reply_ai_pause_enabled ?? false)
       setAiManualReplyPauseMinutes(settings.manual_reply_ai_pause_minutes ?? 10)
+      setAiPreReply({
+        ai_pre_reply_enabled: settings.ai_pre_reply_enabled ?? DEFAULT_AI_PRE_REPLY.ai_pre_reply_enabled,
+        ai_pre_reply_text: settings.ai_pre_reply_text ?? DEFAULT_AI_PRE_REPLY.ai_pre_reply_text,
+        ai_pre_reply_cooldown_minutes: settings.ai_pre_reply_cooldown_minutes ?? DEFAULT_AI_PRE_REPLY.ai_pre_reply_cooldown_minutes,
+      })
+      setAiSettingsLoaded(true)
     } catch (error) {
+      if (requestId !== aiSettingsRequest.current) return
       const detail = getApiErrorMessage(error, '加载AI设置失败')
       addToast({ type: 'error', message: detail })
     } finally {
-      setAiSettingsLoading(false)
+      if (requestId === aiSettingsRequest.current) setAiSettingsLoading(false)
     }
   }
 
@@ -1536,8 +1551,39 @@ export function Accounts() {
     }
   }
 
+  const getAISettingsPayload = () => {
+    const text = aiPreReply.ai_pre_reply_text.trim()
+    if (aiEnabled && aiPreReply.ai_pre_reply_enabled && !text) {
+      addToast({ type: 'warning', message: '开启 AI 生成前确认消息时，确认文案不能为空' })
+      return null
+    }
+    const cooldown = aiPreReply.ai_pre_reply_cooldown_minutes
+    if (aiEnabled && aiPreReply.ai_pre_reply_enabled && (!Number.isInteger(cooldown) || cooldown < 1 || cooldown > 1440)) {
+      addToast({ type: 'warning', message: '确认消息冷却时间须为 1 至 1440 分钟' })
+      return null
+    }
+    return {
+      ai_enabled: aiEnabled,
+      provider_type: aiProviderType,
+      base_url: aiApiUrl,
+      api_key: aiApiKey,
+      model_name: aiModelName,
+      max_discount_percent: aiMaxDiscountPercent,
+      max_discount_amount: aiMaxDiscountAmount,
+      max_bargain_rounds: aiMaxBargainRounds,
+      custom_prompts: aiCustomPrompts,
+      ai_time_range_start: aiTimeRangeStart,
+      ai_time_range_end: aiTimeRangeEnd,
+      manual_reply_ai_pause_enabled: aiManualReplyPauseEnabled,
+      manual_reply_ai_pause_minutes: aiManualReplyPauseMinutes,
+      ...(aiEnabled && (aiPreReply.ai_pre_reply_enabled
+        ? { ...aiPreReply, ai_pre_reply_text: text }
+        : { ai_pre_reply_enabled: false })),
+    }
+  }
+
   const handleSaveAISettings = async () => {
-    if (!aiSettingsAccount) return
+    if (!aiSettingsAccount || !aiSettingsLoaded || aiSettingsSaving || aiTesting) return
     if (aiEnabled) {
       const missingItems = getCurrentAIConfigMissingItems()
       if (missingItems.length > 0) {
@@ -1545,23 +1591,11 @@ export function Accounts() {
         return
       }
     }
+    const payload = getAISettingsPayload()
+    if (!payload) return
     try {
       setAiSettingsSaving(true)
-      const result = await updateAIReplySettings(aiSettingsAccount.id, {
-        ai_enabled: aiEnabled,
-        provider_type: aiProviderType,
-        base_url: aiApiUrl,
-        api_key: aiApiKey,
-        model_name: aiModelName,
-        max_discount_percent: aiMaxDiscountPercent,
-        max_discount_amount: aiMaxDiscountAmount,
-        max_bargain_rounds: aiMaxBargainRounds,
-        custom_prompts: aiCustomPrompts,
-        ai_time_range_start: aiTimeRangeStart,
-        ai_time_range_end: aiTimeRangeEnd,
-        manual_reply_ai_pause_enabled: aiManualReplyPauseEnabled,
-        manual_reply_ai_pause_minutes: aiManualReplyPauseMinutes,
-      })
+      const result = await updateAIReplySettings(aiSettingsAccount.id, payload)
       if (!result.success) {
         addToast({ type: 'warning', message: result.message || 'AI配置未填写完整，无法开启AI回复' })
         return
@@ -1583,30 +1617,18 @@ export function Accounts() {
 
   // 测试AI连接
   const handleTestAI = async () => {
-    if (!aiSettingsAccount) return
+    if (!aiSettingsAccount || !aiSettingsLoaded || aiSettingsSaving || aiTesting) return
     const missingItems = getCurrentAIConfigMissingItems()
     if (missingItems.length > 0) {
       addToast({ type: 'warning', message: getAIConfigIncompleteMessage(missingItems) })
       return
     }
+    const payload = getAISettingsPayload()
+    if (!payload) return
     // 先保存设置再测试
     try {
       setAiTesting(true)
-      const saveResult = await updateAIReplySettings(aiSettingsAccount.id, {
-        ai_enabled: aiEnabled,
-        provider_type: aiProviderType,
-        base_url: aiApiUrl,
-        api_key: aiApiKey,
-        model_name: aiModelName,
-        max_discount_percent: aiMaxDiscountPercent,
-        max_discount_amount: aiMaxDiscountAmount,
-        max_bargain_rounds: aiMaxBargainRounds,
-        custom_prompts: aiCustomPrompts,
-        ai_time_range_start: aiTimeRangeStart,
-        ai_time_range_end: aiTimeRangeEnd,
-        manual_reply_ai_pause_enabled: aiManualReplyPauseEnabled,
-        manual_reply_ai_pause_minutes: aiManualReplyPauseMinutes,
-      })
+      const saveResult = await updateAIReplySettings(aiSettingsAccount.id, payload)
       if (!saveResult.success) {
         addToast({ type: 'warning', message: saveResult.message || 'AI配置未填写完整，无法测试AI连接' })
         return
@@ -3538,7 +3560,7 @@ export function Accounts() {
           <div className="modal-content max-w-lg">
             <div className="modal-header">
               <h2 className="modal-title">AI回复设置</h2>
-              <button onClick={closeModal} className="modal-close">
+              <button type="button" onClick={closeModal} className="modal-close" aria-label="关闭" disabled={aiSettingsSaving || aiTesting}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -3547,6 +3569,10 @@ export function Accounts() {
                 <div className="flex items-center justify-center py-8">
                   <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
                 </div>
+              ) : !aiSettingsLoaded ? (
+                <button type="button" className="btn-ios-secondary" onClick={() => void openAISettings(aiSettingsAccount)}>
+                  重新加载 AI 设置
+                </button>
               ) : (
                 <>
                   <div className="input-group">
@@ -3676,6 +3702,8 @@ export function Accounts() {
                       )}
                     </div>
                   )}
+
+                  {aiEnabled && <AIPreReplyFields value={aiPreReply} onChange={setAiPreReply} />}
 
                   {/* API配置 */}
                   <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
@@ -3845,7 +3873,7 @@ export function Accounts() {
                       <button
                         type="button"
                         onClick={handleTestAI}
-                        disabled={aiTesting}
+                        disabled={aiTesting || aiSettingsSaving}
                         className="btn-ios-primary w-full"
                       >
                         {aiTesting ? (
@@ -3965,13 +3993,13 @@ export function Accounts() {
               )}
             </div>
             <div className="modal-footer">
-              <button type="button" onClick={closeModal} className="btn-ios-secondary" disabled={aiSettingsSaving}>
+              <button type="button" onClick={closeModal} className="btn-ios-secondary" disabled={aiSettingsSaving || aiTesting}>
                 取消
               </button>
               <button
                 onClick={handleSaveAISettings}
                 className="btn-ios-primary"
-                disabled={aiSettingsSaving || aiSettingsLoading}
+                disabled={aiSettingsSaving || aiTesting || !aiSettingsLoaded}
               >
                 {aiSettingsSaving ? (
                   <span className="flex items-center gap-2">

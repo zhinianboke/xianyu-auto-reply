@@ -9,28 +9,39 @@ XianyuAsync核心类
 5. 管理WebSocket连接生命周期
 """
 import asyncio
+import base64
 import json
 import time
 import os
 import sys
+import traceback
 import aiohttp
 from collections import defaultdict
 from typing import Dict, Optional, Tuple
 from loguru import logger
 
 from common.utils.xianyu_utils import (
-    trans_cookies, generate_device_id, generate_mid
+    trans_cookies, generate_device_id, generate_mid, generate_uuid
 )
 from common.utils.time_utils import get_beijing_now_naive
 from common.utils.text_utils import safe_str
+from common.utils.xianyu_message_parser import (
+    AI_PRE_REPLY_EXTENSION_KEY,
+    extract_push_message_ids,
+    extract_push_pre_reply_token,
+    extract_send_rejection,
+)
 from common.utils.xianyu_official_accounts import (
     is_xianyu_official_robot_user,
+    is_xianyu_system_notification_user,
     message_targets_official_robot,
+    normalize_goofish_user_id,
 )
 from app.services.xianyu.connection_manager import ConnectionManager, ConnectionState
 from app.services.xianyu.connection_errors import (
     is_network_connection_error, is_token_or_session_failure,
 )
+from app.services.xianyu.lwp_responses import LwpResponses
 from app.services.xianyu.token_manager import TokenManager
 
 # 配置常量
@@ -138,10 +149,7 @@ class XianyuAsync:
         self.message_semaphore = asyncio.Semaphore(100)
         self.active_message_tasks = 0
 
-        # LWP 请求-响应关联：按 mid 等待服务端响应
-        # key: mid（客户端发送时生成），value: asyncio.Future（消息循环收到响应时 set_result）
-        # 用于 /r/SingleChatConversation/create 等需要拿响应结果的请求
-        self._pending_mid_futures: Dict[str, asyncio.Future] = {}
+        self._lwp_responses = LwpResponses(self.cookie_id)
         
         # Session
         self.session = None
@@ -689,6 +697,15 @@ class XianyuAsync:
                 # 定期记录活跃任务数（每100个任务记录一次）
                 if self.active_message_tasks % 100 == 0 and self.active_message_tasks > 0:
                     logger.info(f"【{self.cookie_id}】当前活跃消息处理任务数: {self.active_message_tasks}")
+
+    def _handle_incoming_frame(self, message_data: dict, websocket) -> None:
+        """优先分派当前连接的回执，再处理心跳和聊天推送。"""
+        matched = self._lwp_responses.dispatch(websocket, message_data)
+        if matched and "body" not in message_data:
+            return
+        if not matched and self.connection_manager.handle_heartbeat_response(message_data):
+            return
+        self._create_tracked_task(self._handle_message_with_semaphore(message_data, websocket))
     
     async def handle_message(self, message_data: dict, websocket):
         """
@@ -724,8 +741,27 @@ class XianyuAsync:
                     raw_message = parsed_message.get("raw_message", {})
                     item_id = parsed_message.get("item_id", "")
                     send_user_id = parsed_message.get("send_user_id", "")
+                    chat_id = parsed_message.get("chat_id", "")
                     msg_time = parsed_message.get("msg_time", "")
                     is_plain_text = bool(parsed_message.get("is_plain_text", False))
+
+                    # 确认消息的卖家侧推送不属于人工回复或手动重发命令。
+                    myid = normalize_goofish_user_id(self.myid)
+                    if isinstance(raw_message, dict) and myid and normalize_goofish_user_id(send_user_id) == myid:
+                        message_ids = extract_push_message_ids(raw_message)
+                        if await auto_reply_service.ai_pre_reply_receipts.contains_message(
+                            chat_id, send_message, *message_ids, token=extract_push_pre_reply_token(raw_message),
+                        ):
+                            logger.info(
+                                "【{}】跳过 AI 生成前确认消息的卖家侧推送: chat_id={}, message_ids={}",
+                                self.cookie_id, chat_id, message_ids,
+                            )
+                            return
+
+                    # 纯文本系统通知沿用聊天日志及通知路径。
+                    if is_plain_text and is_xianyu_system_notification_user(send_user_id):
+                        await auto_reply_service.handle_chat_message(parsed_message, ws)
+                        return
                     
                     # 0. 检查是否是自己发出的消息，且包含重发货触发关键字。
                     # 这是卖家主动操作，不参与普通文本自动发货拦截。
@@ -1988,12 +2024,15 @@ class XianyuAsync:
             logger.error(f"[{msg_time}] 【{self.cookie_id}】处理确认收货图片失败: {e}")
             return None
     
-    async def send_msg(self, websocket, chat_id: str, send_user_id: str, content: str):
+    async def send_msg(
+        self, websocket, chat_id: str, send_user_id: str, content: str, *, pre_reply_token: str | None = None,
+    ):
         """发送文本消息（参照旧框架实现）
 
         消息通过 WebSocket 发出后立即返回成功（不阻塞自动回复）。
         同时注册 mid 等待队列，返回结果中携带 mid，供上层在写入日志后
         异步等待服务端响应、回写发送状态（识别 CSI_FORBID 安全拦截等失败）。
+        pre_reply_token 为确认消息的扩展标识，供卖家侧推送关联。
         """
         if is_xianyu_official_robot_user(send_user_id):
             error_message = "禁止向闲鱼官方机器人发送消息"
@@ -2008,10 +2047,9 @@ class XianyuAsync:
                 "error_message": error_message,
             }
 
+        send_future = None
+        mid = None
         try:
-            import base64
-            from common.utils.xianyu_utils import generate_mid, generate_uuid
-
             # 构建消息内容（参照旧框架）
             msg_content = {
                 "contentType": 1,
@@ -2019,6 +2057,7 @@ class XianyuAsync:
             }
             content_json = json.dumps(msg_content, ensure_ascii=False)
             content_base64 = base64.b64encode(content_json.encode("utf-8")).decode("utf-8")
+            extension = {AI_PRE_REPLY_EXTENSION_KEY: pre_reply_token} if pre_reply_token else {}
 
             mid = generate_mid()
             msg = {
@@ -2034,7 +2073,7 @@ class XianyuAsync:
                             "custom": {"type": 1, "data": content_base64}
                         },
                         "redPointPolicy": 0,
-                        "extension": {"extJson": "{}"},
+                        "extension": {"extJson": json.dumps(extension)},
                         "ctx": {"appVersion": "1.0", "platform": "web"},
                         "mtags": {},
                         "msgReadStatusSetting": 1
@@ -2055,32 +2094,24 @@ class XianyuAsync:
             msg_str = json.dumps(msg)
             logger.info(f"【{self.cookie_id}】WebSocket发送数据长度: {len(msg_str)} 字节")
 
-            # 注册 mid 等待队列（供上层写日志后异步检测发送结果），注册失败不影响发送
-            registered_mid = None
-            send_future = None
-            try:
-                loop = asyncio.get_running_loop()
-                send_future = loop.create_future()
-                self._pending_mid_futures[mid] = send_future
-                registered_mid = mid
-            except Exception as reg_e:
-                logger.warning(f"【{self.cookie_id}】注册发送结果检测失败（不影响发送）: {self._safe_str(reg_e)}")
-
+            send_future = self._lwp_responses.register(websocket, mid)
             await websocket.send(msg_str)
             logger.info(f"【{self.cookie_id}】发送消息成功: {content[:50]}...")
             return {
                 "success": True,
                 "mode": "text",
                 "content": content,
-                "mid": registered_mid,
+                "mid": mid,
                 # 直接携带 Future 引用：即使服务端响应在上层 await 之前到达
-                # （_dispatch_mid_response 已 set_result 并从字典移除），
-                # 持有引用仍能拿到结果，避免漏判拦截
+                # 持有引用仍能拿到结果，避免漏判拦截。
                 "send_future": send_future,
             }
+        except asyncio.CancelledError:
+            self.discard_message_send_response(send_future, mid)
+            raise
         except Exception as e:
+            self.discard_message_send_response(send_future, mid)
             logger.error(f"【{self.cookie_id}】发送消息失败: {e}")
-            import traceback
             logger.error(f"【{self.cookie_id}】发送消息异常堆栈: {traceback.format_exc()}")
             return {
                 "success": False,
@@ -2108,35 +2139,33 @@ class XianyuAsync:
             }
 
         headers = message.get("headers")
-        mid = headers.get("mid") if isinstance(headers, dict) else None
+        raw_mid = headers.get("mid") if isinstance(headers, dict) else None
+        mid = str(raw_mid) if isinstance(raw_mid, str) or type(raw_mid) is int else None
         send_future = None
         try:
             # 这里只序列化远程返回对象，不补充或修改任何 LWP 字段。
             msg_str = json.dumps(message, ensure_ascii=False)
             if mid:
-                try:
-                    loop = asyncio.get_running_loop()
-                    send_future = loop.create_future()
-                    self._pending_mid_futures[str(mid)] = send_future
-                except Exception as reg_exc:  # noqa: BLE001
-                    logger.warning(f"【{self.cookie_id}】注册远程位置报文响应检测失败: {self._safe_str(reg_exc)}")
+                send_future = self._lwp_responses.register(websocket, mid)
 
             await websocket.send(msg_str)
             logger.info(f"【{self.cookie_id}】已转发远程位置消息报文: mid={mid or 'unknown'}")
             return {
                 "success": True,
                 "mode": "external_contact",
-                "mid": str(mid) if mid else None,
+                "mid": mid,
                 "send_future": send_future,
             }
-        except Exception as exc:  # noqa: BLE001
-            if mid:
-                self._pending_mid_futures.pop(str(mid), None)
-            logger.error(f"【{self.cookie_id}】转发远程位置消息报文失败: {exc}")
+        except asyncio.CancelledError:
+            self.discard_message_send_response(send_future, mid)
+            raise
+        except Exception as exc:
+            self.discard_message_send_response(send_future, mid)
+            logger.exception("【{}】转发远程位置消息报文失败: mid={}", self.cookie_id, mid)
             return {
                 "success": False,
                 "mode": "external_contact",
-                "mid": str(mid) if mid else None,
+                "mid": mid,
                 "error_message": str(exc),
             }
 
@@ -2167,62 +2196,28 @@ class XianyuAsync:
         if send_future is None:
             return None
         try:
-            response = await asyncio.wait_for(send_future, timeout=timeout)
-            return self._extract_send_reject_reason(response)
-        except asyncio.TimeoutError:
+            response = await self.wait_message_send_response(send_future, mid, timeout)
+            return extract_send_rejection(response)[1] or None
+        except TimeoutError:
             return None
+        except ConnectionError as e:
+            logger.warning("【{}】连接断开，未确认发送结果: mid={}, error={}", self.cookie_id, mid, e)
+            return str(e)
         except Exception as e:
             logger.warning(f"【{self.cookie_id}】检测发送结果异常: {self._safe_str(e)}")
             return None
-        finally:
-            # 已被 _dispatch_mid_response 分派的 mid 已从字典移除（pop 安全幂等）；
-            # 超时未响应的 mid 在此清理，防止 _pending_mid_futures 堆积
-            if mid:
-                self._pending_mid_futures.pop(mid, None)
 
-    @staticmethod
-    def _extract_send_reject_reason(response: dict) -> Optional[str]:
-        """从发送响应中提取拦截原因，未被拦截返回 None
+    async def wait_message_send_response(
+        self, send_future: asyncio.Future, mid: str | None, timeout: float = 10.0
+    ) -> dict:
+        """等待指定 Future 的原始回执，结束时释放对应 mid，超时抛出 TimeoutError。"""
+        return await self._lwp_responses.wait(send_future, mid, timeout)
 
-        Args:
-            response: 服务端返回的完整响应（含 headers/code/body）
-
-        Returns:
-            拦截原因明文（含 moreInfo 类型），未拦截返回 None
-        """
-        if not isinstance(response, dict):
-            return None
-        body = response.get("body", {})
-        if isinstance(body, dict) and body.get("reason"):
-            reason = body.get("reason", "")
-            more_info = body.get("moreInfo", "")
-            return f"{reason}（{more_info}）" if more_info else reason
-        return None
+    def discard_message_send_response(self, send_future: asyncio.Future | None, mid: str | None) -> None:
+        """释放指定发送回执，保留同一 mid 下其它任务的等待记录。"""
+        self._lwp_responses.discard(send_future, mid)
 
     # ==================== LWP 请求-响应关联 ====================
-
-    def _dispatch_mid_response(self, message_data: dict) -> None:
-        """将带 mid 的服务端响应分派给等待中的 Future
-        
-        LWP 协议规则：客户端发请求时在 headers.mid 生成唯一ID，
-        服务端响应时会在 headers.mid 带回同样的ID。
-        用于 create_chat_conversation 等需要拿响应结果的请求。
-        
-        Args:
-            message_data: 解析后的 WebSocket 消息字典
-        """
-        try:
-            if not isinstance(message_data, dict):
-                return
-            headers = message_data.get("headers") or {}
-            mid = headers.get("mid") if isinstance(headers, dict) else None
-            if not mid or mid not in self._pending_mid_futures:
-                return
-            future = self._pending_mid_futures.pop(mid, None)
-            if future is not None and not future.done():
-                future.set_result(message_data)
-        except Exception as e:
-            logger.warning(f"【{self.cookie_id}】分派 mid 响应失败: {e}")
 
     async def create_chat_conversation(
         self,
@@ -2391,9 +2386,7 @@ class XianyuAsync:
         }
 
         # 注册等待 Future 并发送请求
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future = loop.create_future()
-        self._pending_mid_futures[mid] = future
+        future = self._lwp_responses.register(ws, mid, timeout)
 
         try:
             # 打印完整请求体，便于与服务端响应对照排查
@@ -2405,7 +2398,7 @@ class XianyuAsync:
             await ws.send(json.dumps(msg))
 
             # 等待服务端响应
-            response = await asyncio.wait_for(future, timeout=timeout)
+            response = await self.wait_message_send_response(future, mid, timeout)
 
             # 打印完整响应体，便于排查 cid 解析失败、服务端报错等问题
             logger.info(
@@ -2428,17 +2421,13 @@ class XianyuAsync:
                 return None, response if isinstance(response, dict) else {}
             return chat_id, response if isinstance(response, dict) else {}
         except asyncio.TimeoutError:
-            # 超时清理 pending
-            self._pending_mid_futures.pop(mid, None)
             logger.error(
                 f"【{self.cookie_id}】创建会话超时: to_user_id={to_user_id}, "
                 f"item_id={item_id}, timeout={timeout}s"
             )
             raise TimeoutError(f"创建会话超时（{timeout}秒）")
-        except Exception:
-            # 其他异常也要清理
-            self._pending_mid_futures.pop(mid, None)
-            raise
+        finally:
+            self.discard_message_send_response(future, mid)
 
     async def _reconnect_with_new_token(self, timeout: float = 50.0) -> bool:
         """先刷新 token，成功拿到新 token 后才强制断线重连，等待新连接就绪。
@@ -3155,41 +3144,27 @@ class XianyuAsync:
                                 try:
                                     message_data = json.loads(message)
                                     
-                                    # 处理心跳响应
-                                    if self.connection_manager.handle_heartbeat_response(message_data):
-                                        continue
-                                    
-                                    # 处理LWP请求-响应关联：如果响应的mid命中等待队列，
-                                    # resolve对应Future（用于 create_chat 等需要等待结果的请求）
-                                    self._dispatch_mid_response(message_data)
-                                    
-                                    # 处理其他消息
-                                    # 使用追踪的异步任务处理消息，防止阻塞后续消息接收
-                                    # 并通过信号量控制并发数量，防止内存泄漏
-                                    self._create_tracked_task(self._handle_message_with_semaphore(message_data, websocket))
+                                    self._handle_incoming_frame(message_data, websocket)
                                     
                                 except Exception as e:
                                     logger.error(f"【{self.cookie_id}】处理消息出错: {e}")
                                     continue
 
-                            # 正常关闭码会让 async for 无异常结束，同样需要识别启动
-                            # 过期 Token 的短连接，避免下一轮继续复用已被拒绝的 Token。
-                            connected_duration = time.time() - self._connection_start_time
-                            if self._reject_expired_startup_token_after_short_disconnect(
-                                connected_duration
-                            ):
-                                self.connection_manager.set_connection_state(
-                                    ConnectionState.RECONNECTING,
-                                    "启动过期Token连接被快速关闭",
-                                )
-                                await self._interruptible_sleep(self.token_retry_interval)
-                                continue
-                        
                         finally:
+                            self._lwp_responses.close(websocket)
                             # 清理WebSocket引用
                             if self.connection_manager.ws == websocket:
                                 self.connection_manager.ws = None
                                 logger.info(f"【{self.cookie_id}】WebSocket连接已退出")
+
+                    # 正常关闭也需要识别启动过期 Token，避免下一轮继续复用。
+                    connected_duration = time.time() - self._connection_start_time
+                    if self._reject_expired_startup_token_after_short_disconnect(connected_duration):
+                        self.connection_manager.set_connection_state(
+                            ConnectionState.RECONNECTING, "启动过期Token连接被快速关闭",
+                        )
+                        await self._interruptible_sleep(self.token_retry_interval)
+                        continue
                 
                 except Exception as e:
                     error_msg = str(e)

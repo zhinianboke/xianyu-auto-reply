@@ -8,9 +8,13 @@ AI回复设置服务
 """
 from __future__ import annotations
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.services.ai_pre_reply_settings import (
+    read_ai_pre_reply_settings,
+    validate_ai_pre_reply_update,
+)
 from common.services.ai_provider_service import (
     DEFAULT_AI_BASE_URL,
     DEFAULT_AI_PROVIDER_TYPE,
@@ -69,13 +73,36 @@ class AIReplySettingsService:
         payload["manual_reply_ai_pause_minutes"] = max(
             1, min(1440, int(payload.get("manual_reply_ai_pause_minutes", 10) or 10))
         )
+        payload.update(read_ai_pre_reply_settings(stored))
         return payload
 
     async def get_settings(self, account: XYAccount) -> dict:
         return self._extract_settings(account)
 
     async def update_settings(self, account: XYAccount, payload: dict) -> dict:
-        # 先获取现有设置，然后合并新的设置
+        """锁定账号后合并部分更新，防止并发保存覆盖已提交的设置。"""
+        stmt = (
+            select(XYAccount)
+            .where(XYAccount.id == account.id, XYAccount.owner_id == account.owner_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        try:
+            locked_account = (await self.session.execute(stmt)).scalar_one_or_none()
+            if locked_account is None:
+                raise ValueError("账号不存在")
+            merged = self._merge_settings(locked_account, payload)
+            metadata = dict(locked_account.metadata_json or {})
+            metadata["ai_reply_settings"] = merged
+            locked_account.metadata_json = metadata
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        return merged
+
+    def _merge_settings(self, account: XYAccount, payload: dict) -> dict:
+        """用提交的字段合并账号设置，返回校验结果。"""
         existing = self._extract_settings(account)
         
         # 只更新payload中明确提供的字段
@@ -116,6 +143,7 @@ class AIReplySettingsService:
             merged["manual_reply_ai_pause_minutes"] = int(
                 payload.get("manual_reply_ai_pause_minutes") or 10
             )
+        merged.update(validate_ai_pre_reply_update(existing, payload))
         merged["provider_type"] = normalize_ai_provider_type(
             merged.get("provider_type"),
             merged.get("base_url"),
@@ -127,16 +155,6 @@ class AIReplySettingsService:
                 raise ValueError(f"AI配置未填写完整，请先补全：{'、'.join(missing_fields)}")
         merged["enabled"] = merged["ai_enabled"]
         
-        metadata = dict(account.metadata_json or {})
-        metadata["ai_reply_settings"] = merged
-        stmt = (
-            update(XYAccount)
-            .where(XYAccount.id == account.id)
-            .values(metadata_json=metadata)
-        )
-        await self.session.execute(stmt)
-        await self.session.commit()
-        account.metadata_json = metadata
         return merged
 
     async def list_settings(self, owner_id: int) -> dict[str, dict]:

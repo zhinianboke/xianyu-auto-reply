@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 OFFICIAL_ROBOT_USER_IDS = frozenset({"2223046249624"})
+SYSTEM_NOTIFICATION_USER_IDS = frozenset({"2222880673631"})
 
 
 def normalize_goofish_user_id(user_id: Any) -> str:
@@ -35,6 +36,11 @@ def is_xianyu_official_robot_user(user_id: Any) -> bool:
         是官方机器人时返回True，否则返回False。
     """
     return normalize_goofish_user_id(user_id) in OFFICIAL_ROBOT_USER_IDS
+
+
+def is_xianyu_system_notification_user(user_id: Any) -> bool:
+    """识别仅需跳过聊天自动回复的已知闲鱼系统通知账号。"""
+    return normalize_goofish_user_id(user_id) in SYSTEM_NOTIFICATION_USER_IDS
 
 
 def ensure_xianyu_message_recipient(user_id: Any) -> None:

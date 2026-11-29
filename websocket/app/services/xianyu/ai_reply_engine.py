@@ -16,17 +16,18 @@ import asyncio
 import json
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.session import async_session_maker
 from common.models.xy_account import XYAccount
 from common.models.ai_chat_message import AIChatMessage
 from app.services.xianyu.resource_manager import pause_manager
+from common.services.ai_pre_reply_settings import read_ai_pre_reply_settings
 from common.services.ai_provider_service import (
     DEFAULT_AI_BASE_URL,
     build_anthropic_url,
@@ -419,6 +420,7 @@ class AIReplyEngine:
             "ai_time_range_end": "",
             "manual_reply_ai_pause_enabled": False,
             "manual_reply_ai_pause_minutes": 10,
+            **read_ai_pre_reply_settings({}),
         }
 
     def _extract_ai_settings(self, ai_settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -445,6 +447,7 @@ class AIReplyEngine:
         payload["manual_reply_ai_pause_minutes"] = max(
             1, min(1440, int(payload.get("manual_reply_ai_pause_minutes", 10) or 10))
         )
+        payload.update(read_ai_pre_reply_settings(ai_settings))
         return payload
     
     def _get_api_provider_name(self, settings: Dict) -> str:
@@ -715,6 +718,7 @@ class AIReplyEngine:
         item_id: str,
         db_session: AsyncSession,
         skip_wait: bool = False,
+        before_generation: Callable[[Dict[str, Any], Callable[[], bool]], Awaitable[None]] | None = None,
     ) -> Optional[str]:
         """生成AI回复
         
@@ -727,6 +731,7 @@ class AIReplyEngine:
             item_id: 商品ID
             db_session: 数据库会话
             skip_wait: 是否跳过等待（默认False）
+            before_generation: 模型调用前的可选回调，接收本次设置及人工接管检查方法
             
         Returns:
             AI回复或None
@@ -792,12 +797,18 @@ class AIReplyEngine:
                 
                 # 获取AI设置
                 settings = await self.get_ai_settings(cookie_id, db_session)
-                if not settings.get("ai_enabled"):
-                    return None
-                if (
-                    settings.get("manual_reply_ai_pause_enabled")
-                    and pause_manager.is_ai_reply_paused(cookie_id, user_id, item_id)
+                if not settings.get("ai_enabled") or not self._is_time_in_range(
+                    settings.get("ai_time_range_start", ""), settings.get("ai_time_range_end", "")
                 ):
+                    return None
+
+                def is_paused() -> bool:
+                    return pause_manager.is_chat_paused(chat_id, cookie_id) or (
+                        settings.get("manual_reply_ai_pause_enabled", False)
+                        and pause_manager.is_ai_reply_paused(cookie_id, user_id, item_id)
+                    )
+
+                if is_paused():
                     logger.info(
                         f"【{cookie_id}】AI 回复前检测到人工回复暂停：buyer_id={user_id}, item_id={item_id}"
                     )
@@ -818,7 +829,6 @@ class AIReplyEngine:
                 context = [{"role": row[0], "content": row[1]} for row in reversed(context_rows)]
                 
                 # 获取议价次数
-                from sqlalchemy import func
                 bargain_stmt = (
                     select(func.count())
                     .select_from(AIChatMessage)
@@ -931,6 +941,15 @@ class AIReplyEngine:
                     settings.get("model_name"),
                 )
                 logger.info(f"【{cookie_id}】使用{provider_name} API生成回复 (provider_type={provider_type})")
+                if is_paused():
+                    return None
+                if before_generation is not None and settings.get("ai_pre_reply_enabled"):
+                    try:
+                        await before_generation(settings, is_paused)
+                    except Exception:
+                        logger.exception("【{}】AI 生成前确认消息处理异常，继续检查是否生成回复", cookie_id)
+                    if is_paused():
+                        return None
                 if provider_type == "dashscope_app":
                     reply = await self._call_dashscope_api(settings, messages)
                 elif provider_type == "gemini":
@@ -942,13 +961,7 @@ class AIReplyEngine:
                 
                 if reply:
                     # 二次检测：大模型返回后，若人工已介入暂停，则放弃本次回复
-                    if (
-                        pause_manager.is_chat_paused(chat_id, cookie_id)
-                        or (
-                            settings.get("manual_reply_ai_pause_enabled")
-                            and pause_manager.is_ai_reply_paused(cookie_id, user_id, item_id)
-                        )
-                    ):
+                    if is_paused():
                         logger.info(f"【{cookie_id}】AI回复生成成功，但检测到会话 {chat_id} 已被人工介入暂停，跳过保存和发送")
                         return None
 

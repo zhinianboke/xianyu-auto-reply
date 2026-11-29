@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Calendar, ChevronLeft, ChevronRight, MessageSquare, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Calendar, MessageSquare, RefreshCw } from 'lucide-react'
 import { getAccountDetails } from '@/api/accounts'
 import { getAutoReplyLogs, type AutoReplyLogItem } from '@/api/autoReplyLogs'
 import { Select } from '@/components/common/Select'
+import { Pager } from '@/components/common/Pager'
 import { PageLoading } from '@/components/common/Loading'
 import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage } from '@/utils/request'
+import { formatBeijingDateTime, getBeijingDateInputValue } from '@/utils/date'
 import type { AccountDetail } from '@/types'
-
-const PAGE_SIZE_OPTIONS = [10, 20, 50, 100]
 
 const REPLY_STRATEGY_LABELS: Record<string, string> = {
   keyword: '关键词回复',
@@ -51,28 +51,10 @@ const DECISION_REASON_LABELS: Record<string, string> = {
   auto_delivery: '自动发货',
   chat_paused: '会话已暂停',
   chat_paused_after_delay: '延迟后会话已暂停',
+  reply_cancelled: '回复已取消',
   empty_reply: '回复内容为空',
   default_reply_once: '默认回复仅回复一次',
   manual_reply_ai_paused: '人工回复后暂停 AI',
-}
-
-function formatDateTime(value?: string | null) {
-  if (!value) {
-    return '-'
-  }
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return value
-  }
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  })
 }
 
 function buildStrategyLabel(log: AutoReplyLogItem) {
@@ -119,9 +101,9 @@ const SEND_STATUS_CLASSES: Record<string, string> = {
   paused: 'text-yellow-600 dark:text-yellow-400',
 }
 
-function buildSendStatusLabel(value?: string | null) {
+function buildSendStatusLabel(value?: string | null, isPreReply = false) {
   const key = value || 'unknown'
-  const label = SEND_STATUS_LABELS[key] || key
+  const label = isPreReply && key === 'unknown' ? '结果未知' : (SEND_STATUS_LABELS[key] || key)
   const cls = SEND_STATUS_CLASSES[key] || SEND_STATUS_CLASSES.unknown
   return <span className={`font-medium ${cls}`}>{label}</span>
 }
@@ -135,7 +117,7 @@ function renderText(value?: string | null) {
 
 export function AutoReplyLogs() {
   const { addToast } = useUIStore()
-  const today = new Date().toISOString().split('T')[0]
+  const today = getBeijingDateInputValue()
   const [loading, setLoading] = useState(true)
   const [accountsLoading, setAccountsLoading] = useState(true)
   const [logs, setLogs] = useState<AutoReplyLogItem[]>([])
@@ -151,6 +133,12 @@ export function AutoReplyLogs() {
   const [pageSize, setPageSize] = useState(20)
   const [total, setTotal] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
+  const logsRequestId = useRef(0)
+  const [showingPreReplies, setShowingPreReplies] = useState(false)
+  const appliedFilters = useRef<Parameters<typeof getAutoReplyLogs>[0]>({
+    start_date: today,
+    end_date: today,
+  })
 
   const accountOptions = useMemo(
     () => [
@@ -177,21 +165,19 @@ export function AutoReplyLogs() {
   }
 
   const loadLogs = async (nextPage: number = page, nextPageSize: number = pageSize) => {
+    const requestId = ++logsRequestId.current
+    const filters = appliedFilters.current
     try {
       setLoading(true)
       const result = await getAutoReplyLogs({
-        account_id: selectedAccount || undefined,
-        item_id: selectedItemId.trim() || undefined,
-        start_date: startDate || undefined,
-        end_date: endDate || undefined,
-        matched_rule_type: messageType === 'auto_delivery' ? undefined : (selectedRuleType || undefined),
-        send_status: selectedSendStatus || undefined,
-        message_type: messageType,
+        ...filters,
         page: nextPage,
         page_size: nextPageSize,
       })
+      if (requestId !== logsRequestId.current) return
       if (result.success) {
         setLogs(result.data || [])
+        setShowingPreReplies(filters?.ai_pre_reply_only === true)
         setPage(result.page)
         setPageSize(result.page_size)
         setTotal(result.total)
@@ -203,12 +189,13 @@ export function AutoReplyLogs() {
       setTotalPages(0)
       addToast({ type: 'error', message: result.message || '加载消息日志失败' })
     } catch (error) {
+      if (requestId !== logsRequestId.current) return
       setLogs([])
       setTotal(0)
       setTotalPages(0)
       addToast({ type: 'error', message: getApiErrorMessage(error, '加载消息日志失败') })
     } finally {
-      setLoading(false)
+      if (requestId === logsRequestId.current) setLoading(false)
     }
   }
 
@@ -217,12 +204,44 @@ export function AutoReplyLogs() {
   }, [])
 
   useEffect(() => {
-    loadLogs(1, pageSize)
+    void loadLogs(1, pageSize)
+    return () => { logsRequestId.current += 1 }
   }, [])
 
   const handleSearch = () => {
+    if (loading) return
+    appliedFilters.current = {
+      account_id: selectedAccount || undefined,
+      item_id: selectedItemId.trim() || undefined,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+      matched_rule_type: messageType === 'auto_reply' ? (selectedRuleType || undefined) : undefined,
+      send_status: selectedSendStatus || undefined,
+      message_type: messageType === 'auto_delivery' ? 'auto_delivery' : 'auto_reply',
+      ai_pre_reply_only: messageType === 'ai_pre_reply',
+    }
     loadLogs(1, pageSize)
   }
+
+  const handleReset = () => {
+    if (loading) return
+    setSelectedAccount('')
+    setSelectedItemId('')
+    setStartDate(today)
+    setEndDate(today)
+    setSelectedRuleType('')
+    setSelectedSendStatus('')
+    setMessageType('auto_reply')
+    appliedFilters.current = { start_date: today, end_date: today }
+    void loadLogs(1, pageSize)
+  }
+
+  const filters = appliedFilters.current
+  const hasAppliedFilters = Boolean(filters && (
+    filters.account_id || filters.item_id || filters.matched_rule_type || filters.send_status
+    || filters.message_type === 'auto_delivery' || filters.ai_pre_reply_only
+    || filters.start_date !== today || filters.end_date !== today
+  ))
 
   const handlePageChange = (nextPage: number) => {
     if (nextPage < 1 || nextPage > totalPages) {
@@ -244,7 +263,7 @@ export function AutoReplyLogs() {
       <div className="page-header flex-between">
         <div>
           <h1 className="page-title">消息日志</h1>
-          <p className="page-description">查看账号自动回复成功明细，口径与账号管理今日回复一致</p>
+          <p className="page-description">查看自动回复成功明细、自动发货和 AI 前置确认记录</p>
         </div>
         <button onClick={() => loadLogs()} className="btn-ios-secondary" disabled={loading}>
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -254,7 +273,10 @@ export function AutoReplyLogs() {
 
       <div className="vben-card">
         <div className="vben-card-body">
-          <div className="flex flex-wrap items-end gap-4">
+          <form className="flex flex-wrap items-end gap-4" onSubmit={(event) => {
+            event.preventDefault()
+            handleSearch()
+          }}>
             <div className="input-group min-w-[220px]">
               <label className="input-label">筛选账号</label>
               <Select
@@ -286,14 +308,18 @@ export function AutoReplyLogs() {
               <label className="input-label">消息类型</label>
               <select
                 value={messageType}
-                onChange={(e) => setMessageType(e.target.value)}
+                onChange={(e) => {
+                  setMessageType(e.target.value)
+                  setSelectedSendStatus('')
+                }}
                 className="input-ios"
               >
                 <option value="auto_reply">自动回复</option>
                 <option value="auto_delivery">自动发货</option>
+                <option value="ai_pre_reply">AI 前置确认</option>
               </select>
             </div>
-            {messageType !== 'auto_delivery' && (
+            {messageType === 'auto_reply' && (
               <div className="input-group min-w-[160px]">
                 <label className="input-label">规则类型</label>
                 <select
@@ -320,16 +346,23 @@ export function AutoReplyLogs() {
                 <option value="">全部状态</option>
                 <option value="success">发送成功</option>
                 <option value="failed">发送失败</option>
-                <option value="unknown">待确认</option>
+                <option value="unknown">{messageType === 'ai_pre_reply' ? '结果未知' : '待确认'}</option>
                 <option value="timeout">超时</option>
-                <option value="paused">暂停回复</option>
+                {messageType !== 'ai_pre_reply' && <option value="paused">暂停回复</option>}
               </select>
             </div>
-            <button onClick={handleSearch} className="btn-ios-primary">
-              <Calendar className="w-4 h-4" />
-              查询
-            </button>
-          </div>
+            <div className="ml-auto flex items-center gap-2">
+              {hasAppliedFilters && (
+                <button type="button" onClick={handleReset} className="btn-ios-secondary" disabled={loading}>
+                  重置
+                </button>
+              )}
+              <button type="submit" className="btn-ios-primary" disabled={loading}>
+                <Calendar className="w-4 h-4" />
+                查询
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 
@@ -405,16 +438,27 @@ export function AutoReplyLogs() {
                       <td className="align-top whitespace-nowrap">{buildReplyModeLabel(log.reply_mode)}</td>
                       <td className="align-top min-w-[160px] break-all">{renderText(log.matched_keyword)}</td>
                       <td className="align-top whitespace-nowrap">{buildMatchedRuleTypeLabel(log.matched_rule_type)}</td>
-                      <td className="align-top whitespace-nowrap">{formatDateTime(log.source_message_time)}</td>
+                      <td className="align-top whitespace-nowrap">{formatBeijingDateTime(log.source_message_time)}</td>
                       <td className="align-top min-w-[260px] max-w-[320px] whitespace-pre-wrap break-words">{renderText(log.source_message)}</td>
                       <td className="align-top min-w-[300px] max-w-[360px] whitespace-pre-wrap break-words">
+                        {log.ai_pre_reply_status && (
+                          <div className="mb-2 text-xs text-slate-600 dark:text-slate-400">
+                            前置确认 {!showingPreReplies && buildSendStatusLabel(log.ai_pre_reply_status, true)}
+                            {log.ai_pre_reply_text && <div>{log.ai_pre_reply_text}</div>}
+                            {!showingPreReplies && log.ai_pre_reply_message && <div>{log.ai_pre_reply_message}</div>}
+                          </div>
+                        )}
                         <div>{renderText(log.reply_text)}</div>
                         {log.reply_image_url ? (
                           <div className="mt-1 text-xs text-blue-600 dark:text-blue-400 break-all">{log.reply_image_url}</div>
                         ) : null}
                       </td>
-                      <td className="align-top whitespace-nowrap">{buildSendStatusLabel(log.send_status)}</td>
-                      <td className="align-top min-w-[220px] max-w-[320px] whitespace-pre-wrap break-words text-red-600 dark:text-red-400">{renderText(log.send_fail_reason)}</td>
+                      <td className="align-top whitespace-nowrap">
+                        {buildSendStatusLabel(showingPreReplies ? log.ai_pre_reply_status : log.send_status, showingPreReplies)}
+                      </td>
+                      <td className="align-top min-w-[220px] max-w-[320px] whitespace-pre-wrap break-words text-red-600 dark:text-red-400">
+                        {renderText(showingPreReplies ? log.ai_pre_reply_message : log.send_fail_reason)}
+                      </td>
                       <td className="align-top min-w-[180px]">
                         <div>{renderText(log.ai_model_name)}</div>
                         <div className="text-xs text-slate-500 dark:text-slate-400">{renderText(log.ai_provider_name)}</div>
@@ -422,7 +466,7 @@ export function AutoReplyLogs() {
                       <td className="align-top min-w-[180px] break-all">{renderText(log.chat_id)}</td>
                       <td className="align-top min-w-[180px] break-all">{renderText(log.source_message_id)}</td>
                       <td className="align-top min-w-[180px] break-all">{buildDecisionReasonLabel(log.decision_reason)}</td>
-                      <td className="align-top whitespace-nowrap">{formatDateTime(log.created_at)}</td>
+                      <td className="align-top whitespace-nowrap">{formatBeijingDateTime(log.created_at)}</td>
                     </tr>
                   ))
                 )}
@@ -431,43 +475,15 @@ export function AutoReplyLogs() {
           )}
         </div>
 
-        {total > 0 && (
-          <div className="flex-shrink-0 flex flex-col lg:flex-row items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-700 gap-3">
-            <div className="flex items-center gap-3 text-sm text-gray-500">
-              <span>共 {total} 条记录</span>
-              <div className="flex items-center gap-2">
-                <span>每页</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-                  className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800"
-                >
-                  {PAGE_SIZE_OPTIONS.map((size) => (
-                    <option key={size} value={size}>{size}</option>
-                  ))}
-                </select>
-                <span>条</span>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-gray-500">第 {page} / {totalPages || 1} 页</span>
-              <button
-                onClick={() => handlePageChange(page - 1)}
-                disabled={page <= 1 || loading}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-              <button
-                onClick={() => handlePageChange(page + 1)}
-                disabled={page >= totalPages || loading}
-                className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-        )}
+        <Pager
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          loading={loading}
+          onPageChange={handlePageChange}
+          onPageSizeChange={handlePageSizeChange}
+        />
       </div>
     </div>
   )
