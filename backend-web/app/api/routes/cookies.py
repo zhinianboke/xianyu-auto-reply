@@ -947,23 +947,6 @@ async def get_account_stats(
     )
 
 
-@router.get("/stats/order-trend", response_model=ApiResponse)
-async def get_order_amount_trend(
-    current_user: User = Depends(deps.get_current_active_user),
-    session = Depends(deps.get_db_session),
-) -> ApiResponse:
-    """获取近30天每日订单金额趋势
-
-    - 普通用户：汇总该用户所有账号的订单金额
-    - 管理员：汇总所有用户的所有账号订单金额
-    - 排除已关闭/已取消的订单
-    """
-    owner_id, _ = resolve_owner_scope(current_user)
-    trend_data = await DashboardStatsService(session).get_order_amount_trend(owner_id=owner_id, days=30)
-
-    return ApiResponse(success=True, message="获取订单金额趋势成功", data={"trend": trend_data})
-
-
 @router.post("/export")
 async def export_accounts(
     request: dict = Body(default={}),

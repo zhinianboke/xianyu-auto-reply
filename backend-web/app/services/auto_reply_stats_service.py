@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.models.auto_reply_message_log import XYAutoReplyMessageLog
@@ -166,8 +166,7 @@ class AutoReplyStatsService:
             end_time=today_end,
         )
 
-        today_reply_count = 0
-        yesterday_reply_count = 0
+        branches = []
         for conditions in condition_groups:
             stmt = select(
                 func.coalesce(
@@ -201,13 +200,18 @@ class AutoReplyStatsService:
                     0,
                 ).label("yesterday_reply_count"),
             ).select_from(XYAutoReplyMessageLog).where(*conditions)
-            row = (await self.session.execute(stmt)).one()
-            today_reply_count += int(row.today_reply_count or 0)
-            yesterday_reply_count += int(row.yesterday_reply_count or 0)
+            branches.append(stmt)
+
+        counts = union_all(*branches).subquery()
+        statement = select(
+            func.coalesce(func.sum(counts.c.today_reply_count), 0).label("today_reply_count"),
+            func.coalesce(func.sum(counts.c.yesterday_reply_count), 0).label("yesterday_reply_count"),
+        )
+        row = (await self.session.execute(statement)).one()
 
         return {
-            "today_reply_count": today_reply_count,
-            "yesterday_reply_count": yesterday_reply_count,
+            "today_reply_count": int(row.today_reply_count or 0),
+            "yesterday_reply_count": int(row.yesterday_reply_count or 0),
         }
 
     async def get_today_success_reply_count(self, owner_id: int | None = None) -> int:

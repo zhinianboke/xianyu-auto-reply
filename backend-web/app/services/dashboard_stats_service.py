@@ -11,26 +11,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from sqlalchemy import and_, case, func, null, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.http_client import get_http_client
-from app.services.auto_reply_stats_service import AutoReplyStatsService
-from app.services.dashboard_stats_cache_service import DashboardStatsCacheService
-from app.services.dashboard_totals_service import build_dashboard_user_count
-from common.models.agent_order import AgentOrder
-from common.models.card import Card
-from common.models.user import User
-from common.models.xy_account import XYAccount
-from common.models.xy_keyword_rule import XYKeywordRule
-from common.models.xy_order import XYOrder
-from common.services.account_limit_service import AccountLimitService
-from common.db.query_conditions import not_deleted
-from common.utils.date_filters import next_day_start
-from common.utils.time_utils import get_beijing_now_naive
+from app.services.dashboard_stats_sections_service import DashboardStatsSectionsService
+from app.services.order_trend_service import OrderTrendService
+from app.services.dashboard_stats_queries import (
+    CLOSED_ORDER_STATUSES,
+    SHIPPED_ORDER_STATUSES,
+    PENDING_EXCLUDED_ORDER_STATUSES,
+    INACTIVE_ACCOUNT_STATUSES,
+    build_account_totals_statement,
+    build_enabled_account_condition,
+    build_today_order_summary_statement,
+    build_today_start,
+)
+from common.utils.async_cleanup import complete_before_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -46,207 +45,47 @@ class DashboardStatsService:
     _online_ids_cache: tuple[float, frozenset[str]] | None = None
     _ONLINE_IDS_CACHE_TTL = 10  # seconds
 
-    INACTIVE_ACCOUNT_STATUSES = ("inactive", "disabled", "suspended", "deleted")
-    # 已关闭/已退款订单：不计入营收、有效订单与待处理统计
-    CLOSED_ORDER_STATUSES = ("cancelled", "已关闭", "refunded", "退款成功", "已退款")
-    SHIPPED_ORDER_STATUSES = ("shipped", "completed", "已发货", "已完成")
-    PENDING_EXCLUDED_ORDER_STATUSES = (*CLOSED_ORDER_STATUSES, *SHIPPED_ORDER_STATUSES)
+    INACTIVE_ACCOUNT_STATUSES = INACTIVE_ACCOUNT_STATUSES
+    CLOSED_ORDER_STATUSES = CLOSED_ORDER_STATUSES
+    SHIPPED_ORDER_STATUSES = SHIPPED_ORDER_STATUSES
+    PENDING_EXCLUDED_ORDER_STATUSES = PENDING_EXCLUDED_ORDER_STATUSES
 
     def __init__(self, session: AsyncSession):
         self.session = session
 
     @classmethod
     def _build_today_start(cls) -> datetime:
-        """返回当前北京时间所在日期的零点，与数据库时间列比较。"""
-        return get_beijing_now_naive().replace(hour=0, minute=0, second=0, microsecond=0)
+        """复用公共北京时间日期边界。"""
+        return build_today_start()
 
     @classmethod
     def _build_enabled_account_condition(cls):
-        return or_(
-            XYAccount.status.is_(None),
-            XYAccount.status == "",
-            XYAccount.status.notin_(cls.INACTIVE_ACCOUNT_STATUSES),
-        )
+        """复用公共启用账号统计口径。"""
+        return build_enabled_account_condition()
 
     @classmethod
     def _build_account_totals_statement(cls):
-        """构建账号总数与启用账号数查询，可按所属用户筛选。"""
-        return select(
-            func.count().label("total_accounts"),
-            func.coalesce(func.sum(case((cls._build_enabled_account_condition(), 1), else_=0)), 0)
-            .label("active_accounts"),
-        ).select_from(XYAccount)
+        """复用公共账号统计语句。"""
+        return build_account_totals_statement()
 
     async def _get_today_order_summary_row(self, today_start: datetime, today_end: datetime):
-        """按真实下单时间聚合一天内的订单数、状态和金额。"""
-        stmt = (
-            select(
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (XYOrder.status.notin_(self.CLOSED_ORDER_STATUSES), 1),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label("today_orders"),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (XYOrder.status.in_(self.SHIPPED_ORDER_STATUSES), 1),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label("today_shipped"),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (XYOrder.status.notin_(self.PENDING_EXCLUDED_ORDER_STATUSES), 1),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label("today_pending"),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (XYOrder.status.notin_(self.CLOSED_ORDER_STATUSES), XYOrder.amount),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label("today_amount"),
-            )
-            .select_from(XYOrder)
-            .where(XYOrder.placed_at >= today_start, XYOrder.placed_at < today_end)
-        )
-        return (await self.session.execute(stmt)).one()
+        """复用公共真实下单时间的订单统计。"""
+        return (await self.session.execute(build_today_order_summary_statement(today_start, today_end))).one()
 
-    async def _get_limit_status(self, owner_id: int) -> dict[str, int | None]:
-        return await DashboardStatsCacheService.get_user_limit_status(
-            owner_id,
-            lambda: AccountLimitService(self.session).get_status(owner_id),
-        )
-
-    async def _load_global_totals(self) -> dict[str, int]:
-        """同一扫描计算全局账号、关键词和订单的两种展示口径。"""
-        accounts_stmt = self._build_account_totals_statement().add_columns(
-            func.coalesce(
-                func.sum(
-                    case(
-                        (
-                            and_(
-                                XYAccount.login_password.isnot(None),
-                                XYAccount.login_password != "",
-                            ),
-                            1,
-                        ),
-                        else_=0,
-                    )
-                ),
-                0,
-            ).label("password_configured"),
-        )
-        accounts_row = (await self.session.execute(accounts_stmt)).one()
-
-        # 两个统计接口的关键词口径不同：全量规则与关联真实账号的启用规则。
-        keywords_stmt = select(
-            func.count().label("total_keywords"),
-            func.coalesce(func.sum(case(
-                (and_(XYKeywordRule.is_active.is_(True), XYAccount.id.isnot(None)), 1),
-                else_=0,
-            )), 0).label("active_keywords"),
-        ).select_from(XYKeywordRule).outerjoin(XYAccount, XYKeywordRule.account_pk == XYAccount.id)
-        keywords_row = (await self.session.execute(keywords_stmt)).one()
-
-        orders_stmt = select(
-            func.count().label("all_orders"),
-            func.coalesce(
-                func.sum(
-                    case(
-                        (XYOrder.status.notin_(self.CLOSED_ORDER_STATUSES), 1),
-                        else_=0,
-                    )
-                ),
-                0,
-            ).label("total_orders"),
-        ).select_from(XYOrder)
-        orders_row = (await self.session.execute(orders_stmt)).one()
-
-        return {
-            "total_accounts": int(accounts_row.total_accounts or 0),
-            "active_accounts": int(accounts_row.active_accounts or 0),
-            "password_configured": int(accounts_row.password_configured or 0),
-            "total_keywords": int(keywords_row.total_keywords or 0),
-            "active_keywords": int(keywords_row.active_keywords or 0),
-            "total_orders": int(orders_row.all_orders or 0),
-            "valid_orders": int(orders_row.total_orders or 0),
-        }
-
-    async def _get_global_totals(self) -> dict[str, int]:
-        """复用基础统计与管理员统计所需的全局总数快照。"""
-        return await DashboardStatsCacheService.get_snapshot("global_totals", self._load_global_totals)
-
-    async def _load_admin_overview(self, today_start: datetime) -> dict[str, int]:
-        """读取全局用户、卡券和指定北京时间日期的回复数。"""
-        cards_stmt = select(func.count()).select_from(Card).where(not_deleted(Card))
-        total_cards = int((await self.session.execute(cards_stmt)).scalar() or 0)
-        total_users = int((await self.session.execute(build_dashboard_user_count())).scalar() or 0)
-        reply_stats = await AutoReplyStatsService(self.session).get_today_and_yesterday_success_reply_counts(
-            today_start=today_start,
-        )
-        return {**reply_stats, "total_users": total_users, "total_cards": total_cards}
-
-    async def _load_admin_today(self, today_start: datetime) -> dict[str, int | float]:
-        """读取指定北京时间日期内新增的用户、账号和订单统计。"""
-        today_end = next_day_start(today_start)
-        users_stmt = build_dashboard_user_count().where(
-            User.created_at >= today_start, User.created_at < today_end,
-        )
-        today_users = int((await self.session.execute(users_stmt)).scalar() or 0)
-
-        today_accounts_stmt = select(func.count()).select_from(XYAccount).where(
-            XYAccount.created_at >= today_start, XYAccount.created_at < today_end,
-        )
-        today_accounts = int((await self.session.execute(today_accounts_stmt)).scalar() or 0)
-
-        # 只按真实下单时间(placed_at)统计，不对 created_at 做回退，
-        # 避免同步历史订单时 created_at=今天被误算为今日订单
-        placed_row = await self._get_today_order_summary_row(today_start, today_end)
-
-        today_agent_orders_stmt = select(func.count()).select_from(AgentOrder).where(
-            AgentOrder.created_at >= today_start, AgentOrder.created_at < today_end,
-        )
-        today_agent_orders = int((await self.session.execute(today_agent_orders_stmt)).scalar() or 0)
-
-        return {
-            "today_users": today_users,
-            "today_accounts": today_accounts,
-            "today_orders": int(placed_row.today_orders or 0),
-            "today_shipped": int(placed_row.today_shipped or 0),
-            "today_pending": int(placed_row.today_pending or 0),
-            "today_amount": round(float(placed_row.today_amount or 0), 2),
-            "today_agent_orders": today_agent_orders,
-        }
-
-    async def _load_owner_account_totals(self, owner_id: int) -> dict[str, int]:
-        """按所属用户统计账号、关联账号的启用关键词及订单。"""
-        account_stmt = self._build_account_totals_statement().where(XYAccount.owner_id == owner_id)
-        account_row = (await self.session.execute(account_stmt)).one()
-        keywords_stmt = (
-            select(func.count())
-            .select_from(XYKeywordRule)
-            .join(XYAccount, XYKeywordRule.account_pk == XYAccount.id)
-            .where(XYKeywordRule.is_active.is_(True), XYAccount.owner_id == owner_id)
-        )
-        orders_stmt = select(func.count()).select_from(XYOrder).where(XYOrder.owner_id == owner_id)
-        return {
-            "total_accounts": int(account_row.total_accounts or 0),
-            "active_accounts": int(account_row.active_accounts or 0),
-            "total_keywords": int((await self.session.execute(keywords_stmt)).scalar() or 0),
-            "total_orders": int((await self.session.execute(orders_stmt)).scalar() or 0),
-        }
+    async def _collect_sections(self, sections: tuple[tuple[str, int | None], ...]) -> dict[str, dict]:
+        """并行读取独立统计，任一失败时取消其余查询并等待会话退出。"""
+        today = self._build_today_start().date()
+        service = DashboardStatsSectionsService()
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = {
+                    section: group.create_task(service.get_section(section, owner_id=owner_id, day=today))
+                    for section, owner_id in sections
+                }
+        except ExceptionGroup as exc:
+            # TaskGroup 已取消并排空同行查询，再传播真实首个错误供统一接口处理。
+            raise exc.exceptions[0] from exc
+        return {section: task.result() for section, task in tasks.items()}
 
     async def get_account_dashboard_stats(
         self,
@@ -256,29 +95,28 @@ class DashboardStatsService:
         reply_scope_owner_id: int | None,
     ) -> dict[str, int | None]:
         """获取首页基础统计。"""
-        if account_scope_owner_id is None:
-            global_totals = await self._get_global_totals()
-            totals = {
-                "total_accounts": global_totals["total_accounts"],
-                "active_accounts": global_totals["active_accounts"],
-                "total_keywords": global_totals["active_keywords"],
-                "total_orders": global_totals["total_orders"],
-            }
-        else:
-            totals = await self._load_owner_account_totals(account_scope_owner_id)
-
-        limit_status = await self._get_limit_status(current_user_id)
-        reply_stats = await AutoReplyStatsService(self.session).get_today_and_yesterday_success_reply_counts(
-            reply_scope_owner_id
+        # 等待缓存或并发查询前归还鉴权连接，各统计源自行创建独立会话。
+        await complete_before_cancellation(self.session.close(), operation="归还仪表盘统计鉴权连接")
+        account_sources = (
+            (("accounts", None), ("keywords", None), ("orders", None))
+            if account_scope_owner_id is None else (("account-totals", account_scope_owner_id),)
         )
-
+        totals = await self._collect_sections((
+            *account_sources, ("limits", current_user_id), ("replies", reply_scope_owner_id),
+        ))
+        limits, replies = totals["limits"], totals["replies"]
+        account_totals = totals["account-totals"] if account_scope_owner_id is not None else {
+            "total_accounts": totals["accounts"]["total_cookies"],
+            "active_accounts": totals["accounts"]["active_cookies"],
+            "total_keywords": totals["keywords"]["active_keywords"],
+            "total_orders": totals["orders"]["all_orders"],
+        }
         return {
-            **totals,
-            "today_reply_count": int(reply_stats["today_reply_count"]),
-            "yesterday_reply_count": int(reply_stats["yesterday_reply_count"]),
-            "account_limit": limit_status["account_limit"],
-            "used_account_count": int(limit_status["used_count"]),
-            "remaining_account_count": limit_status["remaining_count"],
+            **account_totals,
+            **replies,
+            "account_limit": limits["account_limit"],
+            "used_account_count": limits["used_count"],
+            "remaining_account_count": limits["remaining_count"],
         }
 
     @classmethod
@@ -344,71 +182,41 @@ class DashboardStatsService:
 
     async def get_admin_dashboard_stats(self, *, current_user_id: int) -> dict[str, int | None]:
         """从数据库读取管理员全局统计和当前用户的账号额度。"""
-        today_start = self._build_today_start()
-        totals = await self._get_global_totals()
-        admin_stats = await DashboardStatsCacheService.get_snapshot(
-            "admin_overview", lambda: self._load_admin_overview(today_start), snapshot_day=today_start.date(),
-        )
-        limit_status = await self._get_limit_status(current_user_id)
+        await complete_before_cancellation(self.session.close(), operation="归还管理员统计鉴权连接")
+        values = await self._collect_sections((
+            ("accounts", None), ("keywords", None), ("orders", None),
+            ("users", None), ("cards", None), ("replies", None), ("limits", current_user_id),
+        ))
+        limits = values["limits"]
         return {
-            "total_users": int(admin_stats["total_users"]),
-            "total_cookies": totals["total_accounts"],
-            "active_cookies": totals["active_accounts"],
-            "total_keywords": totals["total_keywords"],
-            "total_orders": totals["valid_orders"],
-            "today_reply_count": int(admin_stats["today_reply_count"]),
-            "yesterday_reply_count": int(admin_stats["yesterday_reply_count"]),
-            "total_cards": int(admin_stats["total_cards"]),
-            "password_configured": totals["password_configured"],
-            "current_user_account_limit": limit_status["account_limit"],
-            "current_user_used_account_count": int(limit_status["used_count"]),
-            "current_user_remaining_account_count": limit_status["remaining_count"],
+            "total_users": values["users"]["total_users"],
+            "total_cookies": values["accounts"]["total_cookies"],
+            "active_cookies": values["accounts"]["active_cookies"],
+            "password_configured": values["accounts"]["password_configured"],
+            "total_keywords": values["keywords"]["total_keywords"],
+            "total_orders": values["orders"]["total_orders"],
+            "total_cards": values["cards"]["total_cards"],
+            **values["replies"],
+            "current_user_account_limit": limits["account_limit"],
+            "current_user_used_account_count": limits["used_count"],
+            "current_user_remaining_account_count": limits["remaining_count"],
         }
 
     async def get_admin_today_stats(self) -> dict[str, int | float]:
-        """获取管理员今日统计。"""
-        today_start = self._build_today_start()
-        return await DashboardStatsCacheService.get_snapshot(
-            "admin_today", lambda: self._load_admin_today(today_start), snapshot_day=today_start.date(),
-        )
+        """独立查询今日来源，保留旧聚合接口的字段。"""
+        await complete_before_cancellation(self.session.close(), operation="归还今日统计鉴权连接")
+        values = await self._collect_sections((
+            ("today-users", None), ("today-accounts", None),
+            ("today-orders", None), ("today-agent-orders", None),
+        ))
+        return {
+            "today_users": values["today-users"]["today_users"],
+            "today_accounts": values["today-accounts"]["today_accounts"],
+            **values["today-orders"],
+            **values["today-agent-orders"],
+        }
 
     async def get_order_amount_trend(self, *, owner_id: int | None, days: int = 30) -> list[dict[str, int | float | str]]:
-        """获取近N天订单金额趋势。"""
-        today_start = self._build_today_start()
-        start_date = today_start - timedelta(days=days - 1)
-
-        # 只按真实下单时间(placed_at)统计趋势，不对 created_at 做回退，
-        # 避免同步历史订单时 created_at=今天被误算到今日曲线
-        placed_stmt = (
-            select(
-                func.date(XYOrder.placed_at).label("order_date"),
-                func.coalesce(func.sum(XYOrder.amount), 0).label("daily_amount"),
-                func.count().label("daily_count"),
-            )
-            .select_from(XYOrder)
-            .where(
-                XYOrder.placed_at >= start_date,
-                XYOrder.placed_at < next_day_start(today_start),
-                XYOrder.status.notin_(self.CLOSED_ORDER_STATUSES),
-            )
-            .group_by(func.date(XYOrder.placed_at))
-            # 日期顺序由下面的逐日输出保证；MySQL 5.7用ORDER BY NULL免除分组排序。
-            .order_by(null())
-        )
-        if owner_id is not None:
-            placed_stmt = placed_stmt.where(XYOrder.owner_id == owner_id)
-
-        placed_rows = {str(row.order_date): row for row in (await self.session.execute(placed_stmt)).all()}
-
-        trend_data: list[dict[str, int | float | str]] = []
-        for index in range(days):
-            current_day = (start_date + timedelta(days=index)).date()
-            row = placed_rows.get(current_day.isoformat())
-            trend_data.append(
-                {
-                    "date": current_day.strftime("%m-%d"),
-                    "amount": round(float(row.daily_amount or 0), 2) if row else 0,
-                    "count": int(row.daily_count or 0) if row else 0,
-                }
-            )
-        return trend_data
+        """兼容既有服务调用，归还鉴权会话后复用独立趋势缓存和查询。"""
+        await complete_before_cancellation(self.session.close(), operation="归还订单趋势鉴权连接")
+        return await OrderTrendService().get_trend(owner_id=owner_id, days=days)

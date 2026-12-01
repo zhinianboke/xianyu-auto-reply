@@ -761,8 +761,8 @@ export interface AccountStats {
   remaining_account_count: number | null
 }
 
-export const getAccountStats = async (): Promise<AccountStats> => {
-  const response = await get<ApiResponse<AccountStats> | null>(`${COOKIE_PREFIX}/stats`)
+export const getAccountStats = async (signal?: AbortSignal): Promise<AccountStats> => {
+  const response = await get<ApiResponse<AccountStats> | null>(`${COOKIE_PREFIX}/stats`, { signal })
   if (response?.success !== true || !response.data) {
     throw new ApiBusinessError(response?.message || '获取统计数据失败', response?.code)
   }
@@ -777,8 +777,8 @@ export interface OrderTrendItem {
 }
 
 // 获取近30天订单金额趋势
-export const getOrderAmountTrend = async (): Promise<OrderTrendItem[]> => {
-  const response = await get<ApiResponse<{ trend: OrderTrendItem[] }> | null>(`${COOKIE_PREFIX}/stats/order-trend`)
+export const getOrderAmountTrend = async (signal?: AbortSignal): Promise<OrderTrendItem[]> => {
+  const response = await get<ApiResponse<{ trend: OrderTrendItem[] }> | null>(`${COOKIE_PREFIX}/stats/order-trend`, { signal })
   if (response?.success !== true || !Array.isArray(response.data?.trend)) {
     throw new ApiBusinessError(response?.message || '获取订单金额趋势失败', response?.code)
   }
