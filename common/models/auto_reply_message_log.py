@@ -16,6 +16,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from common.db.base_class import Base
 
 
+DELIVERY_TIMEOUT_INDEX_NAME = "idx_arml_delivery_timeout"
+
+
 class XYAutoReplyMessageLog(Base):
     """自动回复消息日志表"""
 
@@ -32,6 +35,8 @@ class XYAutoReplyMessageLog(Base):
         # 订单列表「发送状态」筛选专用：WHERE reply_strategy='auto_delivery' GROUP BY order_no（无 order_no 限定），
         # reply_strategy 置于最左以直接定位、order_no 有序分组、id 覆盖取 MAX，避免百万级日志全索引扫描
         Index("idx_arml_strategy_order_id", "reply_strategy", "order_no", "id"),
+        # 按策略和发送状态定位，沿 ID 顺序取待更新记录，创建时间留在索引中用于过滤。
+        Index(DELIVERY_TIMEOUT_INDEX_NAME, "reply_strategy", "send_status", "id", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="主键ID")

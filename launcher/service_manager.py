@@ -375,6 +375,7 @@ class ServiceManager:
         self.generate_env_files(config)
         
         results = {}
+        backend_ready = False
         
         # 启动3个Python后端服务，按依赖顺序启动
         services = [
@@ -384,32 +385,33 @@ class ServiceManager:
         ]
         
         for name, service_dir, port in services:
-            results[name] = self.start_python_service(name, service_dir)
-            
-            if not results[name]:
-                # 启动失败，跳过等待
+            if name != "backend-web" and not backend_ready:
+                results[name] = False
+                self._service_errors[name] = "Backend-Web 尚未就绪，未启动此服务；请查看 Backend 日志"
                 continue
-            
-            # 等待服务健康检查通过（最多等待 30 秒）
+            results[name] = self.start_python_service(name, service_dir)
+            if not results[name]:
+                continue
+
             health_url = f"http://127.0.0.1:{port}/health"
-            max_wait = 30
-            waited = 0
-            interval = 0.5
-            
-            while waited < max_wait:
+            # Backend-Web 完成表结构初始化后才开始响应 /health，大表首次建索引需要较长时间。
+            deadline = time.monotonic() + (300 if name == "backend-web" else 30)
+            ready = False
+            process = self._processes[name]
+            while time.monotonic() < deadline and process.poll() is None:
                 try:
-                    req = urllib.request.Request(health_url, method='GET')
-                    with urllib.request.urlopen(req, timeout=2) as resp:
+                    with urllib.request.urlopen(health_url, timeout=2) as resp:
                         if resp.status == 200:
+                            ready = True
                             break
                 except (urllib.error.URLError, OSError):
                     pass
-                time.sleep(interval)
-                waited += interval
-            
-            if waited >= max_wait:
-                # 超时但进程还在运行，记录警告但继续
-                pass
+                time.sleep(0.5)
+            if name == "backend-web":
+                backend_ready = ready
+                results[name] = ready
+                if not ready:
+                    self._service_errors[name] = "Backend-Web 退出或健康检查超时，请查看 Backend 日志确认数据库初始化状态"
         
         # 启动前端静态服务
         results["frontend"] = self.start_frontend_server(9000)

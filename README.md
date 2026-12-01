@@ -181,6 +181,8 @@ bash build.sh rebuild
 
 商品搜索和数据罗盘采集通过内部 HTTP 调用 WebSocket，更新时将 Backend-Web 和 WebSocket 升级到同一版本。
 
+主系统的表结构和初始数据统一由 Backend-Web 在启动时检查并补齐。升级时先更新并等待 Backend-Web 初始化成功，再启动同版本的 WebSocket 和 Scheduler。首次为历史量较大的自动回复日志表补齐索引时，建议安排在低峰期。
+
 ### Docker 访问配置
 
 Docker 前端端口仅绑定本机，默认 `FRONTEND_PORT=9000`；后端不发布宿主机端口。通过同机 Nginx / 宝塔反向代理访问，在实际代理 `location` 中配置：

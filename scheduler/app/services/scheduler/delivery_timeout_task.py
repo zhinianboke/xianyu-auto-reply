@@ -10,14 +10,18 @@
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import timedelta
 
 from loguru import logger
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.db.session import async_session_maker
+from common.db.query_limits import is_select_timeout_error, with_select_timeout
+from common.db.session import async_engine, async_session_maker
 from common.models.auto_reply_message_log import XYAutoReplyMessageLog
+from common.utils.async_cleanup import complete_before_cancellation
 from common.utils.time_utils import get_beijing_now
 
 
@@ -28,6 +32,13 @@ class DeliveryTimeoutTask:
     TIMEOUT_MINUTES = 5
     # 单批更新上限：避免一次长事务锁住大量日志行，导致实时日志 INSERT 锁等待超时
     BATCH_SIZE = 500
+    # 每条只读扫描限制十秒，整轮三十秒内停止发起新扫描，当前批次提交仍等待完成。
+    SELECT_TIMEOUT_SECONDS = 10
+    SCAN_TIMEOUT_SECONDS = 30
+
+    def __init__(self) -> None:
+        """同一调度实例的自动和手动执行共用互斥锁。"""
+        self._execution_lock = asyncio.Lock()
 
     async def execute(self) -> str:
         """
@@ -36,23 +47,56 @@ class DeliveryTimeoutTask:
         Returns:
             执行结果摘要
         """
-        logger.info("[发货超时检测] 开始执行")
-        try:
-            async with async_session_maker() as session:
-                count = await self._mark_unknown_as_timeout(session)
+        if self._execution_lock.locked():
+            logger.warning("[发货超时检测] 拒绝重叠执行，上一轮仍在处理或关闭数据库会话")
+            raise RuntimeError("发货超时检测任务正在执行，请稍后重试")
+        async with self._execution_lock:
+            started = time.monotonic()
+            progress = {"committed_count": 0, "commit_unconfirmed": False}
+            cancellation: asyncio.CancelledError | None = None
+            logger.info("[发货超时检测] 开始执行")
+            session = async_session_maker()
+            try:
+                count = await self._mark_unknown_as_timeout(session, progress=progress)
                 summary = f"标记 {count} 条 unknown 记录为 timeout"
-                logger.info(f"[发货超时检测] 执行完成: {summary}")
-                return summary
-        except Exception as e:
-            logger.error(f"[发货超时检测] 执行异常: {e}")
-            return f"执行异常: {e}"
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+                logger.warning("[发货超时检测] 执行取消，已确认提交 {} 条，提交待确认={}，耗时={:.3f}秒",
+                               progress["committed_count"], progress["commit_unconfirmed"], time.monotonic() - started)
+                raise
+            except Exception as exc:
+                message = f"发货超时检测失败，已确认提交 {progress['committed_count']} 条"
+                if progress["commit_unconfirmed"]:
+                    message += f"，本批提交结果未确认，请核查日志，原因：{exc}"
+                else:
+                    message += f"，原因：{exc}"
+                logger.exception("[发货超时检测] {}，耗时={:.3f}秒", message, time.monotonic() - started)
+                progress["failure_message"] = message
+                raise RuntimeError(message) from exc
+            finally:
+                try:
+                    await complete_before_cancellation(session.close(), operation="关闭发货超时检测数据库会话")
+                except Exception as exc:
+                    logger.exception("[发货超时检测] 关闭数据库会话失败，已确认提交 {} 条，提交待确认={}",
+                                     progress["committed_count"], progress["commit_unconfirmed"])
+                    message = f"发货超时检测会话关闭失败，已确认提交 {progress['committed_count']} 条"
+                    if progress.get("failure_message"):
+                        message += f"，此前错误：{progress['failure_message']}"
+                    if progress["commit_unconfirmed"]:
+                        message += "，本批提交结果未确认，请核查日志"
+                    if cancellation is not None:
+                        raise cancellation from exc
+                    raise RuntimeError(message) from exc
+            logger.info("[发货超时检测] 执行完成，耗时={:.3f}秒: {}", time.monotonic() - started, summary)
+            return summary
 
-    async def _mark_unknown_as_timeout(self, session: AsyncSession) -> int:
+    async def _mark_unknown_as_timeout(self, session: AsyncSession, *, progress: dict | None = None) -> int:
         """
         将超时的 unknown 记录更新为 timeout
 
         Args:
             session: 数据库会话
+            progress: 本轮已确认提交数量和提交状态，用于失败及取消日志。
 
         Returns:
             更新的记录数
@@ -61,8 +105,14 @@ class DeliveryTimeoutTask:
         # 因此阈值也必须用北京时间（naive），否则与 UTC 比较会相差 8 小时导致超时判定严重滞后。
         threshold = get_beijing_now().replace(tzinfo=None) - timedelta(minutes=self.TIMEOUT_MINUTES)
 
-        total = 0
+        progress = progress if progress is not None else {"committed_count": 0, "commit_unconfirmed": False}
+        deadline = time.monotonic() + self.SCAN_TIMEOUT_SECONDS
+        last_id: int | None = None
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("发货超时检测已达到本轮扫描时限")
+            query_timeout = min(self.SELECT_TIMEOUT_SECONDS, remaining)
             id_stmt = (
                 select(XYAutoReplyMessageLog.id)
                 .where(
@@ -73,7 +123,25 @@ class DeliveryTimeoutTask:
                 .order_by(XYAutoReplyMessageLog.id)
                 .limit(self.BATCH_SIZE)
             )
-            log_ids = list((await session.execute(id_stmt)).scalars().all())
+            if last_id is not None:
+                id_stmt = id_stmt.where(XYAutoReplyMessageLog.id > last_id)
+            id_stmt = with_select_timeout(id_stmt, query_timeout)
+            compiled = id_stmt.compile(dialect=async_engine.dialect, compile_kwargs={"render_postcompile": True})
+            logger.info("[发货超时检测] 扫描开始，已确认提交 {} 条，读取时限={:.3f}秒，SQL={}，参数={}",
+                        progress["committed_count"], query_timeout, str(compiled), compiled.params)
+            try:
+                async with asyncio.timeout(query_timeout):
+                    log_ids = list((await session.execute(id_stmt)).scalars().all())
+            except TimeoutError as exc:
+                logger.opt(exception=exc).error("[发货超时检测] 扫描超时，已确认提交 {} 条，SQL={}，参数={}",
+                                               progress["committed_count"], str(compiled), compiled.params)
+                raise TimeoutError("发货超时检测读取待处理记录超时") from exc
+            except Exception as exc:
+                if is_select_timeout_error(exc):
+                    logger.opt(exception=exc).error("[发货超时检测] MySQL 终止超时扫描，已确认提交 {} 条，SQL={}，参数={}",
+                                                   progress["committed_count"], str(compiled), compiled.params)
+                    raise TimeoutError("发货超时检测读取待处理记录超时") from exc
+                raise
             if not log_ids:
                 break
 
@@ -88,18 +156,24 @@ class DeliveryTimeoutTask:
                 .values(send_status="timeout")
             )
             result = await session.execute(update_stmt)
-            await session.commit()
             updated = max(int(result.rowcount or 0), 0)
-            total += updated
 
-            # 并发回写已改变状态时，本批可能全部不匹配。此时重新查询仍可能拿到
-            # 相同 ID，必须退出，避免形成无进展的循环。
-            if updated == 0 or len(log_ids) < self.BATCH_SIZE:
+            async def commit_batch() -> None:
+                """提交本批后再记录确认数量，取消时等待同一提交完成且不重试。"""
+                progress["commit_unconfirmed"] = True
+                await session.commit()
+                progress["committed_count"] += updated
+                progress["commit_unconfirmed"] = False
+
+            await complete_before_cancellation(commit_batch(), operation="提交发货超时检测当前批次")
+            # 当前批次提交成功后向前扫描，避免从最小 ID 重复检查已处理的历史记录。
+            last_id = int(log_ids[-1])
+
+            # 即使本批全部被回执处理，ID 游标仍向前，可继续处理后续批次。
+            if len(log_ids) < self.BATCH_SIZE:
                 break
 
-        if total > 0:
-            logger.info(f"[发货超时检测] 已将 {total} 条 unknown 记录标记为 timeout")
-        return total
+        return progress["committed_count"]
 
 
 # 模块级单例，供调度器引用

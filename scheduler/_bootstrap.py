@@ -26,12 +26,8 @@ from loguru import logger
 
 from app.core.config import get_settings
 from app.core.http_client import close_http_client
-from common.db.init_database import ddl_connection, init_advisory_lock
-from common.db.notification_schema import ensure_monitor_email_operation
-from common.db.auth_security_schema import ensure_auth_security_schema
 from common.db.redis_client import close_redis_client, initialize_redis_client
 from common.db.session import async_engine
-from common.db.scheduled_publish_rule_schema import ensure_scheduled_publish_rule_schema
 from common.utils.logging_utils import setup_logging
 from common.utils.network_utils import resolve_listen_host
 from common.utils.async_cleanup import complete_before_cancellation
@@ -83,17 +79,6 @@ async def lifespan(app: FastAPI):
     if not await check_database_connection():
         logger.error("数据库连接失败，服务退出")
         sys.exit(1)
-
-    # 调度服务可能单独升级；运行任务前补齐定时发布表结构和上新邮件字典。
-    try:
-        async with init_advisory_lock():
-            async with ddl_connection() as conn:
-                await ensure_scheduled_publish_rule_schema(conn)
-                await ensure_monitor_email_operation(conn)
-                await ensure_auth_security_schema(conn)
-    except Exception:
-        logger.exception("调度服务数据库自检失败，服务退出")
-        raise
 
     # 初始化 Redis 健康连接池；失败时按指数退避重试，最终失败则停止启动。
     try:
