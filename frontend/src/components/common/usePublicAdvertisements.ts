@@ -22,7 +22,7 @@ export function usePublicAdvertisements(placement: AdvertisementPlacement = 'das
   const [adsError, setAdsError] = useState('')
   const loadSequence = useRef(0)
 
-  const loadAds = useCallback(() => {
+  const loadAds = useCallback((showSuccess = false) => {
     const sequence = ++loadSequence.current
     setAdsLoading(true)
     setAdsError('')
@@ -44,6 +44,7 @@ export function usePublicAdvertisements(placement: AdvertisementPlacement = 'das
         return
       }
       setAdsData({ carousel: shuffle(result.data.carousel), text: shuffle(result.data.text) })
+      if (showSuccess) addToast({ type: 'success', message: '广告已刷新' })
     }, (error: unknown) => {
       showError(getApiErrorMessage(error, '广告加载失败，请重新加载'))
     }).finally(() => {

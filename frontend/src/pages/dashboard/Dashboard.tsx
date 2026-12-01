@@ -5,6 +5,7 @@ import { Activity, Calendar, MessageSquare, RefreshCw, Shield, ShoppingCart, Use
 import { useAuthStore } from '@/store/authStore'
 import { OrderAmountChart } from '@/components/common/OrderAmountChart'
 import { PublicAdvertisements } from '@/components/common/PublicAdvertisements'
+import { RefreshButton } from '@/components/common/RefreshButton'
 import { usePublicAdvertisements } from '@/components/common/usePublicAdvertisements'
 import { AdminDashboardStats } from './AdminDashboardStats'
 import { useDashboardStats } from './useDashboardStats'
@@ -16,15 +17,12 @@ export function Dashboard() {
 }
 
 function DashboardContent({ userId, token, isAdmin }: { userId: number; token: string; isAdmin: boolean }) {
-  const { stats, adminSections, trend, loading, errors, blocked, checking, refresh } = useDashboardStats(userId, token, isAdmin)
+  const { stats, adminSections, trend, loading, statsLoading, errors, blocked, checking, refresh } = useDashboardStats(userId, token, isAdmin)
   const advertisements = usePublicAdvertisements()
   const { loadAds } = advertisements
   useEffect(() => { void loadAds() }, [loadAds])
 
-  const refreshDashboard = () => {
-    refresh()
-    void loadAds()
-  }
+  const refreshStats = () => refresh('stats')
   const statCards = [
     { icon: Users, label: '总账号数', value: stats?.total_accounts, color: 'primary' },
     { icon: MessageSquare, label: '总关键词数', value: stats?.total_keywords, color: 'success' },
@@ -42,23 +40,24 @@ function DashboardContent({ userId, token, isAdmin }: { userId: number; token: s
 
   return (
     <div className="space-y-3 sm:space-y-4">
-      <div className="page-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
-        <div>
-          <h1 className="page-title">仪表盘</h1>
-          <p className="page-description">系统概览和统计信息</p>
-        </div>
-        <button onClick={refreshDashboard} disabled={checking} className="btn-ios-secondary">
-          <RefreshCw className={checking ? 'w-4 h-4 animate-spin' : 'w-4 h-4'} />
-          <span className="hidden sm:inline">刷新数据</span><span className="sm:hidden">刷新</span>
-        </button>
+      <div className="page-header">
+        <h1 className="page-title">仪表盘</h1>
+        <p className="page-description">系统概览和统计信息</p>
       </div>
 
-      {blocked && <p role="status" className="text-sm text-red-600 dark:text-red-400">
-        当前统计权限不可用，请刷新重新核验
-      </p>}
+      {blocked && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="status" className="text-sm text-red-600 dark:text-red-400">当前统计权限不可用，请重新核验</p>
+          <RefreshButton label="重新核验权限" loading={checking} onRefresh={() => refresh()} />
+        </div>
+      )}
 
       {!isAdmin && !blocked && (
         <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="vben-card-title">个人统计</h2>
+            <RefreshButton label="刷新统计" loading={statsLoading} onRefresh={refreshStats} />
+          </div>
           <div className="relative flex flex-nowrap gap-2 sm:gap-3 overflow-x-auto pb-1 scrollbar-visible" aria-busy={loading.account}>
             {statCards.map((card, index) => {
               const Icon = card.icon
@@ -81,12 +80,14 @@ function DashboardContent({ userId, token, isAdmin }: { userId: number; token: s
         </div>
       )}
 
-      <PublicAdvertisements placement="dashboard" {...advertisements} />
+      <PublicAdvertisements placement="dashboard" {...advertisements} onRefresh={() => void loadAds(true)} />
 
-      {isAdmin && !blocked && <AdminDashboardStats data={adminSections} loading={loading} errors={errors} />}
+      {isAdmin && !blocked && (
+        <AdminDashboardStats data={adminSections} loading={loading} errors={errors} refreshing={statsLoading} onRefresh={refreshStats} />
+      )}
 
       {!blocked && <div className="space-y-2">
-        <OrderAmountChart data={trend} loading={loading.trend} onRefresh={() => refresh(true)} />
+        <OrderAmountChart data={trend} loading={loading.trend} onRefresh={() => refresh('trend')} />
         {errors.trend && <p role="status" className="text-sm text-red-600 dark:text-red-400">{errors.trend}</p>}
       </div>}
     </div>

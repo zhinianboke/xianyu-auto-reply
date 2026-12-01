@@ -2,6 +2,7 @@
 import { useId } from 'react'
 import { Calendar, Loader2, Shield, UserRound } from 'lucide-react'
 import type { AdminDashboardResults, AdminDashboardSection } from '@/api/dashboard'
+import { RefreshButton } from '@/components/common/RefreshButton'
 import type { DashboardErrors, DashboardLoading } from './useDashboardStats'
 
 interface Metric {
@@ -19,6 +20,8 @@ interface Props {
   data: AdminDashboardResults
   loading: DashboardLoading
   errors: DashboardErrors
+  refreshing: boolean
+  onRefresh: () => void
 }
 
 /** 刷新中保留上次真实值，加载遮罩只覆盖对应指标。 */
@@ -49,7 +52,7 @@ function MetricCard({ metric, loading, errorId }: {
 }
 
 /** 各卡片共用一层网格；错误单独展示，避免占用卡片位置。 */
-function MetricGrid({ groups, columns, loading, errors }: Omit<Props, 'data'> & {
+function MetricGrid({ groups, columns, loading, errors }: Pick<Props, 'loading' | 'errors'> & {
   groups: MetricGroup[]
   columns: string
 }) {
@@ -83,7 +86,7 @@ function MetricGrid({ groups, columns, loading, errors }: Omit<Props, 'data'> & 
 }
 
 /** 将全局、当日和本人指标放入同一管理看板，保留各统计口径。 */
-export function AdminDashboardStats({ data, loading, errors }: Props) {
+export function AdminDashboardStats({ data, loading, errors, refreshing, onRefresh }: Props) {
   const overview: MetricGroup[] = [
     { section: 'accounts', metrics: [
       { label: '总账号数', value: data.accounts?.total_cookies },
@@ -138,8 +141,9 @@ export function AdminDashboardStats({ data, loading, errors }: Props) {
 
   return (
     <div className="vben-card">
-      <div className="vben-card-header">
+      <div className="vben-card-header gap-2">
         <h2 className="vben-card-title flex items-center gap-2"><Shield className="w-4 h-4" />管理员统计</h2>
+        <RefreshButton label="刷新统计" loading={refreshing} onRefresh={onRefresh} />
       </div>
       <div className="vben-card-body space-y-5">
         {sections.map(section => (

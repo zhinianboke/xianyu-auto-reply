@@ -11,6 +11,7 @@ import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage, isApiForbidden } from '@/utils/apiError'
 
 type Section = 'account' | 'trend' | AdminDashboardSection
+type RefreshScope = 'all' | 'stats' | 'trend'
 export type DashboardLoading = Record<Section, boolean>
 export type DashboardErrors = Partial<Record<Section, string>>
 const IDLE = Object.fromEntries(
@@ -41,7 +42,7 @@ export function useDashboardStats(userId: number, token: string, isAdmin: boolea
     controllers.current = {}
   }, [])
 
-  const refresh = useCallback((trendOnly = false) => {
+  const refresh = useCallback((scope: RefreshScope = 'all') => {
     const state = lifecycle.current
     const isCurrent = (generation: number) => {
       const auth = useAuthStore.getState()
@@ -72,7 +73,7 @@ export function useDashboardStats(userId: number, token: string, isAdmin: boolea
         }
         state.blocked = false
         setBlocked(false)
-        load(false, false)
+        load('all', false)
       } catch (error) {
         if (isCurrent(generation)) {
           addToast({ type: 'error', message: getApiErrorMessage(error, '暂时无法核验权限，请刷新重试') })
@@ -85,7 +86,7 @@ export function useDashboardStats(userId: number, token: string, isAdmin: boolea
       }
     }
 
-    function load(onlyTrend: boolean, recheckOnDenial: boolean) {
+    function load(target: RefreshScope, recheckOnDenial: boolean) {
       const generation = state.generation
       async function loadSection<T>(
         section: Section, request: (signal: AbortSignal) => Promise<T>, apply: (data: T) => void, fallback: string,
@@ -100,9 +101,11 @@ export function useDashboardStats(userId: number, token: string, isAdmin: boolea
         setErrors(value => ({ ...value, [section]: undefined }))
         try {
           const result = await request(controller.signal)
-          if (isLatest()) apply(result)
+          if (!isLatest()) return false
+          apply(result)
+          return true
         } catch (error) {
-          if (!isCurrent(generation) || controller.signal.aborted) return
+          if (!isLatest() || controller.signal.aborted) return false
           if (isApiForbidden(error)) {
             state.generation += 1
             state.blocked = true
@@ -115,33 +118,44 @@ export function useDashboardStats(userId: number, token: string, isAdmin: boolea
             setBlocked(true)
             addToast({ type: 'error', message: '当前权限无法查看这些统计，请确认账号状态后刷新' })
             if (recheckOnDenial) void recheckAccess()
-          } else if (isLatest()) {
+          } else {
             const message = getApiErrorMessage(error, fallback)
             setErrors(value => ({ ...value, [section]: message }))
             addToast({ type: 'error', message })
           }
+          return false
         } finally {
           if (controllers.current[section] === controller) delete controllers.current[section]
           if (isLatest()) setLoading(value => ({ ...value, [section]: false }))
         }
       }
-      if (!onlyTrend) {
+      const requests: Promise<boolean>[] = []
+      if (target !== 'trend') {
         if (isAdmin) {
-          ADMIN_DASHBOARD_SECTIONS.forEach(section => {
-            void loadSection(section, signal => getAdminDashboardSection(section, signal), result => {
+          requests.push(...ADMIN_DASHBOARD_SECTIONS.map(section => (
+            loadSection(section, signal => getAdminDashboardSection(section, signal), result => {
               setAdminSections(value => ({ ...value, [section]: result }))
             }, '加载管理员统计失败')
-          })
+          )))
         } else {
-          void loadSection('account', getAccountStats, setStats, '加载统计数据失败')
+          requests.push(loadSection('account', getAccountStats, setStats, '加载统计数据失败'))
         }
       }
-      void loadSection('trend', getOrderAmountTrend, setTrend, '加载订单金额趋势失败')
+      if (target !== 'stats') {
+        requests.push(loadSection('trend', getOrderAmountTrend, setTrend, '加载订单金额趋势失败'))
+      }
+      if (target !== 'all') {
+        void Promise.all(requests).then(results => {
+          if (isCurrent(generation) && results.every(Boolean)) {
+            addToast({ type: 'success', message: target === 'stats' ? '统计已刷新' : '订单趋势已刷新' })
+          }
+        })
+      }
     }
 
     if (!isCurrent(state.generation)) return
     if (state.blocked) void recheckAccess(true)
-    else load(trendOnly, true)
+    else load(scope, true)
   }, [userId, token, isAdmin, addToast, cancelRequests])
 
   useEffect(() => {
@@ -163,5 +177,6 @@ export function useDashboardStats(userId: number, token: string, isAdmin: boolea
     }
   }, [refresh, cancelRequests])
 
-  return { stats, adminSections, trend, loading, errors, blocked, checking, refresh }
+  const statsLoading = isAdmin ? ADMIN_DASHBOARD_SECTIONS.some(section => loading[section]) : loading.account
+  return { stats, adminSections, trend, loading, statsLoading, errors, blocked, checking, refresh }
 }
