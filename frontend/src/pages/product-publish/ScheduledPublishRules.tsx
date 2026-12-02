@@ -8,6 +8,7 @@ import { CalendarClock, Plus, Search, TimerReset } from 'lucide-react'
 import { getScheduledPublishRules, type ScheduledPublishRule } from '@/api/scheduledPublish'
 import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
+import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { ScheduledPublishRuleModal } from './ScheduledPublishRuleModal'
@@ -27,6 +28,7 @@ const formatIntervalRange = (minimum: number, maximum: number): string =>
 
 export function ScheduledPublishRules() {
   const { addToast } = useUIStore()
+  const isAdmin = useAuthStore((state) => Boolean(state.user?.is_admin))
   const [rules, setRules] = useState<ScheduledPublishRule[]>([])
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
@@ -101,7 +103,7 @@ export function ScheduledPublishRules() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="page-title">定时发布</h1>
-          <p className="page-description">配置多账号、多素材的定时发布规则，系统将按规则自动执行商品发布</p>
+          <p className="page-description">{isAdmin ? '查看和管理所有用户的定时发布规则' : '配置多账号、多素材的定时发布规则，系统将按规则自动执行商品发布'}</p>
         </div>
         <button type="button" className="btn-ios-primary" onClick={() => setShowCreateModal(true)}>
           <Plus className="h-4 w-4" />新建定时发布规则
@@ -147,6 +149,7 @@ export function ScheduledPublishRules() {
             <thead>
               <tr>
                 <th>规则名称</th>
+                {isAdmin && <th>所属用户</th>}
                 <th>账号</th>
                 <th>素材</th>
                 <th>触发时间范围</th>
@@ -158,7 +161,7 @@ export function ScheduledPublishRules() {
             <tbody>
               {!loading && rules.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-20 text-center">
+                  <td colSpan={isAdmin ? 8 : 7} className="py-20 text-center">
                     <CalendarClock className="mx-auto mb-3 h-12 w-12 text-slate-300 dark:text-slate-600" />
                     <p className="text-sm text-slate-500 dark:text-slate-400">{appliedKeyword ? '没有符合查询条件的定时发布规则' : '暂无定时发布规则，请点击右上角新建'}</p>
                   </td>
@@ -166,6 +169,7 @@ export function ScheduledPublishRules() {
               ) : rules.map((rule) => (
                 <tr key={rule.id}>
                   <td className="max-w-52 font-medium text-slate-900 dark:text-slate-100">{rule.rule_name}</td>
+                  {isAdmin && <td className="whitespace-nowrap">{rule.owner_username || `用户#${rule.owner_id}`}</td>}
                   <td>
                     <div className="flex max-w-72 flex-wrap gap-1">
                       {rule.account_names.slice(0, 3).map((name, index) => <span key={`${rule.id}-account-${index}`} className="badge-info">{name}</span>)}

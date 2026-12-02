@@ -68,7 +68,7 @@ export function ScheduledPublishRuleModal({ rule, onClose, onSaved }: ScheduledP
     const loadOptions = async () => {
       setLoadingOptions(true)
       try {
-        const response = await getScheduledPublishOptions()
+        const response = await getScheduledPublishOptions(rule?.id)
         if (!active) return
         if (!response.success || !response.data) {
           addToast({ type: 'error', message: response.message || '账号和素材加载失败' })

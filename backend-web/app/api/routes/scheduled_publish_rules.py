@@ -18,16 +18,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, get_db_session
-from app.services.scheduled_publish_rule_service import (
-    ScheduledPublishRuleService,
-    ScheduledPublishRuleValidationError,
-)
 from app.services.scheduled_publish_record_service import (
     ScheduledPublishRecordService,
 )
+from app.services.scheduled_publish_rule_access import (
+    ScheduledPublishRuleValidationError,
+)
+from app.services.scheduled_publish_rule_service import ScheduledPublishRuleService
 from common.models.user import User
 from common.schemas.common import ApiResponse
-
+from common.utils.auth_scope import resolve_owner_scope
 
 router = APIRouter(prefix="/product-publish/scheduled-rules", tags=["商品定时发布"])
 
@@ -65,11 +65,18 @@ class ScheduledPublishTriggerDeleteRequest(BaseModel):
 
 @router.get("/options", response_model=ApiResponse)
 async def list_scheduled_publish_options(
+    rule_id: int | None = Query(None, ge=1, description="修改规则的ID，新建时不传"),
     current_user: User = Depends(get_current_active_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """查询当前用户的新建规则可选账号和素材。"""
-    data = await ScheduledPublishRuleService(session).list_options(current_user.id)
+    """新建时查询本人资源，修改时查询可访问规则所属用户的资源。"""
+    owner_id, _ = resolve_owner_scope(current_user)
+    try:
+        data = await ScheduledPublishRuleService(session).list_options(
+            current_user.id if rule_id is None else owner_id, rule_id
+        )
+    except ScheduledPublishRuleValidationError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc), data=None)
     return ApiResponse(success=True, message="选项查询成功", data=data)
 
 
@@ -81,9 +88,10 @@ async def list_scheduled_publish_rules(
     current_user: User = Depends(get_current_active_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """分页查询当前用户的定时发布规则。"""
+    """分页查询定时发布规则，管理员可查看全部，其他用户仅查看本人规则。"""
+    owner_id, _ = resolve_owner_scope(current_user)
     data = await ScheduledPublishRuleService(session).list_rules(
-        owner_id=current_user.id,
+        owner_id=owner_id,
         page=page,
         page_size=page_size,
         keyword=keyword,
@@ -119,10 +127,11 @@ async def update_scheduled_publish_rule(
     current_user: User = Depends(get_current_active_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """修改当前用户的定时发布规则。"""
+    """修改作用域内的定时发布规则，管理员可修改其他用户规则。"""
+    owner_id, _ = resolve_owner_scope(current_user)
     try:
         rule = await ScheduledPublishRuleService(session).update(
-            current_user.id,
+            owner_id,
             rule_id,
             request.model_dump(),
         )
@@ -144,9 +153,10 @@ async def list_scheduled_publish_records(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """分页查询指定规则的发布记录。"""
+    owner_id, _ = resolve_owner_scope(current_user)
     try:
         data = await ScheduledPublishRecordService(session).list_publish_records(
-            current_user.id, rule_id, page, page_size
+            owner_id, rule_id, page, page_size
         )
     except ScheduledPublishRuleValidationError as exc:
         return ApiResponse(success=False, code=40001, message=str(exc), data=None)
@@ -162,9 +172,10 @@ async def list_scheduled_publish_trigger_records(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """分页查询指定规则的触发记录。"""
+    owner_id, _ = resolve_owner_scope(current_user)
     try:
         data = await ScheduledPublishRecordService(session).list_trigger_records(
-            current_user.id, rule_id, page, page_size
+            owner_id, rule_id, page, page_size
         )
     except ScheduledPublishRuleValidationError as exc:
         return ApiResponse(success=False, code=40001, message=str(exc), data=None)
@@ -179,9 +190,10 @@ async def delete_scheduled_publish_trigger_records(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """单条或批量软删除指定规则的触发记录。"""
+    owner_id, _ = resolve_owner_scope(current_user)
     try:
         data = await ScheduledPublishRecordService(session).delete_trigger_records(
-            current_user.id,
+            owner_id,
             rule_id,
             request.ids,
         )

@@ -3,8 +3,8 @@
 
 功能：
 1. 校验账号、素材归属后新建或修改规则；
-2. 按当前用户分页查询规则；
-3. 提供新建弹窗所需的轻量账号和素材选项。
+2. 按用户作用域分页查询规则，管理员可以查询和修改所有规则；
+3. 提供新建或修改弹窗所需的规则所属用户账号和素材选项。
 """
 from __future__ import annotations
 
@@ -16,18 +16,18 @@ from loguru import logger
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.scheduled_publish_rule_access import (
+    ScheduledPublishRuleValidationError,
+    get_accessible_rule,
+)
+from common.db.query_conditions import not_deleted
 from common.models.product_material import ProductMaterial
 from common.models.scheduled_publish_rule import ScheduledPublishRule
+from common.models.user import User
 from common.models.xy_account import XYAccount
 from common.utils.time_utils import get_beijing_now_naive
-from common.db.query_conditions import not_deleted
-
 
 IN_QUERY_CHUNK_SIZE = 1000
-
-
-class ScheduledPublishRuleValidationError(ValueError):
-    """定时发布规则业务校验错误。"""
 
 
 class ScheduledPublishRuleService:
@@ -41,14 +41,22 @@ class ScheduledPublishRuleService:
         """
         self.session = session
 
-    async def list_options(self, owner_id: int) -> dict[str, list[dict[str, Any]]]:
-        """查询当前用户可选择的账号和未删除素材。
+    async def list_options(
+        self, owner_id: int | None, rule_id: int | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """查询新建者或可访问规则所属用户的账号和未删除素材。
 
         Args:
-            owner_id: 当前用户ID。
+            owner_id: 新建者ID；修改时为权限模块解析的用户作用域。
+            rule_id: 修改的规则ID；新建时不传。
         Returns:
             包含账号选项和素材选项的字典。
         """
+        if rule_id is not None:
+            rule = await get_accessible_rule(self.session, owner_id, rule_id)
+            owner_id = rule.owner_id
+        if owner_id is None:
+            raise ScheduledPublishRuleValidationError("请选择需要修改的定时发布规则")
         account_stmt = (
             select(
                 XYAccount.account_id,
@@ -144,14 +152,14 @@ class ScheduledPublishRuleService:
 
     async def update(
         self,
-        owner_id: int,
+        owner_id: int | None,
         rule_id: int,
         data: dict[str, Any],
     ) -> ScheduledPublishRule:
-        """修改当前用户的定时发布规则，不改变已生成的下次触发时间。
+        """修改作用域内的规则，保留所属用户及已生成的下次触发时间。
 
         Args:
-            owner_id: 当前用户ID。
+            owner_id: 用户作用域；管理员为 None，其他用户为本人ID。
             rule_id: 规则ID。
             data: 修改后的完整规则配置。
         Returns:
@@ -159,17 +167,8 @@ class ScheduledPublishRuleService:
         Raises:
             ScheduledPublishRuleValidationError: 规则不存在或配置无效。
         """
-        result = await self.session.execute(
-            select(ScheduledPublishRule).where(
-                ScheduledPublishRule.id == rule_id,
-                ScheduledPublishRule.owner_id == owner_id,
-                not_deleted(ScheduledPublishRule),
-            )
-        )
-        rule = result.scalar_one_or_none()
-        if rule is None:
-            raise ScheduledPublishRuleValidationError("定时发布规则不存在或无权修改")
-
+        rule = await get_accessible_rule(self.session, owner_id, rule_id, "修改")
+        owner_id = rule.owner_id
         normalized = await self._validate_rule_payload(owner_id, data)
         for field, value in normalized.items():
             setattr(rule, field, value)
@@ -190,15 +189,15 @@ class ScheduledPublishRuleService:
 
     async def list_rules(
         self,
-        owner_id: int,
+        owner_id: int | None,
         page: int = 1,
         page_size: int = 20,
         keyword: str | None = None,
     ) -> dict[str, Any]:
-        """分页查询当前用户的定时发布规则。
+        """分页查询用户作用域内的定时发布规则。
 
         Args:
-            owner_id: 当前用户ID。
+            owner_id: 用户作用域；管理员为 None，其他用户为本人ID。
             page: 页码。
             page_size: 每页条数。
             keyword: 规则名称关键词。
@@ -207,10 +206,9 @@ class ScheduledPublishRuleService:
         """
         page = max(page, 1)
         page_size = page_size if page_size in (10, 20, 50, 100) else 20
-        conditions = [
-            ScheduledPublishRule.owner_id == owner_id,
-            not_deleted(ScheduledPublishRule),
-        ]
+        conditions = [not_deleted(ScheduledPublishRule)]
+        if owner_id is not None:
+            conditions.append(ScheduledPublishRule.owner_id == owner_id)
         normalized_keyword = (keyword or "").strip()
         if normalized_keyword:
             conditions.append(ScheduledPublishRule.rule_name.ilike(f"%{normalized_keyword}%"))
@@ -228,7 +226,13 @@ class ScheduledPublishRuleService:
             .limit(page_size)
         )
         rows = (await self.session.execute(stmt)).scalars().all()
-        account_names, material_titles = await self._load_resource_labels(rows, owner_id)
+        account_names, material_titles = await self._load_resource_labels(rows)
+        owner_names: dict[int, str] = {}
+        if owner_id is None and rows:
+            owner_rows = (await self.session.execute(
+                select(User.id, User.username).where(User.id.in_({row.owner_id for row in rows}))
+            )).all()
+            owner_names = {row.id: row.username for row in owner_rows}
         logger.info(
             "定时发布规则分页查询完成: owner_id={}, keyword={}, page={}, page_size={}, total={}",
             owner_id,
@@ -238,7 +242,11 @@ class ScheduledPublishRuleService:
             int(total),
         )
         return {
-            "list": [self._serialize(row, account_names, material_titles) for row in rows],
+            "list": [
+                {**self._serialize(row, account_names, material_titles),
+                 "owner_username": owner_names.get(row.owner_id)}
+                for row in rows
+            ],
             "total": int(total),
             "page": page,
             "page_size": page_size,
@@ -317,9 +325,9 @@ class ScheduledPublishRuleService:
     async def _load_resource_labels(
         self,
         rules: list[ScheduledPublishRule],
-        owner_id: int,
-    ) -> tuple[dict[str, str], dict[int, str]]:
+    ) -> tuple[dict[tuple[int, str], str], dict[tuple[int, int], str]]:
         """批量加载分页内规则使用的账号名称和素材标题。"""
+        owner_ids = {rule.owner_id for rule in rules}
         account_ids = {
             item
             for rule in rules
@@ -330,26 +338,27 @@ class ScheduledPublishRuleService:
             for rule in rules
             for item in self._stored_material_ids(rule.material_ids)
         }
-        account_names: dict[str, str] = {}
-        material_titles: dict[int, str] = {}
+        account_names: dict[tuple[int, str], str] = {}
+        material_titles: dict[tuple[int, int], str] = {}
         for id_chunk in self._chunked(account_ids):
             stmt = select(
+                XYAccount.owner_id,
                 XYAccount.account_id,
                 XYAccount.display_name,
                 XYAccount.remark,
             ).where(
-                XYAccount.owner_id == owner_id,
+                XYAccount.owner_id.in_(owner_ids),
                 XYAccount.account_id.in_(id_chunk),
             )
             for row in (await self.session.execute(stmt)).all():
-                account_names[row.account_id] = row.display_name or row.remark or row.account_id
+                account_names[(row.owner_id, row.account_id)] = row.display_name or row.remark or row.account_id
         for id_chunk in self._chunked(material_ids):
-            stmt = select(ProductMaterial.id, ProductMaterial.title).where(
-                ProductMaterial.user_id == owner_id,
+            stmt = select(ProductMaterial.user_id, ProductMaterial.id, ProductMaterial.title).where(
+                ProductMaterial.user_id.in_(owner_ids),
                 ProductMaterial.id.in_(id_chunk),
             )
             material_titles.update(
-                {int(row.id): row.title for row in (await self.session.execute(stmt)).all()}
+                {(row.user_id, int(row.id)): row.title for row in (await self.session.execute(stmt)).all()}
             )
         return account_names, material_titles
 
@@ -366,19 +375,20 @@ class ScheduledPublishRuleService:
     def _serialize(
         cls,
         rule: ScheduledPublishRule,
-        account_names: dict[str, str],
-        material_titles: dict[int, str],
+        account_names: dict[tuple[int, str], str],
+        material_titles: dict[tuple[int, int], str],
     ) -> dict[str, Any]:
         """把规则对象转换为前端列表数据。"""
         account_ids = cls._stored_account_ids(rule.account_ids)
         material_ids = cls._stored_material_ids(rule.material_ids)
         return {
             "id": rule.id,
+            "owner_id": rule.owner_id,
             "rule_name": rule.rule_name,
             "account_ids": account_ids,
-            "account_names": [account_names.get(item, item) for item in account_ids],
+            "account_names": [account_names.get((rule.owner_id, item), item) for item in account_ids],
             "material_ids": material_ids,
-            "material_titles": [material_titles.get(item, f"素材#{item}") for item in material_ids],
+            "material_titles": [material_titles.get((rule.owner_id, item), f"素材#{item}") for item in material_ids],
             "trigger_start_time": rule.trigger_start_time.strftime("%H:%M") if rule.trigger_start_time else "",
             "trigger_end_time": rule.trigger_end_time.strftime("%H:%M") if rule.trigger_end_time else "",
             "interval_min_minutes": int(rule.interval_min_minutes or 0),

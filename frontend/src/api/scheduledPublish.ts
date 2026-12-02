@@ -27,6 +27,8 @@ export interface ScheduledPublishOptions {
 
 export interface ScheduledPublishRule {
   id: number
+  owner_id: number
+  owner_username?: string | null
   rule_name: string
   account_ids: string[]
   account_names: string[]
@@ -98,9 +100,11 @@ export interface ScheduledPublishTriggerDeleteResult {
   total_count: number
 }
 
-/** 查询新建规则可选的账号和素材。 */
-export const getScheduledPublishOptions = (): Promise<ApiResponse<ScheduledPublishOptions>> =>
-  get(`${PREFIX}/options`)
+/** 查询新建者或指定规则所属用户可选的账号和素材。 */
+export const getScheduledPublishOptions = (
+  ruleId?: number,
+): Promise<ApiResponse<ScheduledPublishOptions>> =>
+  get(`${PREFIX}/options${ruleId === undefined ? '' : `?rule_id=${ruleId}`}`)
 
 /** 分页查询定时发布规则。 */
 export const getScheduledPublishRules = (

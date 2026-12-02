@@ -15,18 +15,14 @@ from loguru import logger
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.scheduled_publish_rule_service import (
-    ScheduledPublishRuleValidationError,
-)
+from app.services.scheduled_publish_rule_access import get_accessible_rule
+from common.db.query_conditions import not_deleted
 from common.models.data_dictionary import XYDataDictionary
 from common.models.product_material import ProductMaterial
 from common.models.scheduled_publish_record import ScheduledPublishRecord
-from common.models.scheduled_publish_rule import ScheduledPublishRule
 from common.models.scheduled_publish_trigger import ScheduledPublishTrigger
 from common.models.xy_account import XYAccount
 from common.utils.time_utils import get_beijing_now_naive, safe_isoformat
-from common.db.query_conditions import not_deleted
-
 
 PUBLISH_RESULT_DICTIONARY = "scheduled_publish_result"
 
@@ -44,13 +40,14 @@ class ScheduledPublishRecordService:
 
     async def list_publish_records(
         self,
-        owner_id: int,
+        owner_id: int | None,
         rule_id: int,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
-        """分页查询规则的实际发布尝试记录。"""
-        await self._ensure_owned_rule(owner_id, rule_id)
+        """按用户作用域校验规则，分页查询规则所属用户的实际发布记录。"""
+        rule = await get_accessible_rule(self.session, owner_id, rule_id)
+        owner_id = rule.owner_id
         page, page_size = self._normalize_page(page, page_size)
         conditions = [
             ScheduledPublishRecord.owner_id == owner_id,
@@ -117,13 +114,14 @@ class ScheduledPublishRecordService:
 
     async def list_trigger_records(
         self,
-        owner_id: int,
+        owner_id: int | None,
         rule_id: int,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
-        """分页查询规则账号维度的下次触发记录。"""
-        await self._ensure_owned_rule(owner_id, rule_id)
+        """按用户作用域校验规则，分页查询规则所属用户的下次触发记录。"""
+        rule = await get_accessible_rule(self.session, owner_id, rule_id)
+        owner_id = rule.owner_id
         page, page_size = self._normalize_page(page, page_size)
         conditions = [
             ScheduledPublishTrigger.owner_id == owner_id,
@@ -181,20 +179,21 @@ class ScheduledPublishRecordService:
 
     async def delete_trigger_records(
         self,
-        owner_id: int,
+        owner_id: int | None,
         rule_id: int,
         record_ids: list[int],
     ) -> dict[str, int]:
-        """软删除当前用户指定规则下的触发记录。
+        """软删除用户作用域内指定规则的触发记录。
 
         Args:
-            owner_id: 当前用户ID。
+            owner_id: 用户作用域；管理员为 None，其他用户为本人ID。
             rule_id: 定时发布规则ID。
             record_ids: 待删除的触发记录ID列表。
         Returns:
             本次实际删除数量和请求记录数量。
         """
-        await self._ensure_owned_rule(owner_id, rule_id)
+        rule = await get_accessible_rule(self.session, owner_id, rule_id, "操作")
+        owner_id = rule.owner_id
         normalized_ids = list(dict.fromkeys(record_ids))
         rows = (
             await self.session.execute(
@@ -224,18 +223,6 @@ class ScheduledPublishRecordService:
             "success_count": len(rows),
             "total_count": len(normalized_ids),
         }
-
-    async def _ensure_owned_rule(self, owner_id: int, rule_id: int) -> None:
-        """确认规则存在且属于当前用户。"""
-        exists_result = await self.session.execute(
-            select(ScheduledPublishRule.id).where(
-                ScheduledPublishRule.id == rule_id,
-                ScheduledPublishRule.owner_id == owner_id,
-                not_deleted(ScheduledPublishRule),
-            )
-        )
-        if exists_result.scalar_one_or_none() is None:
-            raise ScheduledPublishRuleValidationError("定时发布规则不存在或无权查看")
 
     async def _load_account_names(
         self, owner_id: int, account_ids: set[str]
