@@ -11,7 +11,8 @@ interface ReplyStats {
 export interface AdminDashboardData {
   accounts: { total_cookies: number; active_cookies: number; password_configured: number; today_accounts: number }
   keywords: { total_keywords: number; active_keywords: number }
-  orders: { total_orders: number; all_orders: number }
+  'all-orders': { all_orders: number }
+  'effective-orders': { total_orders: number }
   users: { total_users: number; today_users: number }
   cards: { total_cards: number }
   replies: ReplyStats
@@ -23,7 +24,7 @@ export interface AdminDashboardData {
 }
 
 export const ADMIN_DASHBOARD_SECTIONS = [
-  'accounts', 'keywords', 'orders', 'users', 'cards', 'replies', 'personal-replies',
+  'accounts', 'keywords', 'all-orders', 'effective-orders', 'users', 'cards', 'replies', 'personal-replies',
   'limits', 'online', 'today-orders', 'today-agent-orders',
 ] as const satisfies readonly (keyof AdminDashboardData)[]
 
@@ -33,7 +34,8 @@ export type AdminDashboardResults = Partial<AdminDashboardData>
 const SECTION_FIELDS: Record<AdminDashboardSection, readonly string[]> = {
   accounts: ['total_cookies', 'active_cookies', 'password_configured', 'today_accounts'],
   keywords: ['total_keywords', 'active_keywords'],
-  orders: ['total_orders', 'all_orders'],
+  'all-orders': ['all_orders'],
+  'effective-orders': ['total_orders'],
   users: ['total_users', 'today_users'],
   cards: ['total_cards'],
   replies: ['today_reply_count', 'yesterday_reply_count'],

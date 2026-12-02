@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import urllib.request
 from pathlib import Path
 from urllib.error import HTTPError
@@ -12,10 +13,22 @@ from urllib.parse import unquote
 from loguru import logger
 
 _QRCODE_PREFIX = "/static/qrcode/"
+_PUBLIC_SERVICE_TIMEOUT = 25
+
+
+class _PublicServiceRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """拒绝公开服务的上游重定向，避免把管理员秘钥带到其他地址。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """收到上游重定向时拒绝继续发送，交由原请求处理器返回统一错误。"""
+        return None
+
+
+_PUBLIC_SERVICE_OPENER = urllib.request.build_opener(_PublicServiceRedirectHandler)
 
 
 class FrontendHandler(http.server.SimpleHTTPRequestHandler):
-    """托管前端页面并代理 API，公开状态请求按 socket 地址转发真实 IP。"""
+    """托管前端页面并代理 API，公开服务请求按 socket 地址转发真实 IP。"""
 
     def __init__(self, *args, dist_dir: str = "", **kwargs):
         """保存构建目录与可配置的后端代理地址，初始化请求处理器。"""
@@ -27,8 +40,10 @@ class FrontendHandler(http.server.SimpleHTTPRequestHandler):
         """匹配 API 或上传文件路径，转发成功返回 True，否则返回 False。"""
         pathname, separator, query = self.path.partition("?")
         decoded_path = unquote(pathname)
-        if decoded_path in {"/api/v1/public/status", "/api/v1/public/status/"}:
-            # 仅规范化公开状态路径，查询参数原样保留，兼容编码后的 /api/ 前缀。
+        if decoded_path in {"/api/v1/public/status", "/api/v1/public/status/"} or re.fullmatch(
+            r"/api/v1/public/restart(?:/[A-Za-z0-9_-]+)?/?", decoded_path,
+        ):
+            # 规范化公开状态及重启路径，查询参数原样保留，兼容编码后的 /api/ 前缀。
             self.path = decoded_path + (separator + query if separator else "")
         if self.path.startswith(("/api/", "/static/uploads/")) or decoded_path.startswith(_QRCODE_PREFIX):
             self._proxy_request(self._backend_url)
@@ -94,15 +109,16 @@ class FrontendHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
 
     def _proxy_request(self, target_base: str):
-        """将请求转发到配置的后端；公开状态代理失败时返回统一中文业务响应。"""
+        """代理后端请求；公开重启未收到结果时明确提示查询状态。"""
         pathname = unquote(self.path.split("?", 1)[0])
         is_public = pathname.startswith("/api/v1/public/")
+        is_restart = pathname == "/api/v1/public/restart" or pathname.startswith("/api/v1/public/restart/")
         response_started = False
         try:
             target_url = f"{target_base}{self.path}"
             body = None
             if is_public:
-                # 公开接口无需请求体，错误方法也直接进入限流，不等待客户端发送内容。
+                # 状态与重启秘钥由查询参数/请求头传入，无需请求体，错误方法也计入限流。
                 self.close_connection = True
             else:
                 content_length = int(self.headers.get("Content-Length", 0))
@@ -121,7 +137,10 @@ class FrontendHandler(http.server.SimpleHTTPRequestHandler):
                 req.add_header("X-Forwarded-For", self.client_address[0])
                 req.add_header("X-Real-IP", self.client_address[0])
             try:
-                resp = urllib.request.urlopen(req, timeout=15 if is_public else 90)
+                if is_public:
+                    resp = _PUBLIC_SERVICE_OPENER.open(req, timeout=_PUBLIC_SERVICE_TIMEOUT)
+                else:
+                    resp = urllib.request.urlopen(req, timeout=90)
             except HTTPError as exc:
                 if exc.code != 404 or not pathname.startswith(_QRCODE_PREFIX):
                     raise
@@ -145,7 +164,10 @@ class FrontendHandler(http.server.SimpleHTTPRequestHandler):
                 return
             self._send_json(200 if is_public else 502, {
                 "success": False, "code": 50303 if is_public else 502,
-                "message": "状态查询服务暂不可用，请稍后重试" if is_public else f"代理请求失败: {exc}",
+                "message": (
+                    "服务重启响应未确认，请查询服务状态" if is_restart
+                    else "状态查询服务暂不可用，请稍后重试" if is_public else f"代理请求失败: {exc}"
+                ),
                 "data": None,
             })
 

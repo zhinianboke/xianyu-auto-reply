@@ -57,7 +57,12 @@ function MetricGrid({ groups, columns, loading, errors }: Pick<Props, 'loading' 
   columns: string
 }) {
   const errorId = useId()
-  const failedGroups = groups.filter(group => errors[group.section])
+  const failedGroups = new Map<AdminDashboardSection, string[]>()
+  for (const { section, metrics } of groups) {
+    if (errors[section]) {
+      failedGroups.set(section, [...(failedGroups.get(section) ?? []), ...metrics.map(metric => metric.label)])
+    }
+  }
 
   return (
     <>
@@ -73,11 +78,11 @@ function MetricGrid({ groups, columns, loading, errors }: Pick<Props, 'loading' 
       </div>
       <div
         role="status"
-        className={failedGroups.length ? 'space-y-1 text-sm text-red-600 dark:text-red-400 break-words' : 'sr-only'}
+        className={failedGroups.size ? 'space-y-1 text-sm text-red-600 dark:text-red-400 break-words' : 'sr-only'}
       >
-        {failedGroups.map(group => (
-          <p key={group.section} id={`${errorId}-${group.section}`}>
-            {group.metrics.map(metric => metric.label).join('、')}：{errors[group.section]}
+        {Array.from(failedGroups, ([section, labels]) => (
+          <p key={section} id={`${errorId}-${section}`}>
+            {labels.join('、')}：{errors[section]}
           </p>
         ))}
       </div>
@@ -88,8 +93,9 @@ function MetricGrid({ groups, columns, loading, errors }: Pick<Props, 'loading' 
 /** 将全局、当日和本人指标放入同一管理看板，保留各统计口径。 */
 export function AdminDashboardStats({ data, loading, errors, refreshing, onRefresh }: Props) {
   const overview: MetricGroup[] = [
+    { section: 'accounts', metrics: [{ label: '总账号数', value: data.accounts?.total_cookies }] },
+    { section: 'online', metrics: [{ label: '在线账号数', value: data.online?.online_cookies }] },
     { section: 'accounts', metrics: [
-      { label: '总账号数', value: data.accounts?.total_cookies },
       { label: '启用账号数', value: data.accounts?.active_cookies },
       { label: '已配置密码', value: data.accounts?.password_configured },
     ] },
@@ -99,11 +105,8 @@ export function AdminDashboardStats({ data, loading, errors, refreshing, onRefre
       { label: '全部关键词', value: data.keywords?.total_keywords },
       { label: '启用关键词', value: data.keywords?.active_keywords },
     ] },
-    { section: 'orders', metrics: [
-      { label: '全部订单', value: data.orders?.all_orders },
-      { label: '有效订单', value: data.orders?.total_orders },
-    ] },
-    { section: 'online', metrics: [{ label: '在线账号数', value: data.online?.online_cookies }] },
+    { section: 'all-orders', metrics: [{ label: '全部订单', value: data['all-orders']?.all_orders }] },
+    { section: 'effective-orders', metrics: [{ label: '有效订单', value: data['effective-orders']?.total_orders }] },
     { section: 'replies', metrics: [
       { label: '今日回复', value: data.replies?.today_reply_count },
       { label: '昨日回复', value: data.replies?.yesterday_reply_count },

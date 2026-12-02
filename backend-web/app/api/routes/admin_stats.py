@@ -17,7 +17,7 @@ from common.utils.request_disconnect import run_until_disconnected
 
 router = APIRouter(tags=["管理员统计"])
 PUBLIC_SECTIONS = {
-    "accounts", "keywords", "orders", "users", "cards", "replies",
+    "accounts", "keywords", "orders", "all-orders", "effective-orders", "users", "cards", "replies",
     "personal-replies", "limits", "online", "today-orders", "today-agent-orders",
 }
 

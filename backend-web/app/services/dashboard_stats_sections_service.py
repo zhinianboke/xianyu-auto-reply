@@ -12,9 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.auto_reply_stats_service import AutoReplyStatsService
 from app.services.dashboard_stats_cache_service import DashboardStatsCacheService
 from app.services.dashboard_stats_queries import (
-    CLOSED_ORDER_STATUSES,
     build_account_totals_statement,
     build_active_keyword_count,
+    build_order_count_statement,
     build_today_account_count,
     build_today_order_summary_statement,
     build_today_start,
@@ -22,6 +22,7 @@ from app.services.dashboard_stats_queries import (
 )
 from app.services.dashboard_totals_service import build_dashboard_user_count
 from common.db.query_conditions import not_deleted
+from common.db.query_limits import is_select_timeout_error, with_select_timeout
 from common.db.retry import with_db_retry
 from common.db.session import async_session_maker
 from common.models.agent_order import AgentOrder
@@ -34,6 +35,8 @@ from common.utils.async_cleanup import complete_before_cancellation
 from common.utils.date_filters import next_day_start
 
 SECTION_QUERY_TIMEOUT = 20
+EFFECTIVE_ORDERS_TIMEOUT = 60
+ORDER_COUNT_FIELDS = {"all-orders": "all_orders", "effective-orders": "total_orders"}
 
 
 class DashboardStatsSectionsService:
@@ -41,6 +44,7 @@ class DashboardStatsSectionsService:
 
     SECTION_LABELS = {
         "accounts": "账号统计", "keywords": "关键词统计", "orders": "订单总数",
+        "all-orders": "全部订单", "effective-orders": "有效订单",
         "users": "用户统计", "cards": "卡券统计", "replies": "回复统计",
         "personal-replies": "个人回复统计", "limits": "账号额度",
         "today-orders": "今日订单", "today-agent-orders": "今日代理订单",
@@ -65,18 +69,26 @@ class DashboardStatsSectionsService:
         if owner_id is not None and section in {"users", "cards", "today-agent-orders", "today-users"}:
             raise ValueError("该统计区块仅支持全局统计")
 
+        if section == "orders":
+            # 旧接口继续返回两个字段，并与独立接口共用各自的缓存与查询时限。
+            all_orders = await self.get_section("all-orders", owner_id=owner_id, day=day)
+            effective_orders = await self.get_section("effective-orders", owner_id=owner_id, day=day)
+            return {**all_orders, **effective_orders}
+
         today_start = build_today_start(day)
         snapshot_day = today_start.date() if section in self.DATED_SECTIONS else None
         scope_key = str(owner_id) if owner_id is not None else "global"
         date_key = snapshot_day.isoformat() if snapshot_day is not None else "all"
         key = f"dashboard:{section}:{scope_key}:{date_key}"
         started = time.monotonic()
+        timeout = EFFECTIVE_ORDERS_TIMEOUT if section == "effective-orders" else SECTION_QUERY_TIMEOUT
         log = logger.bind(operation="dashboard_stats", section=section, owner_id=owner_id)
         log.info("仪表盘{}开始，owner_id={}，day={}", self.SECTION_LABELS[section], owner_id, snapshot_day)
         try:
-            async with asyncio.timeout(SECTION_QUERY_TIMEOUT):
+            async with asyncio.timeout(timeout):
                 result = await DashboardStatsCacheService.get_snapshot(
-                    key, lambda: self._load_section(section, owner_id, today_start), snapshot_day=snapshot_day,
+                    key, lambda: self._load_section(section, owner_id, today_start, started + timeout),
+                    snapshot_day=snapshot_day,
                 )
         except TimeoutError as exc:
             log.opt(exception=exc).error(
@@ -98,11 +110,11 @@ class DashboardStatsSectionsService:
 
     @with_db_retry(max_retries=1, initial_delay=0.2)
     async def _load_section(
-        self, section: str, owner_id: int | None, today_start: datetime,
+        self, section: str, owner_id: int | None, today_start: datetime, deadline: float,
     ) -> dict[str, int | float | None]:
         """每次加载或连接重试创建独立会话，关闭后才返回缓存结果。"""
         loaders = {
-            "accounts": self._load_accounts, "keywords": self._load_keywords, "orders": self._load_orders,
+            "accounts": self._load_accounts, "keywords": self._load_keywords,
             "users": self._load_users, "cards": self._load_cards, "replies": self._load_replies,
             "personal-replies": self._load_replies, "limits": self._load_limits,
             "today-orders": self._load_today_orders, "today-agent-orders": self._load_today_agent_orders,
@@ -111,6 +123,8 @@ class DashboardStatsSectionsService:
         }
         session = async_session_maker()
         try:
+            if section in ORDER_COUNT_FIELDS:
+                return await self._load_order_count(session, owner_id, section, deadline)
             return await loaders[section](session, owner_id, today_start)
         finally:
             # close 会回滚未提交的只读事务；重复取消也必须等待连接完整归还。
@@ -147,15 +161,24 @@ class DashboardStatsSectionsService:
         row = (await session.execute(statement)).one()
         return {"total_keywords": int(row.total_keywords), "active_keywords": int(row.active_keywords)}
 
-    async def _load_orders(self, session: AsyncSession, owner_id: int | None, _today_start: datetime) -> dict:
-        """同一扫描返回全部订单数和排除关闭、退款状态的有效订单数。"""
-        statement = select(func.count().label("all_orders"), func.coalesce(func.sum(case(
-            (XYOrder.status.notin_(CLOSED_ORDER_STATUSES), 1), else_=0,
-        )), 0).label("total_orders")).select_from(XYOrder)
-        if owner_id is not None:
-            statement = statement.where(XYOrder.owner_id == owner_id)
-        row = (await session.execute(statement)).one()
-        return {"total_orders": int(row.total_orders), "all_orders": int(row.all_orders)}
+    async def _load_order_count(
+        self, session: AsyncSession, owner_id: int | None, section: str, deadline: float,
+    ) -> dict[str, int]:
+        """按统计区块执行独立计数，并为 MySQL 留出返回超时错误的时间。"""
+        field = ORDER_COUNT_FIELDS[section]
+        statement = build_order_count_statement(owner_id, effective_only=section == "effective-orders")
+        await session.connection()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("订单统计查询预算已耗尽")
+        # 数据库支持执行时限时，优先在服务端结束查询；应用层仍保留总超时。
+        statement = with_select_timeout(statement, remaining - min(1, remaining / 2))
+        try:
+            return {field: int((await session.execute(statement)).scalar_one())}
+        except Exception as exc:
+            if is_select_timeout_error(exc):
+                raise TimeoutError("订单统计数据库执行超时") from exc
+            raise
 
     async def _load_users(self, session: AsyncSession, _owner_id: int | None, today_start: datetime) -> dict:
         """使用独立日期范围计数查询新增用户，保留全量用户统计口径。"""
@@ -223,7 +246,7 @@ class DashboardStatsSectionsService:
     async def _load_account_totals(self, session: AsyncSession, owner_id: int | None, _today_start: datetime) -> dict:
         """沿用个人基础统计查询，仅读取账号、关联启用关键词和全部订单数。"""
         keywords = build_active_keyword_count(owner_id)
-        orders = select(func.count()).select_from(XYOrder).where(XYOrder.owner_id == owner_id)
+        orders = build_order_count_statement(owner_id)
         statement = build_account_totals_statement().where(XYAccount.owner_id == owner_id).add_columns(
             keywords.correlate(None).scalar_subquery().label("total_keywords"),
             orders.scalar_subquery().label("total_orders"),

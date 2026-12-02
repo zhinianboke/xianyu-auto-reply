@@ -1,4 +1,4 @@
-"""公开查询服务存活、真实在线账号数量及仪表盘口径的全局用户与账号总数。"""
+"""查询服务存活、真实在线账号数量及全局总数，供鉴权后的公开接口调用。"""
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +7,12 @@ from loguru import logger
 
 from app.core.config import get_settings
 from app.services.dashboard_totals_service import get_dashboard_totals
-from app.services.service_status_service import HEALTH_PROBE_TIMEOUT, get_backend_services_status, health_url, probe_health
+from app.services.service_status_service import (
+    HEALTH_PROBE_TIMEOUT,
+    get_backend_services_status,
+    health_url,
+    probe_health,
+)
 from common.db.retry import with_db_retry
 from common.db.session import async_session_maker
 from common.utils.internal_auth import build_internal_auth_headers

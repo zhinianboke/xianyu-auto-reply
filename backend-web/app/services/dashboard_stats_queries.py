@@ -71,6 +71,16 @@ def build_active_keyword_count(owner_id: int | None = None) -> Select:
     return statement
 
 
+def build_order_count_statement(owner_id: int | None, *, effective_only: bool = False) -> Select:
+    """按指定用户统计全部或有效订单；owner_id 为空时统计全局。"""
+    statement = select(func.count()).select_from(XYOrder)
+    if owner_id is not None:
+        statement = statement.where(XYOrder.owner_id == owner_id)
+    if effective_only:
+        statement = statement.where(XYOrder.status.notin_(CLOSED_ORDER_STATUSES))
+    return statement
+
+
 def build_today_order_summary_statement(today_start: datetime, today_end: datetime) -> Select:
     """按真实下单时间统计选定日期的有效、发货、待处理订单数与金额。"""
     return select(

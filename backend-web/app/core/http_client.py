@@ -52,8 +52,8 @@ class HTTPClient:
         self.retry_delay = retry_delay
         self._session: Optional[aiohttp.ClientSession] = None
     
-    async def _get_session(self) -> aiohttp.ClientSession:
-        """获取或创建session"""
+    async def get_session(self) -> aiohttp.ClientSession:
+        """取得全局 HTTP 客户端管理的会话，供需要读取原始响应的调用复用。"""
         if self._session is None or self._session.closed:
             connector = aiohttp.TCPConnector(
                 limit=100,  # 最大连接数
@@ -106,7 +106,7 @@ class HTTPClient:
         Raises:
             aiohttp.ClientError: 请求失败
         """
-        session = await self._get_session()
+        session = await self.get_session()
         last_error = None
         # 本次请求的超时与重试：显式传入时覆盖实例默认，否则沿用实例默认
         req_timeout = aiohttp.ClientTimeout(total=timeout) if timeout is not None else self.timeout

@@ -98,7 +98,7 @@ class DashboardStatsService:
         # 等待缓存或并发查询前归还鉴权连接，各统计源自行创建独立会话。
         await complete_before_cancellation(self.session.close(), operation="归还仪表盘统计鉴权连接")
         account_sources = (
-            (("accounts", None), ("keywords", None), ("orders", None))
+            (("accounts", None), ("keywords", None), ("all-orders", None))
             if account_scope_owner_id is None else (("account-totals", account_scope_owner_id),)
         )
         totals = await self._collect_sections((
@@ -109,7 +109,7 @@ class DashboardStatsService:
             "total_accounts": totals["accounts"]["total_cookies"],
             "active_accounts": totals["accounts"]["active_cookies"],
             "total_keywords": totals["keywords"]["active_keywords"],
-            "total_orders": totals["orders"]["all_orders"],
+            "total_orders": totals["all-orders"]["all_orders"],
         }
         return {
             **account_totals,
@@ -184,7 +184,7 @@ class DashboardStatsService:
         """从数据库读取管理员全局统计和当前用户的账号额度。"""
         await complete_before_cancellation(self.session.close(), operation="归还管理员统计鉴权连接")
         values = await self._collect_sections((
-            ("accounts", None), ("keywords", None), ("orders", None),
+            ("accounts", None), ("keywords", None), ("effective-orders", None),
             ("users", None), ("cards", None), ("replies", None), ("limits", current_user_id),
         ))
         limits = values["limits"]
@@ -194,7 +194,7 @@ class DashboardStatsService:
             "active_cookies": values["accounts"]["active_cookies"],
             "password_configured": values["accounts"]["password_configured"],
             "total_keywords": values["keywords"]["total_keywords"],
-            "total_orders": values["orders"]["total_orders"],
+            "total_orders": values["effective-orders"]["total_orders"],
             "total_cards": values["cards"]["total_cards"],
             **values["replies"],
             "current_user_account_limit": limits["account_limit"],
