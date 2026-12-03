@@ -242,14 +242,23 @@ class CardDeliveryMixin:
             
             url = config.get("url")
             method = config.get("method", "GET").upper()
-            headers = config.get("headers", {})
-            params = config.get("params", {})
-            body = config.get("body", {})
-            
+            headers = _coerce_json_object(config.get("headers"))
+            params = _coerce_json_object(config.get("params"))
+            body = _coerce_json_object(config.get("body"))
+            timeout = _coerce_timeout(config.get("timeout"))
+
             if not url:
                 return None
-            
-            async with httpx.AsyncClient(timeout=30) as client:
+
+            if method == "POST":
+                # 与 websocket 发货路径保持一致：POST 的参数就是 JSON body，
+                # 未显式指定 Content-Type 时补 application/json，避免被当成表单。
+                if not body:
+                    body = params
+                if not any(key.lower() == "content-type" for key in headers):
+                    headers["Content-Type"] = "application/json"
+
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 if method == "GET":
                     response = await client.get(url, headers=headers, params=params)
                 else:
@@ -262,3 +271,43 @@ class CardDeliveryMixin:
         except Exception as e:
             logger.error(f"调用卡券API失败: {e}")
             return None
+
+
+def _coerce_json_object(value):
+    """把 api_config 里的 JSON 字符串解析成 dict。
+
+    前端卡券表单把 headers/params/body 都以 JSON 字符串落库，httpx 只接受
+    dict/list，直接透传会 ValueError；空值或非法值退化为空 dict。
+    """
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, (list, tuple)):
+        try:
+            return dict(value)
+        except (TypeError, ValueError):
+            return {}
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+        if isinstance(parsed, list):
+            try:
+                return dict(parsed)
+            except (TypeError, ValueError):
+                return {}
+    return {}
+
+
+def _coerce_timeout(value) -> float:
+    """卡券配置里的超时秒数，非法值回落到 30 秒。"""
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError):
+        return 30.0
+    return timeout if timeout > 0 else 30.0
