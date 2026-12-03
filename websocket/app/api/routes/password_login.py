@@ -442,7 +442,9 @@ def _save_login_result(
                 manager = get_manager()
                 if manager:
                     if is_new_account:
-                        manager.add_cookie(account_id, cookies_str, user_id)
+                        # 第 3 个位置参数是 kw_list，user_id 必须用关键字传；
+                        # 否则账号实例以 user_id=None 启动，卡券归属校验会全部失败。
+                        manager.add_cookie(account_id, cookies_str, user_id=user_id)
                         logger.info(f"【{account_id}】新账号已添加到CookieManager并启动WebSocket")
                     else:
                         manager.update_cookie(account_id, cookies_str, user_id)
