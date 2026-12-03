@@ -1,7 +1,7 @@
 /**
  * 商品定时发布规则 API。
  *
- * 提供规则保存、分页查询以及新建表单选项查询；规则由后端定时任务自动执行。
+ * 提供规则保存、软删除、分页查询及表单选项查询；规则由后端定时任务自动执行。
  */
 import { get, post, put } from '@/utils/request'
 import type { ApiResponse } from '@/types'
@@ -100,6 +100,11 @@ export interface ScheduledPublishTriggerDeleteResult {
   total_count: number
 }
 
+export interface ScheduledPublishRuleDeleteResult {
+  success_count: number
+  total_count: number
+}
+
 /** 查询新建者或指定规则所属用户可选的账号和素材。 */
 export const getScheduledPublishOptions = (
   ruleId?: number,
@@ -130,6 +135,12 @@ export const updateScheduledPublishRule = (
   ruleId: number,
   params: ScheduledPublishRuleCreateParams,
 ): Promise<ApiResponse<{ id: number }>> => put(`${PREFIX}/${ruleId}`, params)
+
+/** 统一软删除单条或多条定时发布规则。 */
+export const deleteScheduledPublishRules = (
+  ids: number[],
+): Promise<ApiResponse<ScheduledPublishRuleDeleteResult>> =>
+  post(`${PREFIX}/batch-delete`, { ids })
 
 /** 分页查询指定规则的发布记录。 */
 export const getScheduledPublishRecords = (

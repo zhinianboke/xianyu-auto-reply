@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.http_client import get_http_client
+from app.services.dashboard_stats_config import DASHBOARD_QUERY_TIMEOUT_SECONDS
 from app.services.dashboard_stats_sections_service import DashboardStatsSectionsService
 from app.services.order_trend_service import OrderTrendService
 from app.services.dashboard_stats_queries import (
@@ -138,7 +139,9 @@ class DashboardStatsService:
         try:
             settings = get_settings()
             url = f"{settings.websocket_service_url.rstrip('/')}/internal/accounts/connection-stats"
-            response = await get_http_client().request("GET", url, timeout=3, max_retries=1)
+            response = await get_http_client().request(
+                "GET", url, timeout=DASHBOARD_QUERY_TIMEOUT_SECONDS, max_retries=1,
+            )
             if isinstance(response, dict) and response.get("success"):
                 count = (response.get("data") or {}).get("connected")
                 if type(count) is not int or count < 0:

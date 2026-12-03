@@ -93,13 +93,11 @@ function MetricGrid({ groups, columns, loading, errors }: Pick<Props, 'loading' 
 /** 将全局、当日和本人指标放入同一管理看板，保留各统计口径。 */
 export function AdminDashboardStats({ data, loading, errors, refreshing, onRefresh }: Props) {
   const overview: MetricGroup[] = [
-    { section: 'accounts', metrics: [{ label: '总账号数', value: data.accounts?.total_cookies }] },
-    { section: 'online', metrics: [{ label: '在线账号数', value: data.online?.online_cookies }] },
-    { section: 'accounts', metrics: [
-      { label: '启用账号数', value: data.accounts?.active_cookies },
-      { label: '已配置密码', value: data.accounts?.password_configured },
-    ] },
     { section: 'users', metrics: [{ label: '总用户数', value: data.users?.total_users }] },
+    { section: 'accounts', metrics: [{ label: '总账号数', value: data.accounts?.total_cookies }] },
+    { section: 'accounts', metrics: [{ label: '启用账号数', value: data.accounts?.active_cookies }] },
+    { section: 'online', metrics: [{ label: '在线账号数', value: data.online?.online_cookies }] },
+    { section: 'accounts', metrics: [{ label: '已配置密码', value: data.accounts?.password_configured }] },
     { section: 'cards', metrics: [{ label: '总卡券数', value: data.cards?.total_cards }] },
     { section: 'keywords', metrics: [
       { label: '全部关键词', value: data.keywords?.total_keywords },

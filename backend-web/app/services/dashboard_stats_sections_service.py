@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.auto_reply_stats_service import AutoReplyStatsService
 from app.services.dashboard_stats_cache_service import DashboardStatsCacheService
+from app.services.dashboard_stats_config import DASHBOARD_QUERY_TIMEOUT_SECONDS
 from app.services.dashboard_stats_queries import (
     build_account_totals_statement,
     build_active_keyword_count,
@@ -34,8 +35,6 @@ from common.models.xy_order import XYOrder
 from common.utils.async_cleanup import complete_before_cancellation
 from common.utils.date_filters import next_day_start
 
-SECTION_QUERY_TIMEOUT = 20
-EFFECTIVE_ORDERS_TIMEOUT = 60
 ORDER_COUNT_FIELDS = {"all-orders": "all_orders", "effective-orders": "total_orders"}
 
 
@@ -81,7 +80,7 @@ class DashboardStatsSectionsService:
         date_key = snapshot_day.isoformat() if snapshot_day is not None else "all"
         key = f"dashboard:{section}:{scope_key}:{date_key}"
         started = time.monotonic()
-        timeout = EFFECTIVE_ORDERS_TIMEOUT if section == "effective-orders" else SECTION_QUERY_TIMEOUT
+        timeout = DASHBOARD_QUERY_TIMEOUT_SECONDS
         log = logger.bind(operation="dashboard_stats", section=section, owner_id=owner_id)
         log.info("仪表盘{}开始，owner_id={}，day={}", self.SECTION_LABELS[section], owner_id, snapshot_day)
         try:

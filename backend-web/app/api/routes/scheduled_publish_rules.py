@@ -7,7 +7,7 @@
 3. 按规则名称分页查询；
 4. 查询新建规则所需的账号和素材选项；
 5. 分页查询规则的发布记录和触发记录；
-6. 单条或批量软删除触发记录。
+6. 单条或批量软删除规则及触发记录。
 """
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ from app.services.scheduled_publish_record_service import (
 )
 from app.services.scheduled_publish_rule_access import (
     ScheduledPublishRuleValidationError,
+)
+from app.services.scheduled_publish_rule_delete_service import (
+    ScheduledPublishRuleDeleteService,
 )
 from app.services.scheduled_publish_rule_service import ScheduledPublishRuleService
 from common.models.user import User
@@ -57,8 +60,8 @@ class ScheduledPublishRuleCreateRequest(BaseModel):
     interval_max_minutes: int = Field(..., ge=1, le=43200)
 
 
-class ScheduledPublishTriggerDeleteRequest(BaseModel):
-    """单条或批量删除定时发布触发记录请求。"""
+class ScheduledPublishDeleteRequest(BaseModel):
+    """定时发布规则或触发记录的单条、批量软删除请求。"""
 
     ids: list[Annotated[int, Field(gt=0)]] = Field(..., min_length=1, max_length=500)
 
@@ -118,6 +121,21 @@ async def create_scheduled_publish_rule(
         message="定时发布规则创建成功",
         data={"id": rule.id},
     )
+
+
+@router.post("/batch-delete", response_model=ApiResponse)
+async def delete_scheduled_publish_rules(
+    request: ScheduledPublishDeleteRequest,
+    current_user: User = Depends(get_current_active_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """软删除所选规则；管理员可删除全部用户规则，其他用户仅限本人。"""
+    owner_id, _ = resolve_owner_scope(current_user)
+    try:
+        data = await ScheduledPublishRuleDeleteService(session).delete_rules(owner_id, request.ids)
+    except ScheduledPublishRuleValidationError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc), data=None)
+    return ApiResponse(success=True, message=f"成功删除 {data['success_count']} 条定时发布规则", data=data)
 
 
 @router.put("/{rule_id}", response_model=ApiResponse)
@@ -185,7 +203,7 @@ async def list_scheduled_publish_trigger_records(
 @router.post("/{rule_id}/trigger-records/batch-delete", response_model=ApiResponse)
 async def delete_scheduled_publish_trigger_records(
     rule_id: int,
-    request: ScheduledPublishTriggerDeleteRequest,
+    request: ScheduledPublishDeleteRequest,
     current_user: User = Depends(get_current_active_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:

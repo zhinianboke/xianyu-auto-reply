@@ -1,11 +1,12 @@
 /**
  * 商品定时发布规则列表页。
  *
- * 支持规则新建、按名称查询、分页展示及启用规则的自动执行。
+ * 支持规则新建、按名称查询、分页、当前页勾选及单条、批量软删除。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CalendarClock, Plus, Search, TimerReset } from 'lucide-react'
-import { getScheduledPublishRules, type ScheduledPublishRule } from '@/api/scheduledPublish'
+import { CalendarClock, Plus, Search, TimerReset, Trash2 } from 'lucide-react'
+import { deleteScheduledPublishRules, getScheduledPublishRules, type ScheduledPublishRule } from '@/api/scheduledPublish'
+import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { useAuthStore } from '@/store/authStore'
@@ -43,16 +44,23 @@ export function ScheduledPublishRules() {
     rule: ScheduledPublishRule
     type: 'publish' | 'trigger'
   } | null>(null)
+  const [selectedRuleIds, setSelectedRuleIds] = useState<Set<number>>(new Set())
+  const [deleteRuleIds, setDeleteRuleIds] = useState<number[] | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const selectAllRef = useRef<HTMLInputElement>(null)
+  const deletionInProgressRef = useRef(false)
   const requestSequenceRef = useRef(0)
+  const busy = loading || deleting
 
   const loadRules = useCallback(async (
     nextPage: number,
     nextPageSize = pageSize,
     keyword = appliedKeyword,
-  ) => {
+  ): Promise<void> => {
     const requestSequence = requestSequenceRef.current + 1
     requestSequenceRef.current = requestSequence
     setLoading(true)
+    setSelectedRuleIds(new Set())
     try {
       const response = await getScheduledPublishRules(nextPage, nextPageSize, keyword)
       if (requestSequence !== requestSequenceRef.current) return
@@ -62,6 +70,11 @@ export function ScheduledPublishRules() {
         setTotal(0)
         setTotalPages(0)
         addToast({ type: 'error', message: response.message || '定时发布规则查询失败' })
+        return
+      }
+      const lastPage = Math.max(1, response.data.total_pages)
+      if (response.data.page > lastPage) {
+        await loadRules(lastPage, nextPageSize, keyword)
         return
       }
       setRules(response.data.list)
@@ -86,13 +99,53 @@ export function ScheduledPublishRules() {
     return () => { requestSequenceRef.current += 1 }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const selectedCount = rules.filter((rule) => selectedRuleIds.has(rule.id)).length
+  const allSelected = rules.length > 0 && selectedCount === rules.length
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = selectedCount > 0 && !allSelected
+  }, [allSelected, selectedCount])
+
+  const toggleRule = (ruleId: number) => {
+    setSelectedRuleIds((current) => {
+      const next = new Set(current)
+      if (next.has(ruleId)) next.delete(ruleId)
+      else next.add(ruleId)
+      return next
+    })
+  }
+
+  const confirmDeleteRules = async () => {
+    if (!deleteRuleIds?.length || deletionInProgressRef.current) return
+    deletionInProgressRef.current = true
+    setDeleting(true)
+    try {
+      const response = await deleteScheduledPublishRules(deleteRuleIds)
+      if (!response.success || !response.data) {
+        addToast({ type: 'error', message: response.message || '定时发布规则删除失败' })
+        return
+      }
+      addToast({ type: 'success', message: response.message || `成功删除 ${response.data.success_count} 条定时发布规则` })
+      setDeleteRuleIds(null)
+      const lastPage = Math.max(1, Math.ceil(Math.max(0, total - response.data.success_count) / pageSize))
+      await loadRules(Math.min(page, lastPage), pageSize)
+    } catch (error) {
+      addToast({ type: 'error', message: getApiErrorMessage(error, '定时发布规则删除失败') })
+    } finally {
+      deletionInProgressRef.current = false
+      setDeleting(false)
+    }
+  }
+
   const handleSearch = () => {
+    if (busy) return
     const keyword = keywordDraft.trim()
     setAppliedKeyword(keyword)
     void loadRules(1, pageSize, keyword)
   }
 
   const handleReset = () => {
+    if (busy) return
     setKeywordDraft('')
     setAppliedKeyword('')
     void loadRules(1, pageSize, '')
@@ -105,9 +158,17 @@ export function ScheduledPublishRules() {
           <h1 className="page-title">定时发布</h1>
           <p className="page-description">{isAdmin ? '查看和管理所有用户的定时发布规则' : '配置多账号、多素材的定时发布规则，系统将按规则自动执行商品发布'}</p>
         </div>
-        <button type="button" className="btn-ios-primary" onClick={() => setShowCreateModal(true)}>
-          <Plus className="h-4 w-4" />新建定时发布规则
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button" className="btn-ios-danger" disabled={busy || selectedCount === 0}
+            onClick={() => setDeleteRuleIds(rules.filter((rule) => selectedRuleIds.has(rule.id)).map((rule) => rule.id))}
+          >
+            <Trash2 className="h-4 w-4" />批量删除{selectedCount > 0 ? `（${selectedCount}）` : ''}
+          </button>
+          <button type="button" className="btn-ios-primary" disabled={busy} onClick={() => setShowCreateModal(true)}>
+            <Plus className="h-4 w-4" />新建定时发布规则
+          </button>
+        </div>
       </div>
 
       <div className="vben-card p-4">
@@ -132,22 +193,29 @@ export function ScheduledPublishRules() {
             </div>
           </div>
           <div className="ml-auto flex gap-2">
-            {appliedKeyword && <button type="button" className="btn-ios-secondary" onClick={handleReset}>重置</button>}
-            <button type="button" className="btn-ios-primary" onClick={handleSearch} disabled={loading}>查询</button>
+            {appliedKeyword && <button type="button" className="btn-ios-secondary" onClick={handleReset} disabled={busy}>重置</button>}
+            <button type="button" className="btn-ios-primary" onClick={handleSearch} disabled={busy}>查询</button>
           </div>
         </div>
       </div>
 
       <div className="vben-card relative flex h-[440px] min-h-0 flex-col overflow-hidden sm:h-[520px] lg:h-[calc(100vh-270px)] lg:min-h-[440px]">
-        {loading && (
+        {busy && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/80 backdrop-blur-sm dark:bg-slate-900/80">
-            <Loading text="正在查询定时发布规则..." />
+            <Loading text={deleting ? '正在删除定时发布规则...' : '正在查询定时发布规则...'} />
           </div>
         )}
         <div className="table-scroll">
           <table className="table-ios min-w-[1250px]">
             <thead>
               <tr>
+                <th className="w-12 !text-center">
+                  <input
+                    ref={selectAllRef} type="checkbox" className="checkbox-ios" checked={allSelected}
+                    disabled={busy || rules.length === 0} aria-label="全选当前页定时发布规则"
+                    onChange={() => setSelectedRuleIds(allSelected ? new Set() : new Set(rules.map((rule) => rule.id)))}
+                  />
+                </th>
                 <th>规则名称</th>
                 {isAdmin && <th>所属用户</th>}
                 <th>账号</th>
@@ -161,13 +229,20 @@ export function ScheduledPublishRules() {
             <tbody>
               {!loading && rules.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="py-20 text-center">
+                  <td colSpan={isAdmin ? 9 : 8} className="py-20 text-center">
                     <CalendarClock className="mx-auto mb-3 h-12 w-12 text-slate-300 dark:text-slate-600" />
                     <p className="text-sm text-slate-500 dark:text-slate-400">{appliedKeyword ? '没有符合查询条件的定时发布规则' : '暂无定时发布规则，请点击右上角新建'}</p>
                   </td>
                 </tr>
               ) : rules.map((rule) => (
                 <tr key={rule.id}>
+                  <td className="!text-center">
+                    <input
+                      type="checkbox" className="checkbox-ios" checked={selectedRuleIds.has(rule.id)}
+                      disabled={busy} aria-label={`选择定时发布规则 ${rule.rule_name}`}
+                      onChange={() => toggleRule(rule.id)}
+                    />
+                  </td>
                   <td className="max-w-52 font-medium text-slate-900 dark:text-slate-100">{rule.rule_name}</td>
                   {isAdmin && <td className="whitespace-nowrap">{rule.owner_username || `用户#${rule.owner_id}`}</td>}
                   <td>
@@ -188,9 +263,13 @@ export function ScheduledPublishRules() {
                   <td className="whitespace-nowrap text-slate-500 dark:text-slate-400">{formatDateTime(rule.created_at)}</td>
                   <td>
                     <div className="flex min-w-max flex-wrap gap-x-3 gap-y-1">
-                      <button type="button" className="btn-ios-link text-sm" onClick={() => setEditingRule(rule)}>修改</button>
-                      <button type="button" className="btn-ios-link text-sm" onClick={() => setRecordsModal({ rule, type: 'publish' })}>发布记录</button>
-                      <button type="button" className="btn-ios-link text-sm" onClick={() => setRecordsModal({ rule, type: 'trigger' })}>触发记录</button>
+                      <button type="button" className="btn-ios-link text-sm" disabled={busy} onClick={() => setEditingRule(rule)}>修改</button>
+                      <button type="button" className="btn-ios-link text-sm" disabled={busy} onClick={() => setRecordsModal({ rule, type: 'publish' })}>发布记录</button>
+                      <button type="button" className="btn-ios-link text-sm" disabled={busy} onClick={() => setRecordsModal({ rule, type: 'trigger' })}>触发记录</button>
+                      <button
+                        type="button" disabled={busy} onClick={() => setDeleteRuleIds([rule.id])}
+                        className="whitespace-nowrap text-sm font-medium text-red-600 transition-colors hover:text-red-700 disabled:opacity-50 dark:text-red-400 dark:hover:text-red-300"
+                      >删除</button>
                     </div>
                   </td>
                 </tr>
@@ -203,7 +282,7 @@ export function ScheduledPublishRules() {
           pageSize={pageSize}
           total={total}
           totalPages={totalPages}
-          loading={loading}
+          loading={busy}
           onPageChange={(nextPage) => void loadRules(nextPage)}
           onPageSizeChange={(nextPageSize) => void loadRules(1, nextPageSize)}
         />
@@ -229,6 +308,14 @@ export function ScheduledPublishRules() {
           onClose={() => setRecordsModal(null)}
         />
       )}
+      <ConfirmModal
+        isOpen={deleteRuleIds !== null} type="danger" loading={deleting}
+        title={deleteRuleIds?.length === 1 ? '删除定时发布规则' : '批量删除定时发布规则'}
+        confirmText={deleteRuleIds?.length === 1 ? '删除' : '批量删除'}
+        message={`确定要删除选中的 ${deleteRuleIds?.length ?? 0} 条定时发布规则吗？删除后不再触发新的发布，已开始的发布将完成，历史记录保留。`}
+        onConfirm={() => void confirmDeleteRules()}
+        onCancel={() => { if (!deletionInProgressRef.current) setDeleteRuleIds(null) }}
+      />
     </div>
   )
 }

@@ -21,6 +21,7 @@ from loguru import logger
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.db.query_conditions import not_deleted
 from common.db.redis_client import distributed_lock
 from common.db.session import async_session_maker
 from common.models.product_material import ProductMaterial
@@ -31,9 +32,8 @@ from common.models.xy_account import XYAccount
 from common.services.auto_relist_utils import material_to_publish_data
 from common.services.product_material_price import resolve_material_publish_price
 from common.services.publish_execution_service import execute_single_publish
+from common.services.scheduled_publish_rule_state import get_active_publish_rule
 from common.utils.time_utils import get_beijing_now_naive
-from common.db.query_conditions import not_deleted
-
 
 IN_QUERY_CHUNK_SIZE = 1000
 INACTIVE_ACCOUNT_STATUSES = {"inactive", "disabled", "suspended", "deleted"}
@@ -152,6 +152,9 @@ class ScheduledPublishTask:
             return
 
         async with async_session_maker() as session:
+            rule = await get_active_publish_rule(session, rule.id, rule.owner_id)
+            if rule is None or account_id not in self._stored_account_ids(rule.account_ids) or not self._in_trigger_window(rule, now.time()):
+                return
             trigger = await self._get_trigger_for_update(
                 session,
                 rule.owner_id,
