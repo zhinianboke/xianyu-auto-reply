@@ -348,6 +348,7 @@ class CookieManager(CookieManagerLifecycle):
         self,
         cookie_id: str,
         cookie_value: str,
+        *,
         kw_list: Optional[List[Tuple[str, str]]] = None,
         user_id: Optional[int] = None,
     ):
