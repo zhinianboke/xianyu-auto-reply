@@ -186,7 +186,9 @@ bash build.sh rebuild
 
 ### Docker 访问配置
 
-Docker 前端端口仅绑定本机，默认 `FRONTEND_PORT=9000`；后端不发布宿主机端口。通过同机 Nginx / 宝塔反向代理访问，在实际代理 `location` 中配置：
+Docker 前端默认绑定 `0.0.0.0`，端口由 `FRONTEND_PORT` 配置（默认 `9000`）。在云安全组和服务器防火墙放行对应 TCP 端口后，可直接访问 `http://服务器公网IP:9000`，无需域名。后端不发布宿主机端口。
+
+如果只通过同机 Nginx / 宝塔反向代理访问，部署或更新前在 `.env`（远程数据库部署用 `.env.remote`）中设置 `FRONTEND_BIND_ADDRESS=127.0.0.1`，然后重新创建应用容器。这种模式保留反代传来的客户端 IP；公网直连模式只使用容器收到的连接地址。在宿主机实际代理 `location` 中配置：
 
 ```nginx
 proxy_pass http://127.0.0.1:9000;
@@ -199,7 +201,7 @@ proxy_set_header X-Real-IP $remote_addr;
 proxy_read_timeout 86400s;
 ```
 
-代理端口与 `.env` 或 `.env.remote` 中的 `FRONTEND_PORT` 保持一致，通过配置的域名访问。公网使用时，将 `FRONTEND_PUBLIC_URL` 配置为真实访问地址；直接运行源码时还需检查 `BACKEND_WEB_PUBLIC_URL`，以确保文件和提货链接可访问。
+代理端口与 `FRONTEND_PORT` 保持一致。公网使用时，将 `FRONTEND_PUBLIC_URL` 配置为实际的公网 IP 加端口或域名地址；直接运行源码时还需检查 `BACKEND_WEB_PUBLIC_URL`，以确保文件和提货链接可访问。
 
 ### 返佣子系统
 

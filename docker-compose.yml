@@ -314,8 +314,9 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
+      - FRONTEND_BIND_ADDRESS=${FRONTEND_BIND_ADDRESS:-0.0.0.0}
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-9000}:80"
+      - "${FRONTEND_BIND_ADDRESS:-0.0.0.0}:${FRONTEND_PORT:-9000}:80"
     networks:
       xianyu-network:
         ipv4_address: ${FRONTEND_IPV4_ADDRESS:-172.30.56.10}
