@@ -20,7 +20,7 @@ import { Loading, PageLoading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
-import { formatDateTime } from '@/utils/date'
+import { formatDateTime, getBeijingTodayDateRange } from '@/utils/date'
 import { getApiErrorMessage } from '@/utils/request'
 
 type LogFilters = Omit<EmailLogQuery, 'page' | 'page_size'>
@@ -37,9 +37,9 @@ export function EmailLogs() {
   const [clientIp, setClientIp] = useState('')
   const [triggerOperation, setTriggerOperation] = useState('')
   const [sendResult, setSendResult] = useState('')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
-  const [appliedFilters, setAppliedFilters] = useState<LogFilters>({})
+  const [appliedFilters, setAppliedFilters] = useState<LogFilters>(getBeijingTodayDateRange)
+  const [startDate, setStartDate] = useState(appliedFilters.start_date ?? '')
+  const [endDate, setEndDate] = useState(appliedFilters.end_date ?? '')
   const requestIdRef = useRef(0)
 
   // 筛选枚举（中文名称来自后端数据字典）
@@ -115,7 +115,7 @@ export function EmailLogs() {
   useEffect(() => {
     if (!_hasHydrated || !isAuthenticated || !token) return
     loadOptions()
-    loadLogs(1, pageSize, {})
+    loadLogs(1, pageSize)
     // 仅在认证态变更时初始化加载
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [_hasHydrated, isAuthenticated, token])

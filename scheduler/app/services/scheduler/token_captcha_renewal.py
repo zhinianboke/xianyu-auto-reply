@@ -54,6 +54,7 @@ async def solve_token_captcha_and_merge_cookies(
     device_id: str,
     cookies_str: str,
     response_json: Any,
+    require_personal_token_config: bool = False,
 ) -> CaptchaRenewalResult:
     """调用过滑块并返回后续续期所需结果。
 
@@ -67,6 +68,7 @@ async def solve_token_captcha_and_merge_cookies(
         device_id: 当前 Token 缓存 Device ID。
         cookies_str: 当前账号 Cookie。
         response_json: Token 接口返回内容。
+        require_personal_token_config: 是否禁止 WebSocket 使用系统 Token 配置。
     Returns:
         成功时返回新 Cookie 或已写缓存状态；失败时返回具体中文原因。
     """
@@ -85,6 +87,7 @@ async def solve_token_captcha_and_merge_cookies(
         url=verification_url,
         cookies=cookies_str,
         device_id=device_id,
+        require_personal_token_config=require_personal_token_config,
     )
     if not result.get("success"):
         result_data = result.get("data")

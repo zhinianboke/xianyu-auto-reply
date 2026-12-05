@@ -29,6 +29,7 @@ from common.models.dock_record import DockRecord
 from common.models.system_setting import SystemSetting
 from common.models.user import User
 from common.models.user_setting import UserSetting
+from common.services.card_api import CardApiError
 from common.services.card_delivery_content import build_delivery_content
 from common.services.settlement_service import SettlementService
 
@@ -194,7 +195,12 @@ class PickupService:
             'spec_value': card.spec_value or '',
             'order_amount': str(sale_price),
         }
-        content = await build_delivery_content(self.session, card, context)
+        try:
+            content = await build_delivery_content(self.session, card, context)
+        except CardApiError as exc:
+            await self.session.rollback()
+            logger.opt(exception=exc).error("提货取卡失败：dock_id={} card_id={}", dock_record_id, card.id)
+            return PickupResult(False, f"提货失败：{exc}")
         if not content:
             await self.session.rollback()
             return PickupResult(False, "提货失败：卡券内容获取失败或库存不足")

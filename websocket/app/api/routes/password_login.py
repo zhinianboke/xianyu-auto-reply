@@ -442,10 +442,10 @@ def _save_login_result(
                 manager = get_manager()
                 if manager:
                     if is_new_account:
-                        manager.add_cookie(account_id, cookies_str, user_id)
+                        manager.add_cookie(account_id, cookies_str, user_id=user_id)
                         logger.info(f"【{account_id}】新账号已添加到CookieManager并启动WebSocket")
                     else:
-                        manager.update_cookie(account_id, cookies_str, user_id)
+                        manager.update_cookie(account_id, cookies_str, user_id=user_id)
                         logger.info(f"【{account_id}】现有账号Cookie已更新并重启WebSocket")
                 else:
                     logger.warning(f"【{account_id}】CookieManager未初始化，无法启动WebSocket")

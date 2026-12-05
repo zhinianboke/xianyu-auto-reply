@@ -56,6 +56,12 @@ export function getBeijingDateInputValue(value: Date = new Date()): string {
   return `${partMap.year}-${partMap.month}-${partMap.day}`
 }
 
+/** 返回北京时间当天的起止日期，用于日志列表的默认筛选。 */
+export function getBeijingTodayDateRange(): { start_date: string; end_date: string } {
+  const today = getBeijingDateInputValue()
+  return { start_date: today, end_date: today }
+}
+
 /**
  * 校验并统一每日时间为 HH:MM，兼容零秒后缀和首尾空格，不做时区转换。
  *

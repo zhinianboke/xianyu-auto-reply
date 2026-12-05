@@ -629,7 +629,7 @@ class RedeliveryTask:
                         return True, None, cookie_string
 
                     delivery_incomplete = bool(result_data.get('delivery_incomplete'))
-                    if result_data.get('only_send_card') or delivery_incomplete:
+                    if result_data.get('only_send_card') or (delivery_incomplete and not result_data.get('platform_shipping_confirmed')):
                         # 平台订单仍是待发货，不能伪装成 shipped；写持久化标记防止下轮重复发券。
                         order.card_only_delivered = True
                         order.delivery_method = "scheduled"

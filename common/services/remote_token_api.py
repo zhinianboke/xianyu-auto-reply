@@ -75,6 +75,11 @@ class RemoteTokenSettings:
     source: str = "系统设置"
     owner_id: int | None = None
 
+    @property
+    def is_personal(self) -> bool:
+        """判断本次远程设置是否来自账号所属用户。"""
+        return self.source == "个人设置"
+
 
 @dataclass(frozen=True, slots=True)
 class RemoteTokenResult:
@@ -123,19 +128,22 @@ def validate_remote_token_settings(url: str, secret_key: str) -> str | None:
     return None
 
 
-async def _query_remote_token_settings(
+async def query_remote_token_settings(
     account_id: str,
     session_maker: async_sessionmaker[AsyncSession],
+    *,
+    require_personal: bool = False,
 ) -> RemoteTokenSettings:
     """在同一会话中按账号选取个人或系统配置，供同步和异步入口复用。
 
     Args:
         account_id: 闲鱼账号标识；空值表示只读取系统配置。
         session_maker: 统一数据库层提供的会话工厂。
+        require_personal: 上游已选中个人配置，禁止查询系统配置。
     Returns:
         个人配置任一项非空时选取整组个人配置，不与系统配置混用。
     Raises:
-        ValueError: 指定账号不存在，无法确定配置所属用户。
+        ValueError: 无法定位账号所属用户，或必须使用的个人配置已清空。
     """
     keys = (TOKEN_REMOTE_URL_SETTING_KEY, TOKEN_REMOTE_SECRET_KEY_SETTING_KEY)
     owner_id = None
@@ -161,6 +169,8 @@ async def _query_remote_token_settings(
                     url=personal_url, secret_key=personal_secret,
                     source="个人设置", owner_id=owner_id,
                 )
+        if require_personal:
+            raise ValueError("本次请求需要个人Token配置，但当前未找到个人配置，请检查后重试")
         result = await session.execute(
             select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(keys))
         )
@@ -183,7 +193,7 @@ async def load_remote_token_settings(account_id: str = "") -> RemoteTokenSetting
     Returns:
         本次请求配置；查询失败直接抛出，不视为用户未配置。
     """
-    return await _query_remote_token_settings(str(account_id or "").strip(), async_session_maker)
+    return await query_remote_token_settings(str(account_id or "").strip(), async_session_maker)
 
 
 def load_remote_token_settings_sync(account_id: str = "") -> RemoteTokenSettings:
@@ -195,7 +205,7 @@ def load_remote_token_settings_sync(account_id: str = "") -> RemoteTokenSettings
         选定配置；兼容层读取失败时抛出异常，禁止误用系统配置。
     """
     settings = db_manager._run_async(
-        partial(_query_remote_token_settings, str(account_id or "").strip())
+        partial(query_remote_token_settings, str(account_id or "").strip())
     )
     if settings is None:
         raise RuntimeError("远程Token接口配置读取失败，已停止本次请求")

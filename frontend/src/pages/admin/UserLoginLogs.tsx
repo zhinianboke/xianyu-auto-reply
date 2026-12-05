@@ -13,6 +13,7 @@ import { getUserLoginLogs, LOGIN_METHOD_LABELS, type UserLoginLog, type UserLogi
 import { Loading, PageLoading } from '@/components/common/Loading'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
+import { getBeijingTodayDateRange } from '@/utils/date'
 import { getApiErrorMessage } from '@/utils/request'
 
 // 登录方式下拉选项（中文名称统一来自 api 模块，避免页面硬编码）
@@ -31,9 +32,9 @@ export function UserLoginLogs() {
   const [keyword, setKeyword] = useState('')
   const [clientIp, setClientIp] = useState('')
   const [loginMethod, setLoginMethod] = useState('')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
-  const [appliedFilters, setAppliedFilters] = useState<LogFilters>({})
+  const [appliedFilters, setAppliedFilters] = useState<LogFilters>(getBeijingTodayDateRange)
+  const [startDate, setStartDate] = useState(appliedFilters.start_date ?? '')
+  const [endDate, setEndDate] = useState(appliedFilters.end_date ?? '')
 
   // 分页
   const [currentPage, setCurrentPage] = useState(1)

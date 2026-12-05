@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.models.card import Card
 from common.services.card_access import CardAccessError
+from common.services.card_api import CardApiConfigurationError, parse_card_api_config
 from common.services.card_matcher import CardMatcher
 from common.services.order_delivery_result import read_delivery_result
 from common.db.query_conditions import not_deleted
@@ -55,15 +56,20 @@ async def load_authorized_delivery_card(
         raise CardAccessError("卡券已删除或停用，无法发货")
     if expected_mode is not None and delivery_card_mode(card) != expected_mode:
         raise CardAccessError("卡券类型或无需邮寄表单设置已变更，已停止发货，请重新检查配置")
+    if card.type == "api":
+        try:
+            parse_card_api_config(card.api_config)
+        except CardApiConfigurationError as exc:
+            raise CardAccessError(str(exc)) from exc
     return card, source, dock_id
 
 
-def configuration_failure_response(message: str, *, platform_shipping_confirmed: bool) -> dict:
+def delivery_failure_response(message: str, *, platform_shipping_confirmed: bool, code: int = 40003) -> dict:
     """生成未消费卡密的明确失败响应；如平台已确认，提示人工核实而不声称回滚。"""
     if platform_shipping_confirmed:
         message += "；平台已确认发货，但本次尚未发送卡券，请人工核实并补发"
     return {
-        "success": False, "code": 40003, "message": message,
+        "success": False, "code": code, "message": message,
         "data": {"platform_shipping_confirmed": platform_shipping_confirmed, "quantity_sent": 0},
     }
 

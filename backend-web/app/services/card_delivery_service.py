@@ -1,16 +1,15 @@
 """卡券内容消费与发货辅助服务，禁止读取或消费软删除卡券。"""
 from __future__ import annotations
 
-import json
 from typing import Optional
-import httpx
+
 from loguru import logger
 from sqlalchemy import select, update
 
 from common.models.card import Card
 from common.models.xy_account import XYAccount
-from common.utils.response_field import extract_card_api_response_content
 from common.db.query_conditions import not_deleted
+from common.services.card_api import CardApiError, parse_card_api_config, request_api_card_content
 
 
 class CardDeliveryMixin:
@@ -196,7 +195,7 @@ class CardDeliveryMixin:
             card_id: 卡券ID
             
         Returns:
-            卡券内容或None
+            卡券内容；没有库存、未找到卡券时返回 None。API 取卡失败抛出 CardApiError。
         """
         try:
             stmt = select(Card).where(Card.id == card_id, not_deleted(Card))
@@ -221,44 +220,13 @@ class CardDeliveryMixin:
             
             return None
             
+        except CardApiError:
+            raise
         except Exception as e:
             logger.error(f"获取卡券内容失败: {e}")
             return None
 
-    async def _call_card_api(self, card: Card) -> Optional[str]:
-        """调用卡券API获取内容
-        
-        参数:
-            card: 卡券对象
-            
-        返回:
-            API返回的内容或None
-        """
-        try:
-            if not card.api_config:
-                return None
-            
-            config = json.loads(card.api_config) if isinstance(card.api_config, str) else card.api_config
-            
-            url = config.get("url")
-            method = config.get("method", "GET").upper()
-            headers = config.get("headers", {})
-            params = config.get("params", {})
-            body = config.get("body", {})
-            
-            if not url:
-                return None
-            
-            async with httpx.AsyncClient(timeout=30) as client:
-                if method == "GET":
-                    response = await client.get(url, headers=headers, params=params)
-                else:
-                    response = await client.post(url, headers=headers, json=body)
-                
-                response.raise_for_status()
-                response_field = config.get("response_field") or config.get("responseField")
-                return extract_card_api_response_content(response.text, response_field)
-                    
-        except Exception as e:
-            logger.error(f"调用卡券API失败: {e}")
-            return None
+    async def _call_card_api(self, card: Card) -> str:
+        """读取卡券配置并单次请求外部 API，返回卡券内容或抛出具体取卡错误。"""
+        config = parse_card_api_config(card.api_config, default_timeout=30)
+        return await request_api_card_content(config, attempts=1, allow_redirects=False)

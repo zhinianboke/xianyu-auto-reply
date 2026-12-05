@@ -354,7 +354,8 @@ class WebSocketServiceClient:
                             account_row_id: int | None = None,
                             token_user_id: str = "",
                             persist_token_cache: bool = False,
-                            token_cache_write_mode: str = "renewal") -> dict:
+                            token_cache_write_mode: str = "renewal",
+                            require_personal_token_config: bool = False) -> dict:
         """调用 websocket 服务独立过滑块（模式B：仅凭 punish 链接求解）。
 
         注意：过滑块（含重试/看门狗）耗时可能达数十秒，远超共享 http_client 的 30s 超时，
@@ -375,6 +376,7 @@ class WebSocketServiceClient:
             token_user_id: 可选 Token 缓存用户 ID
             persist_token_cache: 是否由 WebSocket 端在成功后写入 Token 缓存
             token_cache_write_mode: Token 缓存写入模式，renewal 或 upsert
+            require_personal_token_config: 是否要求 WebSocket 沿用个人 Token 配置来源
 
         Returns:
             websocket 返回的响应字典（success / data.engine / data.cookies）
@@ -412,6 +414,8 @@ class WebSocketServiceClient:
                 }
                 if account_row_id is not None:
                     payload["account_row_id"] = int(account_row_id)
+                if require_personal_token_config:
+                    payload["require_personal_token_config"] = True
                 if persist_token_cache:
                     payload["persist_token_cache"] = True
                     payload["token_user_id"] = token_user_id or ""

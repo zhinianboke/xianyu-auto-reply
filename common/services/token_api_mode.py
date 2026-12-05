@@ -12,16 +12,18 @@ Token 获取接口方式（网页 / 远程接口）公共模块。
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from functools import partial
+
 from loguru import logger
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from common.db.compat import db_manager
+from common.db.retry import with_db_retry
 from common.db.session import async_session_maker
 from common.models.system_setting import SystemSetting
-from common.services.remote_token_api import (
-    load_remote_token_settings,
-    load_remote_token_settings_sync,
-)
+from common.services.remote_token_api import RemoteTokenSettings, query_remote_token_settings
 
 # 系统设置键名
 TOKEN_API_MODE_SETTING_KEY = "token.api_mode"
@@ -86,79 +88,67 @@ def get_token_api_mode_label(mode: object) -> str:
     return TOKEN_API_MODE_LABELS[normalize_token_api_mode(mode)]
 
 
-async def load_token_api_mode(log_tag: str = "") -> str:
-    """按账号所属用户优先选择 Token 获取方式（异步）。
+@dataclass(frozen=True, slots=True)
+class TokenApiConfig:
+    """本轮 Token 请求选定的接口方式和远程配置，重试时一起复用。"""
 
-    账号所属用户只要填写了远程 URL 或秘钥中的任一项，就强制使用个人远程
-    配置；配置不完整或远程请求失败均不得回退系统设置。个人完全未配置时，
-    才读取系统设置中的 ``token.api_mode``。账号上下文读取失败时直接抛出，
-    禁止误回退；无账号上下文的系统设置读取失败时使用默认网页接口。
-
-    Args:
-        log_tag: 日志前缀标识（如账号 ID），仅用于日志定位
-    Returns:
-        合法的接口方式
-    """
-    try:
-        account_id = str(log_tag or "").strip()
-        if account_id:
-            remote_settings = await load_remote_token_settings(account_id)
-            if remote_settings.source == "个人设置":
-                return TOKEN_API_MODE_REMOTE
-        async with async_session_maker() as session:
-            value = (
-                await session.execute(
-                    select(SystemSetting.value)
-                    .where(SystemSetting.key == TOKEN_API_MODE_SETTING_KEY)
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-        return normalize_token_api_mode(value)
-    except Exception as e:
-        prefix = f"【{log_tag}】" if log_tag else ""
-        if str(log_tag or "").strip():
-            logger.opt(exception=e).error(
-                f"{prefix}按账号所属用户读取Token获取方式失败，已停止本次Token请求: {e}"
-            )
-            raise
-        logger.warning(
-            f"{prefix}读取系统Token获取方式设置失败，本次使用默认的"
-            f"{TOKEN_API_MODE_LABELS[DEFAULT_TOKEN_API_MODE]}: {e}"
-        )
-        return DEFAULT_TOKEN_API_MODE
+    mode: str
+    remote_settings: RemoteTokenSettings = field(repr=False)
 
 
-def load_token_api_mode_sync(log_tag: str = "") -> str:
-    """按账号所属用户优先选择 Token 获取方式（同步）。
-
-    供同步上下文（如滑块线程中的 ``request_fresh_captcha_url``）使用。
-    个人配置的优先级和禁止回退规则与异步入口完全一致；账号上下文读取失败
-    时直接抛出，无账号上下文的系统设置读取失败时使用默认网页接口。
+async def _query_token_api_config(
+    account_id: str,
+    session_maker: async_sessionmaker[AsyncSession],
+    *,
+    require_personal: bool = False,
+) -> TokenApiConfig:
+    """按账号查询本轮使用的整组配置。账号个人设置存在时不读取系统模式。
 
     Args:
-        log_tag: 日志前缀标识（如账号 ID），仅用于日志定位
+        account_id: 闲鱼账号标识，空值表示只读取系统设置。
+        session_maker: 当前运行环境的数据库会话工厂。
+        require_personal: 上游已选中个人配置，找不到时停止请求。
     Returns:
-        合法的接口方式
+        选定的请求配置；缺项仍保留原始配置来源，由请求层明确报错。
     """
-    try:
-        account_id = str(log_tag or "").strip()
-        if account_id:
-            remote_settings = load_remote_token_settings_sync(account_id)
-            if remote_settings.source == "个人设置":
-                return TOKEN_API_MODE_REMOTE
-        value = db_manager.get_system_setting(
-            TOKEN_API_MODE_SETTING_KEY, DEFAULT_TOKEN_API_MODE
-        )
-        return normalize_token_api_mode(value)
-    except Exception as e:
-        prefix = f"【{log_tag}】" if log_tag else ""
-        if str(log_tag or "").strip():
-            logger.opt(exception=e).error(
-                f"{prefix}按账号所属用户读取Token获取方式失败，已停止本次Token请求: {e}"
-            )
-            raise
-        logger.warning(
-            f"{prefix}读取系统Token获取方式设置失败，本次使用默认的"
-            f"{TOKEN_API_MODE_LABELS[DEFAULT_TOKEN_API_MODE]}: {e}"
-        )
-        return DEFAULT_TOKEN_API_MODE
+    remote_settings = await query_remote_token_settings(account_id, session_maker, require_personal=require_personal)
+    if remote_settings.is_personal:
+        return TokenApiConfig(TOKEN_API_MODE_REMOTE, remote_settings)
+    async with session_maker() as session:
+        value = (await session.execute(
+            select(SystemSetting.value).where(SystemSetting.key == TOKEN_API_MODE_SETTING_KEY).limit(1)
+        )).scalar_one_or_none()
+    return TokenApiConfig(normalize_token_api_mode(value), remote_settings)
+
+
+@with_db_retry(max_retries=2, initial_delay=0.5)
+async def load_token_api_config(account_id: str, *, require_personal: bool = False) -> TokenApiConfig:
+    """按账号读取本轮取 Token 配置；查询失败时抛出异常。
+
+    Args:
+        account_id: 闲鱼账号标识。
+        require_personal: 是否要求沿用上游已选定的个人配置来源。
+    Returns:
+        优先采用个人设置的请求配置。
+    """
+    return await _query_token_api_config(
+        str(account_id or "").strip(), async_session_maker, require_personal=require_personal
+    )
+
+
+def load_token_api_config_sync(account_id: str) -> TokenApiConfig:
+    """在同步工作线程读取同一规则下的配置。
+
+    Args:
+        account_id: 闲鱼账号标识；空值表示没有个人配置上下文。
+    Returns:
+        选定的请求配置。账号配置查询失败时停止请求。
+    """
+    account_id = str(account_id or "").strip()
+    config = db_manager._run_async(partial(_query_token_api_config, account_id))
+    if config is not None:
+        return config
+    if account_id:
+        raise RuntimeError("Token获取方式读取失败，已停止本次请求")
+    logger.warning("无账号上下文且系统Token获取方式读取失败，本次使用默认网页接口")
+    return TokenApiConfig(DEFAULT_TOKEN_API_MODE, RemoteTokenSettings(url="", secret_key=""))

@@ -13,29 +13,22 @@
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from typing import Any, Dict, Optional
 
-import aiohttp
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.models.card import Card
+from common.services.card_api import CardApiBody, parse_card_api_config, request_api_card_content
 from common.services.delivery_utils import (
     process_delivery_content_with_description,
     recursive_replace_params,
     replace_order_context_variables,
 )
-from common.utils.response_field import extract_card_api_response_content
 from common.db.query_conditions import not_deleted
-
-# API 取卡最大重试次数
-_API_MAX_RETRIES = 4
-# API 取卡请求超时（秒）
-_API_DEFAULT_TIMEOUT = 10
 
 
 async def consume_batch_data(session: AsyncSession, card_id: int) -> Optional[str]:
@@ -77,95 +70,18 @@ async def consume_batch_data(session: AsyncSession, card_id: int) -> Optional[st
 async def get_api_card_content(
     api_config: Any,
     context: Optional[Dict[str, str]] = None,
-    retry_count: int = 0,
-) -> Optional[str]:
-    """调用 API 获取卡券内容（纯函数版，无 cookie 依赖）
+) -> str:
+    """使用提货上下文构造 API 请求体，返回卡券内容；失败抛出 CardApiError。"""
+    config = parse_card_api_config(api_config)
 
-    Args:
-        api_config: 卡券 api_config（JSON 字符串或 dict）
-        context: 动态参数上下文（用于 POST 参数占位符替换），如 order_id/item_id/buyer_id 等
-        retry_count: 当前重试次数（内部递归用）
+    async def render_body(body: CardApiBody) -> CardApiBody:
+        """用真实提货上下文替换 JSON 请求体中的占位符。"""
+        return _build_api_params(body, context or {})
 
-    Returns:
-        API 返回的卡券内容；失败返回 None
-    """
-    if retry_count >= _API_MAX_RETRIES:
-        logger.error(f"API调用失败，已达到最大重试次数({_API_MAX_RETRIES})")
-        return None
-
-    try:
-        if not api_config:
-            logger.error("API配置为空，无法获取卡券内容")
-            return None
-
-        if isinstance(api_config, str):
-            api_config = json.loads(api_config)
-
-        url = api_config.get('url')
-        method = api_config.get('method', 'GET').upper()
-        timeout = api_config.get('timeout', _API_DEFAULT_TIMEOUT)
-        headers = api_config.get('headers', '{}')
-        params = api_config.get('params', '{}')
-        response_field = api_config.get('response_field') or api_config.get('responseField')
-
-        if isinstance(headers, str):
-            headers = json.loads(headers)
-        if isinstance(params, str):
-            params = json.loads(params)
-
-        # 如果是POST请求且没有指定Content-Type，则默认设为application/json
-        if method == 'POST' and isinstance(headers, dict):
-            has_content_type = any(k.lower() == 'content-type' for k in headers.keys())
-            if not has_content_type:
-                headers['Content-Type'] = 'application/json'
-
-        # POST 动态参数替换
-        if method == 'POST' and params:
-            params = _build_api_params(params, context or {})
-
-        timeout_obj = aiohttp.ClientTimeout(total=timeout)
-        async with aiohttp.ClientSession() as http_session:
-            if method == 'GET':
-                async with http_session.get(url, headers=headers, params=params, timeout=timeout_obj) as response:
-                    status_code = response.status
-                    response_text = await response.text()
-            elif method == 'POST':
-                async with http_session.post(url, headers=headers, json=params, timeout=timeout_obj) as response:
-                    status_code = response.status
-                    response_text = await response.text()
-            else:
-                logger.error(f"不支持的HTTP方法: {method}")
-                return None
-
-        if status_code == 200:
-            content = extract_card_api_response_content(response_text, response_field)
-            logger.info(f"API调用成功，返回内容长度: {len(content)}")
-            return content
-
-        logger.warning(f"API调用失败: {status_code} - {response_text[:200]}")
-        # 5xx 或 408 重试
-        if (status_code >= 500 or status_code == 408) and retry_count < _API_MAX_RETRIES - 1:
-            wait_time = (retry_count + 1) * 2
-            logger.info(f"等待 {wait_time} 秒后重试...")
-            await asyncio.sleep(wait_time)
-            return await get_api_card_content(api_config, context, retry_count + 1)
-        return None
-
-    except (asyncio.TimeoutError, aiohttp.ClientError) as e:
-        logger.warning(f"API调用网络异常: {e}")
-        if retry_count < _API_MAX_RETRIES - 1:
-            wait_time = (retry_count + 1) * 2
-            logger.info(f"等待 {wait_time} 秒后重试...")
-            await asyncio.sleep(wait_time)
-            return await get_api_card_content(api_config, context, retry_count + 1)
-        logger.error(f"API调用网络异常，已达到最大重试次数: {e}")
-        return None
-    except Exception as e:
-        logger.error(f"API调用异常: {e}")
-        return None
+    return await request_api_card_content(config, render_body=render_body)
 
 
-def _build_api_params(params: dict, context: Dict[str, str]) -> dict:
+def _build_api_params(params: CardApiBody, context: Dict[str, str]) -> CardApiBody:
     """构建 API POST 参数，替换其中的占位符
 
     Args:
@@ -175,9 +91,6 @@ def _build_api_params(params: dict, context: Dict[str, str]) -> dict:
     Returns:
         替换后的参数
     """
-    if not params or not isinstance(params, dict):
-        return params
-
     param_mapping = {
         'order_id': context.get('order_id', ''),
         'item_id': context.get('item_id', ''),
@@ -213,7 +126,7 @@ async def build_delivery_content(
         context: 订单上下文（提货时为虚拟订单号等），用于变量替换与 API 参数
 
     Returns:
-        发货内容文本；获取失败返回 None
+        发货内容文本；库存为空等情况返回 None，API 请求失败抛出 CardApiError。
     """
     if card.is_deleted or not card.enabled:
         logger.warning(f"卡券 {card.id} 已删除或停用，无法获取发货内容")
@@ -231,9 +144,6 @@ async def build_delivery_content(
             return None
     elif card_type == 'api':
         text_content = await get_api_card_content(card.api_config, context)
-        if text_content is None:
-            logger.warning(f"卡券 {card.id} API 获取内容失败，提货失败")
-            return None
     elif card_type == 'image':
         # 图片类型本身无文字内容，下方统一处理图片URL拼接
         text_content = None

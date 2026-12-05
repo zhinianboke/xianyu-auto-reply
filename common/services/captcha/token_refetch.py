@@ -25,7 +25,7 @@ from common.services.captcha.token_response import (
 )
 from common.services.im_token_api import extract_im_access_token
 from common.services.remote_token_api import (
-    load_remote_token_settings_sync,
+    RemoteTokenSettings,
     request_remote_xianyu_token_from_settings_sync,
     validate_remote_token_settings,
 )
@@ -38,9 +38,10 @@ from common.services.remote_token_risk_log_service import (
 from common.services.token_api_mode import (
     TOKEN_API_MODE_REMOTE,
     TOKEN_API_MODE_WEB,
+    TokenApiConfig,
     get_token_api_mode_label,
     get_token_api_name,
-    load_token_api_mode_sync,
+    load_token_api_config_sync,
 )
 from common.utils.xianyu_utils import generate_sign
 
@@ -233,6 +234,7 @@ def _request_remote_token(
     *,
     cookies_str: str,
     timeout_seconds: float,
+    remote_settings: RemoteTokenSettings,
 ) -> bool:
     """调用远程 Token 接口并将结果写入重取结果。
 
@@ -241,6 +243,7 @@ def _request_remote_token(
         result: 当前重取结果，远程成功时会写入 Token 与设备信息。
         cookies_str: 当前账号完整 Cookie 字符串，传给远程接口 data.cookies。
         timeout_seconds: 远程请求可用的剩余超时预算。
+        remote_settings: 本轮已经选定的远程配置。
     Returns:
         远程接口是否成功返回有效 Token。
     """
@@ -250,24 +253,6 @@ def _request_remote_token(
             scene=_REMOTE_TOKEN_EVENT_SCENE,
             configuration_source=remote_settings.source,
         )
-
-    request_context = "按账号所属用户优先选择远程配置"
-
-    try:
-        remote_settings = load_remote_token_settings_sync(cookie_id)
-    except Exception as exc:
-        logger.warning(
-            f"【{cookie_id}】{request_context}，"
-            f"读取远程接口配置失败，跳过远程请求: {type(exc).__name__}: {exc}"
-        )
-        result["error_message"] = f"远程Token配置读取失败：{type(exc).__name__}: {exc}"
-        record_remote_token_risk_log_sync(
-            account_identifier=cookie_id,
-            success=False,
-            message=str(result["error_message"]),
-            event_description="远程Token配置读取失败，已停止本次请求",
-        )
-        return False
 
     request_context = f"按{remote_settings.source}直接调用远程接口"
     config_error = validate_remote_token_settings(
@@ -352,6 +337,8 @@ def request_fresh_captcha_url(
     cookies: dict[str, str],
     cookies_str: str,
     device_id: str,
+    *,
+    config: TokenApiConfig | None = None,
 ) -> dict[str, object]:
     """凭账号 Cookie 重新请求 token 接口，提取新鲜的滑块验证链接。
 
@@ -363,6 +350,7 @@ def request_fresh_captcha_url(
         cookies: Cookie 字典（需含 _m_h5_tk 用于签名）
         cookies_str: Cookie 原始字符串（作为请求头 cookie）
         device_id: 设备 ID（拼入请求体 deviceId）
+        config: 本轮已选定的配置，未提供时按账号读取。
 
     Returns:
         dict：
@@ -386,16 +374,16 @@ def request_fresh_captcha_url(
     try:
         deadline = time.monotonic() + _TOKEN_REFETCH_TOTAL_TIMEOUT_SECONDS
         # 网页模式只调用本地网页端接口；远程模式按配置直接调用远程接口。
-        configured_mode = load_token_api_mode_sync(cookie_id)
-        remote_mode = configured_mode == TOKEN_API_MODE_REMOTE
-
-        if remote_mode:
+        if config is None:
+            config = load_token_api_config_sync(cookie_id)
+        if config.mode == TOKEN_API_MODE_REMOTE:
             remaining_seconds = max(0.1, deadline - time.monotonic())
             _request_remote_token(
                 cookie_id,
                 result,
                 cookies_str=cookies_str,
                 timeout_seconds=remaining_seconds,
+                remote_settings=config.remote_settings,
             )
             return result
 

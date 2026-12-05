@@ -38,11 +38,11 @@ from common.services.captcha.token_response import (
 )
 from common.services.im_token_api import (
     extract_im_access_token,
-    request_im_token_with_fallback,
+    request_configured_im_token,
 )
 from common.services.token_api_mode import (
     get_token_api_mode_label,
-    load_token_api_mode,
+    load_token_api_config,
 )
 from common.services.token_renewal_cache_service import (
     get_reusable_token_cache,
@@ -327,7 +327,7 @@ class TokenRenewalTask:
             failure_message: str | None = None
             # 每次按账号所属用户优先选择个人远程配置，个人配置异常不得回退系统级。
             try:
-                api_mode = await load_token_api_mode(candidate.account_id)
+                config = await load_token_api_config(candidate.account_id)
             except Exception as exc:
                 message = f"Token获取方式读取失败：{type(exc).__name__}: {exc}"
                 logger.opt(exception=exc).error(
@@ -339,14 +339,14 @@ class TokenRenewalTask:
                 return self._failed_result(candidate, message)
             logger.info(
                 f"【{self.task_name}】【{candidate.account_id}】Token续期使用"
-                f"{get_token_api_mode_label(api_mode)}"
+                f"{get_token_api_mode_label(config.mode)}，来源={config.remote_settings.source}"
             )
             while True:
                 try:
-                    result = await request_im_token_with_fallback(
+                    result = await request_configured_im_token(
                         cookies_str,
                         candidate.device_id,
-                        api_mode=api_mode,
+                        config=config,
                         log_tag=candidate.account_id,
                     )
                 except TimeoutError:
@@ -398,6 +398,7 @@ class TokenRenewalTask:
                         device_id=candidate.device_id,
                         cookies_str=cookies_str,
                         response_json=result.response_json,
+                        require_personal_token_config=config.remote_settings.is_personal,
                     )
                     if captcha_result.cache_saved:
                         return TokenRenewalResult(
@@ -437,6 +438,7 @@ class TokenRenewalTask:
                     f"【{self.task_name}】【{candidate.account_id}】续期未成功: "
                     f"status={result.status_code}, response={response_text}"
                 )
+                failure_message = failure_message or result.remote_failure_message
                 if not failure_message:
                     response_ret = result.response_json.get("ret") if isinstance(result.response_json, dict) else None
                     ret_text = json.dumps(response_ret, ensure_ascii=False)[:300]

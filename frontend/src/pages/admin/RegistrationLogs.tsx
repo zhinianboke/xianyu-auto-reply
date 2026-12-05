@@ -11,7 +11,7 @@ import { useViewportContentHeight } from '@/components/common/useViewportContent
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage } from '@/utils/apiError'
-import { formatBeijingDateTime } from '@/utils/date'
+import { formatBeijingDateTime, getBeijingTodayDateRange } from '@/utils/date'
 
 /** 校验列表与字典的必要数据，响应缺失不能伪装成暂无日志。 */
 function isCompletePage(data: RegistrationLogPage | undefined): data is RegistrationLogPage {
@@ -49,9 +49,9 @@ export function RegistrationLogs() {
   const [clientIp, setClientIp] = useState('')
   const [operation, setOperation] = useState('')
   const [status, setStatus] = useState('')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
-  const [appliedFilters, setAppliedFilters] = useState<RegistrationLogFilters>({})
+  const [appliedFilters, setAppliedFilters] = useState<RegistrationLogFilters>(getBeijingTodayDateRange)
+  const [startDate, setStartDate] = useState(appliedFilters.start_date ?? '')
+  const [endDate, setEndDate] = useState(appliedFilters.end_date ?? '')
 
   // 独立请求代次隔离卸载、身份变化和过期响应，不能让旧结果覆盖新查询。
   const loadPage = useCallback((nextPage: number, nextSize: number, filters: RegistrationLogFilters) => {
@@ -93,15 +93,16 @@ export function RegistrationLogs() {
   }, [addToast, canLoad])
 
   useEffect(() => {
+    const filters = getBeijingTodayDateRange()
     setPageData(null)
-    setAppliedFilters({})
+    setAppliedFilters(filters)
     setKeyword('')
     setClientIp('')
     setOperation('')
     setStatus('')
-    setStartDate('')
-    setEndDate('')
-    loadPage(1, 20, {})
+    setStartDate(filters.start_date)
+    setEndDate(filters.end_date)
+    loadPage(1, 20, filters)
     return () => {
       generation.current += 1
       loadingRef.current = false

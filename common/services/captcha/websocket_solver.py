@@ -33,6 +33,7 @@ async def solve_captcha_via_websocket(
     cookies: str,
     device_id: str,
     browser_timeout: int = 40,
+    require_personal_token_config: bool = False,
 ) -> dict[str, Any]:
     """调用 WebSocket 内部接口完成滑块验证。
 
@@ -46,6 +47,7 @@ async def solve_captcha_via_websocket(
         cookies: 当前账号 Cookie，用于验证链接过期时重取链接。
         device_id: 当前 Token 缓存使用的设备 ID。
         browser_timeout: 单次浏览器滑块处理超时时间。
+        require_personal_token_config: 是否要求 WebSocket 沿用个人 Token 配置来源。
 
     Returns:
         WebSocket 服务的 JSON 响应；网络异常时返回 ``success=False``。
@@ -69,6 +71,8 @@ async def solve_captcha_via_websocket(
     }
     if account_row_id is not None:
         payload["account_row_id"] = int(account_row_id)
+    if require_personal_token_config:
+        payload["require_personal_token_config"] = True
     if token_cache_id is not None:
         payload["token_cache_id"] = int(token_cache_id)
         payload["token_user_id"] = token_user_id or ""

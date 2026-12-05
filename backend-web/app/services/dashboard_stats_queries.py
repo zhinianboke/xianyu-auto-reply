@@ -17,6 +17,7 @@ INACTIVE_ACCOUNT_STATUSES = ("inactive", "disabled", "suspended", "deleted")
 CLOSED_ORDER_STATUSES = ("cancelled", "已关闭", "refunded", "退款成功", "已退款")
 SHIPPED_ORDER_STATUSES = ("shipped", "completed", "已发货", "已完成")
 PENDING_EXCLUDED_ORDER_STATUSES = (*CLOSED_ORDER_STATUSES, *SHIPPED_ORDER_STATUSES)
+TODAY_AMOUNT_EXCLUDED_ORDER_STATUSES = (*CLOSED_ORDER_STATUSES, "pending_payment", "待付款")
 
 
 def build_today_start(day: date | None = None) -> datetime:
@@ -82,7 +83,7 @@ def build_order_count_statement(owner_id: int | None, *, effective_only: bool = 
 
 
 def build_today_order_summary_statement(today_start: datetime, today_end: datetime) -> Select:
-    """按真实下单时间统计选定日期的有效、发货、待处理订单数与金额。"""
+    """按下单时间统计有效、已发货、待处理订单数，金额另排除待付款订单。"""
     return select(
         func.coalesce(func.sum(case(
             (XYOrder.status.notin_(CLOSED_ORDER_STATUSES), 1), else_=0,
@@ -94,6 +95,6 @@ def build_today_order_summary_statement(today_start: datetime, today_end: dateti
             (XYOrder.status.notin_(PENDING_EXCLUDED_ORDER_STATUSES), 1), else_=0,
         )), 0).label("today_pending"),
         func.coalesce(func.sum(case(
-            (XYOrder.status.notin_(CLOSED_ORDER_STATUSES), XYOrder.amount), else_=0,
+            (XYOrder.status.notin_(TODAY_AMOUNT_EXCLUDED_ORDER_STATUSES), XYOrder.amount), else_=0,
         )), 0).label("today_amount"),
     ).select_from(XYOrder).where(XYOrder.placed_at >= today_start, XYOrder.placed_at < today_end)

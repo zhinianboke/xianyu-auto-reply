@@ -15,9 +15,9 @@ from sqlalchemy import text
 from app.services.websocket_client import websocket_client
 from common.db.session import async_session_maker
 from common.services.captcha.token_response import is_token_expired_response
-from common.services.im_token_api import extract_im_access_token, request_im_token_with_fallback
+from common.services.im_token_api import extract_im_access_token, request_configured_im_token
 from common.services.token_renewal_cache_service import mark_token_cache_expired, upsert_token_cache
-from common.services.token_api_mode import get_token_api_mode_label, load_token_api_mode
+from common.services.token_api_mode import TokenApiConfig, get_token_api_mode_label, load_token_api_config
 from common.services.token_request_lock import TokenRequestLockError, token_request_lock
 from common.utils.cookie_refresh import merge_cookies, update_account_cookies_in_db
 from common.utils.time_utils import get_beijing_now_naive
@@ -183,7 +183,7 @@ class ImTokenMixin:
         return token
 
     async def _fetch_im_token_from_api(
-        self, _retry: int = 0, _captcha_retry: int = 0
+        self, _retry: int = 0, _captcha_retry: int = 0, *, config: TokenApiConfig | None = None
     ) -> str:
         """
         通过mtop API获取IM登录Token
@@ -197,17 +197,19 @@ class ImTokenMixin:
         Args:
             _retry: 令牌过期内部重试计数，外部不需要传
             _captcha_retry: 过滑块内部重试计数，外部不需要传
+            config: 已选定的本轮请求配置，重试时沿用。
         """
         try:
-            # Token 接口方式实时查库，确保系统设置修改后无需重启即可生效。
-            api_mode = await load_token_api_mode(self.account_id)
+            if config is None:
+                config = await load_token_api_config(self.account_id)
             logger.info(
-                f"【{self.account_id}】获取IM Token，使用{get_token_api_mode_label(api_mode)}"
+                f"【{self.account_id}】获取IM Token，使用{get_token_api_mode_label(config.mode)}，"
+                f"来源={config.remote_settings.source}"
             )
-            api_result = await request_im_token_with_fallback(
+            api_result = await request_configured_im_token(
                 self.cookies_str,
                 self.device_id,
-                api_mode=api_mode,
+                config=config,
                 timeout_seconds=REQUEST_TIMEOUT,
                 log_tag=self.account_id,
             )
@@ -244,7 +246,7 @@ class ImTokenMixin:
                     logger.warning(
                         f"【{self.account_id}】令牌过期，已更新Cookie，准备重试获取Token（第{_retry + 1}次）"
                     )
-                    return await self._fetch_im_token_from_api(_retry=_retry + 1)
+                    return await self._fetch_im_token_from_api(_retry=_retry + 1, config=config)
                 else:
                     logger.error(f"【{self.account_id}】令牌过期重试已达上限，放弃获取Token")
                     return ""
@@ -254,7 +256,9 @@ class ImTokenMixin:
                 if _captcha_retry >= CAPTCHA_MAX_RETRY:
                     logger.error(f"【{self.account_id}】过滑块重试已达上限，放弃获取Token")
                     return ""
-                if not await self._solve_captcha_via_websocket(result):
+                if not await self._solve_captcha_via_websocket(
+                    result, require_personal_token_config=config.remote_settings.is_personal
+                ):
                     logger.error(f"【{self.account_id}】过滑块失败，放弃获取Token")
                     return ""
                 logger.warning(
@@ -277,7 +281,7 @@ class ImTokenMixin:
                 # 仅确认旧缓存已失效；条件更新不会覆盖其他流程刚写入的新 Token。
                 await self._mark_cached_token_expired()
                 return await self._fetch_im_token_from_api(
-                    _retry=_retry, _captcha_retry=_captcha_retry + 1
+                    _retry=_retry, _captcha_retry=_captcha_retry + 1, config=config
                 )
 
             access_token = extract_im_access_token(result) or ""
@@ -314,7 +318,9 @@ class ImTokenMixin:
                 return True
         return False
 
-    async def _solve_captcha_via_websocket(self, result: Dict[str, Any]) -> bool:
+    async def _solve_captcha_via_websocket(
+        self, result: Dict[str, Any], *, require_personal_token_config: bool = False
+    ) -> bool:
         """委托 WebSocket 进程过滑块，成功后合并新Cookie并写回数据库与内存
 
         backend-web 进程不具备本地浏览器过滑块能力（浏览器持久化目录与账号级互斥锁
@@ -323,6 +329,7 @@ class ImTokenMixin:
 
         Args:
             result: Token接口返回的完整响应字典（含 data.url 验证链接）
+            require_personal_token_config: 是否禁止 WebSocket 使用系统 Token 配置。
 
         Returns:
             是否过滑块成功（成功时已更新 self.cookies / self.cookies_str / 数据库）
@@ -351,6 +358,7 @@ class ImTokenMixin:
             token_user_id=self._cache_user_id,
             persist_token_cache=True,
             token_cache_write_mode="upsert",
+            require_personal_token_config=require_personal_token_config,
         )
 
         if not (isinstance(resp, dict) and resp.get("success")):
