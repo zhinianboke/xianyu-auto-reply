@@ -205,6 +205,10 @@ class CardMutationMixin:
                 card_id, user_id, [new_item_id] if new_item_id else [],
             )
 
+        # 显式清空图片列表时同时清除旧单图，除非调用方明确指定了单图。
+        if kwargs.get("image_urls") == []:
+            kwargs.setdefault("image_url", None)
+
         for key, value in kwargs.items():
             if hasattr(card, key):
                 if key == "api_config" and isinstance(value, dict):

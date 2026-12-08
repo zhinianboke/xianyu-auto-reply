@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from common.db.account_query_conditions import catalog_account_link
 from common.db.redis_client import distributed_lock
 from common.models.xy_account import XYAccount
 from common.models.xy_catalog_item import XYCatalogItem
@@ -178,7 +179,7 @@ class ItemService:
         """
         stmt = (
             select(XYCatalogItem, XYAccount.account_id)
-            .outerjoin(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+            .join(XYAccount, catalog_account_link())
             .order_by(XYCatalogItem.created_at.desc())
         )
         if owner_id is not None:
@@ -224,7 +225,7 @@ class ItemService:
         
         base_stmt = (
             select(XYCatalogItem, XYAccount.account_id)
-            .outerjoin(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+            .join(XYAccount, catalog_account_link())
         )
         
         conditions = []
@@ -279,10 +280,10 @@ class ItemService:
         if conditions:
             base_stmt = base_stmt.where(and_(*conditions))
         
-        # 查询总数：仅在按账号筛选时才需要 JOIN 账号表，否则直接基于商品表统计，避免无谓 JOIN
-        count_stmt = select(func.count(XYCatalogItem.id)).select_from(XYCatalogItem)
-        if account_id:
-            count_stmt = count_stmt.outerjoin(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+        # 与分页列表共用账号连接条件，避免把孤儿商品计入总数。
+        count_stmt = select(func.count(XYCatalogItem.id)).select_from(XYCatalogItem).join(
+            XYAccount, catalog_account_link(),
+        )
         if conditions:
             count_stmt = count_stmt.where(and_(*conditions))
         total_result = await self.session.execute(count_stmt)

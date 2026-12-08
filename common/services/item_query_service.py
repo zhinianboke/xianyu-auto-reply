@@ -10,6 +10,7 @@ from loguru import logger
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.db.account_query_conditions import catalog_account_link, catalog_item_has_account
 from common.db.retry import with_db_retry
 from common.models.default_reply import DefaultReply
 from common.models.xy_account import XYAccount
@@ -27,8 +28,8 @@ class ItemQueryService:
     @staticmethod
     def _conditions(owner_id, account_id, keyword, is_polished,
                     is_multi_spec, multi_quantity_delivery) -> list:
-        """构建原有筛选条件；参数为用户、账号、关键词和状态，返回 SQL 表达式列表。"""
-        conditions = []
+        """构建列表与总数共用的账号存在、归属、关键词及状态条件。"""
+        conditions = [catalog_item_has_account()]
         if owner_id is not None:
             conditions.append(XYCatalogItem.owner_id == owner_id)
         if account_id:
@@ -85,7 +86,7 @@ class ItemQueryService:
             select(XYCatalogItem, XYAccount.account_id,
                    func.coalesce(reply_enabled, False), has_reply)
             .join(page_ids, page_ids.c.id == XYCatalogItem.id)
-            .outerjoin(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+            .join(XYAccount, catalog_account_link())
             .order_by(XYCatalogItem.created_at.desc(), XYCatalogItem.id.desc())
         )
 
@@ -101,7 +102,7 @@ class ItemQueryService:
         Args:
             owner_id: 用户作用域，None 为管理员；其余参数为账号、分页及原有筛选条件。
         Returns:
-            (商品及配置状态行列表, 精确总数)，保留孤儿账号商品。
+            (存在所属账号的商品及配置状态行列表, 精确总数)。
         """
         started = perf_counter()
         conditions = self._conditions(owner_id, account_id, keyword, is_polished,

@@ -12,6 +12,7 @@ from sqlalchemy import func, null, select
 from app.services.dashboard_stats_cache_service import DashboardStatsCacheService
 from app.services.dashboard_stats_config import DASHBOARD_QUERY_TIMEOUT_SECONDS
 from app.services.dashboard_stats_queries import CLOSED_ORDER_STATUSES, build_today_start
+from common.db.account_query_conditions import order_has_account
 from common.db.query_limits import is_select_timeout_error, with_select_timeout
 from common.db.retry import with_db_retry
 from common.db.session import async_engine, async_session_maker
@@ -107,6 +108,7 @@ class OrderTrendService:
             XYOrder.placed_at >= start_date,
             XYOrder.placed_at < next_day_start(today_start),
             XYOrder.status.notin_(CLOSED_ORDER_STATUSES),
+            order_has_account(),
         ).group_by(func.date(XYOrder.placed_at)).order_by(null())
         if owner_id is not None:
             statement = statement.where(XYOrder.owner_id == owner_id)

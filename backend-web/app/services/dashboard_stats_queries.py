@@ -6,6 +6,7 @@ from datetime import date, datetime
 from sqlalchemy import Select, case, func, or_, select
 
 from app.services.dashboard_totals_service import build_dashboard_user_count
+from common.db.account_query_conditions import order_has_account
 from common.models.user import User
 from common.models.xy_account import XYAccount
 from common.models.xy_keyword_rule import XYKeywordRule
@@ -73,8 +74,8 @@ def build_active_keyword_count(owner_id: int | None = None) -> Select:
 
 
 def build_order_count_statement(owner_id: int | None, *, effective_only: bool = False) -> Select:
-    """按指定用户统计全部或有效订单；owner_id 为空时统计全局。"""
-    statement = select(func.count()).select_from(XYOrder)
+    """统计所属账号仍存在的全部或有效订单；owner_id 为空时统计全局。"""
+    statement = select(func.count()).select_from(XYOrder).where(order_has_account())
     if owner_id is not None:
         statement = statement.where(XYOrder.owner_id == owner_id)
     if effective_only:
@@ -83,7 +84,7 @@ def build_order_count_statement(owner_id: int | None, *, effective_only: bool = 
 
 
 def build_today_order_summary_statement(today_start: datetime, today_end: datetime) -> Select:
-    """按下单时间统计有效、已发货、待处理订单数，金额另排除待付款订单。"""
+    """按下单时间统计有归属账号的订单；金额另排除待付款订单。"""
     return select(
         func.coalesce(func.sum(case(
             (XYOrder.status.notin_(CLOSED_ORDER_STATUSES), 1), else_=0,
@@ -97,4 +98,6 @@ def build_today_order_summary_statement(today_start: datetime, today_end: dateti
         func.coalesce(func.sum(case(
             (XYOrder.status.notin_(TODAY_AMOUNT_EXCLUDED_ORDER_STATUSES), XYOrder.amount), else_=0,
         )), 0).label("today_amount"),
-    ).select_from(XYOrder).where(XYOrder.placed_at >= today_start, XYOrder.placed_at < today_end)
+    ).select_from(XYOrder).where(
+        XYOrder.placed_at >= today_start, XYOrder.placed_at < today_end, order_has_account(),
+    )

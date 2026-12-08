@@ -16,6 +16,7 @@ from loguru import logger
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.db.account_query_conditions import catalog_item_has_account
 from common.db.retry import with_db_retry
 from common.models.card_item_relation import CardItemRelation
 from common.models.xy_catalog_item import XYCatalogItem
@@ -38,7 +39,7 @@ class SelectableItemService:
     @staticmethod
     def _conditions(owner_id: Optional[int], search: str) -> list:
         """构建分页与全选共用筛选；参数为用户和关键词，返回 SQL 条件列表。"""
-        conditions = []
+        conditions = [catalog_item_has_account()]
         if owner_id is not None:
             conditions.append(XYCatalogItem.owner_id == owner_id)
         keyword = search.strip()
@@ -103,15 +104,15 @@ class SelectableItemService:
 
         关联表先去重商品标识后 JOIN 商品表，避免多来源关联放大查询结果；
         同一 item_id 可能对应多条商品记录
-        （同一商品挂在不同账号下），按 item_id 去重保留其一。已删除商品（无商品
-        记录）不在此返回，但选中态由 get_card_item_ids 单独提供，保存时不丢失。
+        （同一商品挂在不同账号下），按 item_id 去重保留其一。商品或所属账号不存在
+        时不返回详情，选中态由 get_card_item_ids 单独提供，保存时不丢失。
 
         Args:
             card_id: 卡券ID
             owner_id: 用户ID，None 表示管理员（不加 owner 过滤）
         """
         await CardAccess(self.session).require_cards([card_id], owner_id)
-        relation_stmt = select(CardItemRelation.item_id).where(
+        relation_stmt = select(CardItemRelation.user_id, CardItemRelation.item_id).where(
             CardItemRelation.card_id == card_id,
             not_deleted(CardItemRelation),
         )
@@ -120,7 +121,9 @@ class SelectableItemService:
         relation_ids = relation_stmt.distinct().subquery("associated_item_ids")
         stmt = (
             select(XYCatalogItem.item_id, XYCatalogItem.title, XYCatalogItem.price)
-            .join(relation_ids, relation_ids.c.item_id == XYCatalogItem.item_id)
+            .join(relation_ids, (relation_ids.c.item_id == XYCatalogItem.item_id)
+                  & (relation_ids.c.user_id == XYCatalogItem.owner_id))
+            .where(catalog_item_has_account())
             .order_by(XYCatalogItem.created_at.desc(), XYCatalogItem.id.desc())
         )
         if owner_id is not None:

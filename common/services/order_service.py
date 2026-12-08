@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
+from common.db.account_query_conditions import order_has_account
 from common.models.xy_order import XYOrder
 from common.models.xy_catalog_item import XYCatalogItem
 from common.models.auto_reply_message_log import XYAutoReplyMessageLog
@@ -111,6 +112,7 @@ class OrderService:
         delivery_send_status: str | None = None,
         page: int = 1,
         page_size: int = 20,
+        require_existing_account: bool = False,
     ) -> tuple[list[XYOrder], int, Dict[str, str]]:
         """获取订单列表（分页），支持多条件筛选
         
@@ -129,13 +131,15 @@ class OrderService:
             delivery_send_status: 关联自动发货消息日志的发送状态筛选（success/failed/unknown/timeout）
             page: 页码
             page_size: 每页数量
+            require_existing_account: 网页订单管理仅查看所属账号仍存在的订单。
             
         Returns:
             (订单列表, 总数, 商品标题字典)
         """
         from sqlalchemy import and_, or_
         
-        base_stmt = select(XYOrder)
+        account_conditions = (order_has_account(),) if require_existing_account else ()
+        base_stmt = select(XYOrder).where(*account_conditions)
         conditions = []
         
         if owner_id is not None:
@@ -210,7 +214,7 @@ class OrderService:
             base_stmt = base_stmt.where(and_(*conditions))
         
         # 查询总数：直接基于条件统计，避免把整表 SELECT 包进子查询
-        count_stmt = select(func.count(XYOrder.id))
+        count_stmt = select(func.count(XYOrder.id)).where(*account_conditions)
         if conditions:
             count_stmt = count_stmt.where(and_(*conditions))
         total_result = await self.session.execute(count_stmt)
@@ -225,6 +229,7 @@ class OrderService:
             # 包含页尾同一时间的全部记录，由主键决定它们在当前页的位置。
             page_end_time = (
                 select(XYOrder.placed_at)
+                .where(*account_conditions)
                 .order_by(XYOrder.placed_at.desc())
                 .offset(offset + page_size - 1).limit(1)
                 .correlate(None).scalar_subquery()
@@ -293,9 +298,13 @@ class OrderService:
 
         return result_map
 
-    async def get_order_by_id(self, order_no: str) -> Optional[XYOrder]:
-        """根据订单号获取订单"""
+    async def get_order_by_id(
+        self, order_no: str, *, require_existing_account: bool = False,
+    ) -> Optional[XYOrder]:
+        """按订单号返回订单；网页查询可限定所属账号存在，历史查询默认保持原行为。"""
         stmt = select(XYOrder).where(XYOrder.order_no == order_no)
+        if require_existing_account:
+            stmt = stmt.where(order_has_account())
         result = await self.session.execute(stmt)
         return result.scalars().first()
 

@@ -309,7 +309,7 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
       cardData.data_content = formData.dataContent.trim()
     }
 
-    if (formData.imageUrls.length > 0) {
+    if (formData.imageUrls.length > 0 || (isEditMode && initialData.imageUrls.length > 0)) {
       cardData.image_urls = formData.imageUrls
     }
 
