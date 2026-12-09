@@ -182,14 +182,18 @@ export function SelfUnblock() {
     }
   }
 
+  /** 先清除订单恢复凭证，再返回填写界面，避免刷新后重新显示旧二维码。 */
   const startOver = () => {
+    if (loading || querying || busy.current) return
     try {
       sessionStorage.removeItem(RECEIPT_KEY)
     } catch {
-      addToast({ type: 'warning', message: '无法清除本标签页保存的订单' })
+      addToast({ type: 'error', message: '无法清除本标签页保存的订单，请稍后重试' })
+      return
     }
     setReceipt(null)
     setPayment(null)
+    setIdentity(null)
     setPollError('')
     setQuerying(false)
     void loadOptions()
@@ -256,9 +260,7 @@ export function SelfUnblock() {
                     <button type="button" className="btn-ios-secondary" disabled={querying}
                       onClick={() => { setPollError(''); setPollRetry((value) => value + 1) }}>重新查询支付结果</button>
                   )}
-                  {(noLongerPayable || paidOrder) && (
-                    <button type="button" className="btn-ios-secondary" disabled={querying} onClick={startOver}>重新填写</button>
-                  )}
+                  <button type="button" className="btn-ios-secondary" disabled={loading || querying} onClick={startOver}>重新输入</button>
                 </div>
               </div>
             ) : optionsError ? (
@@ -301,7 +303,7 @@ export function SelfUnblock() {
         </section>
         <PublicPageFooter />
       </main>
-      <ConfirmModal isOpen={!!identity} title="确认解封信息" cancelText="关闭" loading={loading}
+      <ConfirmModal isOpen={!!identity} title="确认解封信息" cancelText="重新输入" loading={loading}
         onConfirm={() => void confirm()} onCancel={() => { if (!busy.current) setIdentity(null) }}
         message={identity && (
           <div className="space-y-2 break-words text-left">
