@@ -161,14 +161,19 @@ class UserAuthService:
         return await self._authenticate(email, password, by_email=True)
 
     async def record_login_failure(self, user: User) -> str:
-        """当前锁读原子累加一次连续失败；第五次锁三小时，已锁请求不延长锁。
+        """当前锁读仅为启用账号累加连续失败；第五次锁三小时，已有锁不延长。
 
         Args:
             user: 本次失败对应的已识别用户，三种登录方式必须共用此方法。
         Returns:
-            剩余机会或锁定提示；仅刷新，调用方与登录日志一起提交或回滚。
+            非启用账号返回禁用提示且不修改计数和锁；启用账号返回剩余机会或锁定提示。
+            仅刷新，调用方与登录日志一起提交或回滚。
         """
         current = await self._load_user_for_update(user)
+        if current.status != UserStatus.ACTIVE:
+            logger.info("非启用账号登录失败不累计连续失败次数，保留原账号状态: user_id={}, status={}",
+                        current.id, current.status)
+            return await self._disabled_login_message(current)
         now = get_beijing_now_naive()
         message = self._lock_message(current, now)
         if message:
