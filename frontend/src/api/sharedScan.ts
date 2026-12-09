@@ -1,7 +1,7 @@
 /**
  * 共享多人扫码登录 API
  *
- * 管理员端：创建会话、查询状态、删除会话
+ * 管理端：普通用户管理本人的会话，管理员可跨用户管理
  * 兼职端：加入会话、轮询扫码状态
  */
 import { get, post, del } from '@/utils/request'
@@ -53,7 +53,7 @@ export interface WorkerStatusResponse {
   face_qr_url?: string
 }
 
-// ==================== 管理员接口 ====================
+// ==================== 已登录用户的会话管理接口 ====================
 
 /** 创建共享扫码登录会话 */
 export const createSharedSession = async (): Promise<{ success: boolean; message: string; data?: CreateSessionResponse }> => {
@@ -66,8 +66,8 @@ export const listSharedSessions = async (): Promise<{ success: boolean; message?
 }
 
 /** 查询共享会话下所有兼职的实时状态 */
-export const getSharedSessionStatus = async (sessionId: string): Promise<{ success: boolean; data?: { session_id: string; session_status: string; part_time_workers: SharedScanWorker[] } }> => {
-  return get(`${PREFIX}/status?session_id=${sessionId}`)
+export const getSharedSessionStatus = async (sessionId: string, signal?: AbortSignal): Promise<{ success: boolean; message?: string; data?: { session_id: string; session_status: string; part_time_workers: SharedScanWorker[] } }> => {
+  return get(`${PREFIX}/status?session_id=${encodeURIComponent(sessionId)}`, { signal })
 }
 
 /** 删除共享会话 */

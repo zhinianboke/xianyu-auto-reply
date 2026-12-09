@@ -7,7 +7,7 @@
  * 3. 查看和管理历史共享会话列表
  *
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -25,12 +25,12 @@ import { useUIStore } from '@/store/uiStore'
 import {
   createSharedSession,
   deleteSharedSession,
-  getSharedSessionStatus,
   listSharedSessions,
   type SharedScanSessionItem,
   type SharedScanWorker,
 } from '@/api/sharedScan'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
+import { useSharedScanPolling } from './useSharedScanPolling'
 
 export function SharedScanManager() {
   const navigate = useNavigate()
@@ -51,8 +51,9 @@ export function SharedScanManager() {
   // 删除确认
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
 
-  // 轮询定时器
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const { startPolling, stopPolling } = useSharedScanPolling(
+    setWorkers, (message) => addToast({ type: 'error', message }),
+  )
 
   // ==================== 数据加载 ====================
 
@@ -123,37 +124,11 @@ export function SharedScanManager() {
 
   // ==================== 轮询兼职状态 ====================
 
-  const stopPolling = () => {
-    if (pollTimer.current) {
-      clearInterval(pollTimer.current)
-      pollTimer.current = null
-    }
-  }
-
-  const fetchWorkers = useCallback(async (sessionId: string) => {
-    try {
-      const res = await getSharedSessionStatus(sessionId)
-      if (res.success && res.data) {
-        setWorkers(res.data.part_time_workers)
-      }
-    } catch {
-      // 静默失败，不打断轮询
-    }
-  }, [])
-
   const handleSelectSession = useCallback((sessionId: string) => {
-    stopPolling()
     setActiveSessionId(sessionId)
     setWorkers([])
-    fetchWorkers(sessionId)
-    pollTimer.current = setInterval(() => {
-      fetchWorkers(sessionId)
-    }, 3000)
-  }, [fetchWorkers])
-
-  useEffect(() => {
-    return () => stopPolling()
-  }, [])
+    startPolling(sessionId)
+  }, [startPolling])
 
   // 同步 activeSessionInfo
   useEffect(() => {
@@ -401,7 +376,7 @@ export function SharedScanManager() {
                   <div className="flex items-center gap-2">
                     <span className="badge-primary">{workers.length} 人</span>
                     <button
-                      onClick={() => fetchWorkers(activeSessionId)}
+                      onClick={() => startPolling(activeSessionId)}
                       title="手动刷新"
                       className="table-action-btn"
                     >
@@ -463,7 +438,7 @@ export function SharedScanManager() {
       <ConfirmModal
         isOpen={!!deleteTarget}
         title="删除共享会话"
-        message="确定要删除此共享会话吗？该操作将同时清除所有兼职记录，且无法恢复。"
+        message="确定要删除此共享会话吗？该操作将关闭分享链接，保留兼职记录和已登录账号。"
         confirmText="确认删除"
         cancelText="取消"
         onConfirm={handleDeleteConfirm}
