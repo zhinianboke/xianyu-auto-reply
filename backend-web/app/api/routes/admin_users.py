@@ -72,7 +72,11 @@ async def create_user(
         await session.rollback()
         return ApiResponse(success=False, message=f"创建用户失败: {str(exc)}")
 
-    return ApiResponse(success=True, message="用户创建成功", data={"user": build_admin_user_payload(user)})
+    message = (
+        "用户创建成功，充值注册已开启，账号已禁用"
+        if user.recharge_activation_pending else "用户创建成功"
+    )
+    return ApiResponse(success=True, message=message, data={"user": build_admin_user_payload(user)})
 
 
 @router.put("/users/{user_id}", response_model=ApiResponse)
@@ -167,8 +171,7 @@ async def delete_user(
         return ApiResponse(success=False, message="用户不存在")
 
     try:
-        user.status = UserStatus.INACTIVE
-        await session.commit()
+        await user_service.deactivate_user(user_id)
     except Exception as exc:
         await session.rollback()
         return ApiResponse(success=False, message=f"停用用户失败: {str(exc)}")

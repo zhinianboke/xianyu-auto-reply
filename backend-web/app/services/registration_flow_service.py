@@ -7,7 +7,7 @@ from loguru import logger
 from sqlalchemy.exc import IntegrityError
 
 from app.services.system_setting_service import SystemSettingService
-from app.services.user_service import UserService
+from app.services.user_service import UserService, resolve_new_user_state
 from common.db.session_recovery import rollback_session
 from common.models.registration_log import REGISTRATION_OPERATION_SUBMIT
 from common.schemas.common import ApiResponse
@@ -31,6 +31,7 @@ from common.services.registration_log_service import (
     save_registration_audit,
 )
 from common.services.registration_policy import get_registration_rejection_message
+from common.services.system_setting_validation import RECHARGE_REGISTRATION_ENABLED_KEY
 from common.utils.async_cleanup import complete_before_cancellation
 
 
@@ -54,7 +55,8 @@ async def perform_registration(
     try:
         await check_ip_before_auth(session, ip, lambda: check_registration_limit(ip, payload.email))
         await enforce_email_domain(session, payload.email)
-        rejection = get_registration_rejection_message(await setting_service.list_settings())
+        settings = await setting_service.list_settings()
+        rejection = get_registration_rejection_message(settings)
         if rejection:
             raise RegistrationRejected(rejection, 403)
         existing = await user_service.get_by_username(payload.username)
@@ -70,15 +72,22 @@ async def perform_registration(
         valid, message = check_email_code(payload.email, payload.verification_code, 'register')
         if not valid:
             raise RegistrationRejected(message)
-        user = await user_service.create(payload, commit=False)
+        initial_status, recharge_required = resolve_new_user_state(settings.get(RECHARGE_REGISTRATION_ENABLED_KEY))
+        user = await user_service.create(
+            payload, status=initial_status, recharge_activation_pending=recharge_required, commit=False,
+        )
+        audit_message = '注册成功，账号暂未启用' if recharge_required else '注册成功'
+        response_message = (
+            f'{audit_message}，请前往首页「自助解封」菜单进行解封' if recharge_required else '注册成功，请登录'
+        )
         # 注册接口保留原响应契约、不自动登录；序列化必须在提交前完成。
-        response = ApiResponse(success=True, code=200, message='注册成功', data=None)
+        response = ApiResponse(success=True, code=200, message=response_message, data=None)
         response.model_dump(mode='json')
         audit_stage = True
         await append_registration_log(
             session, username=payload.username, email=payload.email,
             operation=REGISTRATION_OPERATION_SUBMIT, success=True, ip=ip,
-            message='注册成功', owner_id=user.id,
+            message=audit_message, owner_id=user.id,
         )
         committing = True
         await session.commit()

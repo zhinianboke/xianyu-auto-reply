@@ -96,6 +96,10 @@ export interface SettlementRecordListData {
   total_pages: number
 }
 
+/** 预检是否允许提现，放行时读取最低提现金额。 */
+export const getWithdrawOptions = (): Promise<ApiResponse<{ min_amount: string }>> =>
+  get(`${PAYMENT_PREFIX}/withdraw/options`)
+
 /** 创建提现申请 */
 export const createWithdraw = async (amount: string): Promise<{
   success: boolean

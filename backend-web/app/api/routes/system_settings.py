@@ -34,6 +34,7 @@ from common.services.remote_password_login_api import (
     test_remote_password_login_interface,
     validate_remote_password_login_settings,
 )
+from common.services.system_setting_validation import RechargeRegistrationSettingError
 from common.utils.browser_utils import is_frozen
 from common.utils.http_utils import get_client_ip
 
@@ -81,6 +82,8 @@ async def _save_system_settings(
             key: (value, updates[key][1]) for key, value in validated.values.items()
         }
         await service.set_settings(normalized_updates)
+    except RechargeRegistrationSettingError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc), data=None)
     except Exception as exc:  # noqa: BLE001 - 保存异常必须回滚并转换为统一业务响应。
         await service.rollback()
         logger.opt(exception=exc).error(

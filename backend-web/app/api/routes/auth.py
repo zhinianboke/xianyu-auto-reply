@@ -12,13 +12,15 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
-from app.core.security import decode_token, get_password_hash
-from app.services.auth import AuthService
+from app.core.security import decode_access_token, decode_token
+from app.services.auth import AuthService, get_self_unblock_message
 from app.services.login_flow_service import perform_login
+from app.services.login_session_service import load_login_session_user
 from app.services.registration_flow_service import perform_registration
 from app.services.system_setting_service import SystemSettingService
 from app.services.user_login_log_service import UserLoginLogService
 from app.services.user_service import UserService
+from app.services.user_password_service import replace_user_password
 from common.models.user import User, UserRole, UserStatus
 from common.schemas.auth import LoginRequest, LoginResponse, VerifyResponse
 from common.schemas.common import ApiResponse
@@ -59,17 +61,14 @@ async def verify_token(
 
     token = auth_header.split(" ", 1)[1]
     try:
-        payload = decode_token(token)
+        payload = decode_access_token(token)
+        user = await load_login_session_user(session, payload)
     except ValueError:
         return VerifyResponse(authenticated=False)
 
-    sub = payload.get("sub")
-    if not sub:
-        return VerifyResponse(authenticated=False)
-
-    user = await session.get(User, int(sub))
-    if not user or user.status != UserStatus.ACTIVE:
-        return VerifyResponse(authenticated=False)
+    if user.status != UserStatus.ACTIVE:
+        message = await get_self_unblock_message(session, user)
+        return VerifyResponse(authenticated=False, message=message)
 
     return VerifyResponse(
         authenticated=True,
@@ -106,13 +105,13 @@ async def refresh_token(
     if payload.get("type") != "refresh":
         return LoginResponse(success=False, message="令牌类型错误")
 
-    sub = payload.get("sub")
-    if not sub:
-        return LoginResponse(success=False, message="刷新令牌无效")
-
-    user = await session.get(User, int(sub))
-    if not user or user.status != UserStatus.ACTIVE:
-        return LoginResponse(success=False, message="用户不存在或已被禁用")
+    try:
+        user = await load_login_session_user(session, payload, lock=True)
+    except ValueError as exc:
+        return LoginResponse(success=False, message=str(exc))
+    if user.status != UserStatus.ACTIVE:
+        message = await get_self_unblock_message(session, user)
+        return LoginResponse(success=False, message=message or "用户不存在或已被禁用")
 
     # 生成新的access token和refresh token
     return LoginResponse(
@@ -189,8 +188,6 @@ async def reset_password(
     if not user:
         return ApiResponse(success=False, message="该邮箱未注册")
 
-    # 更新密码（直接操作 ORM 对象后 commit）
-    user.password_hash = get_password_hash(payload.new_password)
-    await session.commit()
+    await replace_user_password(session, user.id, payload.new_password)
 
     return ApiResponse(success=True, message="密码重置成功")

@@ -2,18 +2,21 @@ import secrets
 import string
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
-from app.core.security import get_password_hash, verify_password
+from app.services.user_password_service import replace_user_password
 from common.models.user import User
 from common.schemas.common import ApiResponse
 from common.schemas.user import UserPublic, UserUpdate
 from common.utils.security import generate_secret_key as _generate_secret_key
 from app.services.recharge_service import RechargeService
 from app.services.user_service import UserService
+from app.services.dock_lock_guard import require_supplier_unbind_allowed
 
 
 def _generate_dock_code(length: int = 8) -> str:
@@ -71,17 +74,13 @@ async def change_password(
     user_service: UserService = Depends(deps.get_user_service),
 ) -> ApiResponse:
     """修改当前用户密码"""
-    # 验证当前密码
-    if not verify_password(payload.current_password, current_user.password_hash):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="当前密码不正确")
-    
-    # 验证新密码长度
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="新密码长度不能少于6位")
-    
-    # 更新密码
-    current_user.password_hash = get_password_hash(payload.new_password)
-    await user_service.update(current_user, UserUpdate())
+    try:
+        await replace_user_password(
+            user_service.session, current_user.id, payload.new_password,
+            current_password=payload.current_password,
+        )
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
     
     return ApiResponse(success=True, message="密码修改成功")
 
@@ -120,41 +119,42 @@ async def reset_dock_code(
     from common.models.dock_record import DockRecord
     from common.models.card import Card
 
-    for _ in range(10):
-        code = _generate_dock_code()
-        current_user.dock_code = code
-        try:
-            await user_service.update(current_user, UserUpdate())
+    user_id = current_user.id
+    try:
+        await require_supplier_unbind_allowed(session, user_id)
+        for _ in range(10):
+            try:
+                # 仅在保存点内重试确定未提交的随机码冲突；业务清理或提交失败不重试。
+                async with session.begin_nested():
+                    current_user.dock_code = _generate_dock_code()
+                    await session.flush()
+                break
+            except IntegrityError:
+                continue
+        else:
+            raise ValueError("生成新对接码失败，请重试")
 
-            # 查出所有分销商对接该供应商卡券的一级对接记录ID
-            level1_ids_stmt = (
-                select(DockRecord.id)
-                .join(Card, Card.id == DockRecord.card_id)
-                .where(DockRecord.level == 1, Card.user_id == current_user.id)
-            )
-            level1_result = await session.execute(level1_ids_stmt)
-            level1_ids = [row[0] for row in level1_result.all()]
-
-            if level1_ids:
-                # 先删除二级对接记录
-                await session.execute(
-                    sql_delete(DockRecord).where(DockRecord.parent_dock_id.in_(level1_ids))
-                )
-                # 再删除一级对接记录
-                await session.execute(
-                    sql_delete(DockRecord).where(DockRecord.id.in_(level1_ids))
-                )
-
-            # 删除所有绑定记录
-            await session.execute(
-                sql_delete(DockCodeBinding).where(DockCodeBinding.target_user_id == current_user.id)
-            )
-            await session.commit()
-            return ApiResponse(success=True, message="对接码已重置，所有已绑定的分销商及对接记录已清除")
-        except Exception:
-            current_user.dock_code = None
-            continue
-    raise HTTPException(status_code=500, detail="重置对接码失败，请重试")
+        level1_ids_stmt = (
+            select(DockRecord.id)
+            .join(Card, Card.id == DockRecord.card_id)
+            .where(DockRecord.level == 1, Card.user_id == user_id)
+            .with_for_update()
+        )
+        level1_ids = list((await session.execute(level1_ids_stmt)).scalars().all())
+        if level1_ids:
+            # 保持原清理范围，和新码一起提交，失败时整笔回滚。
+            await session.execute(sql_delete(DockRecord).where(DockRecord.parent_dock_id.in_(level1_ids)))
+            await session.execute(sql_delete(DockRecord).where(DockRecord.id.in_(level1_ids)))
+        await session.execute(sql_delete(DockCodeBinding).where(DockCodeBinding.target_user_id == user_id))
+        await session.commit()
+        return ApiResponse(success=True, message="对接码已重置，所有已绑定的分销商及对接记录已清除")
+    except ValueError as exc:
+        await session.rollback()
+        return ApiResponse(success=False, code=40001, message=str(exc))
+    except Exception:
+        await session.rollback()
+        logger.exception("重置对接码失败：user_id={}", user_id)
+        return ApiResponse(success=False, code=50001, message="重置对接码失败，请重试")
 
 
 @router.get("/secret-key")

@@ -140,9 +140,9 @@ async def sync_account_cookie(
             f"secret={_mask_secret(secret_key)}"
         )
         return external_error(40001, "分销秘钥无效")
-    if user.status == UserStatus.DELETED:
+    if user.status != UserStatus.ACTIVE:
         logger.warning(
-            f"[外部Cookie同步] 分销秘钥对应用户已删除 ip={client_ip} account_id={account_id}"
+            f"[外部Cookie同步] 分销秘钥对应用户不可用 ip={client_ip} account_id={account_id}"
         )
         return external_error(40001, "分销秘钥对应的用户不可用")
 

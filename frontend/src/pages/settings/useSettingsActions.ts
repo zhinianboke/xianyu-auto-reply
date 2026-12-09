@@ -73,9 +73,21 @@ export function useSettingsActions(getSettings: SettingsGetter) {
       addToast({ type: 'error', message: '日志保留天数必须为1到365之间的整数' })
       return
     }
+    const rechargeRegistrationEnabled = Boolean(settings['user.recharge_registration_enabled'])
+    const rechargeAmount = String(settings['user.recharge_registration_amount'] ?? '').trim()
+    if (rechargeRegistrationEnabled && !rechargeAmount) {
+      addToast({ type: 'error', message: '开启充值注册后，请填写充值金额' })
+      return
+    }
+    if (rechargeRegistrationEnabled && (!/^\d+(\.\d{1,2})?$/.test(rechargeAmount) || !/[1-9]/.test(rechargeAmount))) {
+      addToast({ type: 'error', message: '充值金额必须大于0，且最多保留两位小数' })
+      return
+    }
     await run('basic', async () => {
       await persist({
         registration_enabled: Boolean(settings.registration_enabled),
+        'user.recharge_registration_enabled': rechargeRegistrationEnabled,
+        ...(rechargeRegistrationEnabled ? { 'user.recharge_registration_amount': rechargeAmount } : {}),
         show_default_login_info: Boolean(settings.show_default_login_info),
         login_captcha_enabled: Boolean(settings.login_captcha_enabled ?? true),
         'log.retention_days': String(value),
@@ -122,7 +134,10 @@ export function useSettingsActions(getSettings: SettingsGetter) {
 
   const saveWithdraw = useCallback(async () => {
     const settings = getSettings()
-    if (!settings) return
+    if (typeof settings?.['withdraw.disabled'] !== 'boolean') {
+      addToast({ type: 'error', message: '未能读取提现设置，请刷新后重试' })
+      return
+    }
     const notifyEmail = String(settings['withdraw.notify_email'] || '').trim()
     if (notifyEmail && !isValidEmail(notifyEmail)) {
       addToast({ type: 'error', message: '提现通知邮箱格式不正确' })
@@ -133,7 +148,13 @@ export function useSettingsActions(getSettings: SettingsGetter) {
       addToast({ type: 'error', message: '最低提现金额必须为非负数字（最多两位小数）' })
       return
     }
-    await run('withdraw', async () => { await persist({ 'withdraw.notify_email': notifyEmail, 'withdraw.min_amount': minAmount }, '提现配置保存成功', '提现配置保存失败') })
+    await run('withdraw', async () => {
+      await persist({
+        'withdraw.disabled': settings['withdraw.disabled'],
+        'withdraw.notify_email': notifyEmail,
+        'withdraw.min_amount': minAmount,
+      }, '提现配置保存成功', '提现配置保存失败')
+    })
   }, [addToast, getSettings, persist, run])
 
   const saveDistribution = useCallback(async () => {
@@ -174,6 +195,18 @@ export function useSettingsActions(getSettings: SettingsGetter) {
     }
     await run('expiry', async () => { await persist({ 'user.renew_month_price': price, 'user.register_default_days': days }, '用户到期设置保存成功', '用户到期设置保存失败') })
   }, [addToast, getSettings, persist, run])
+
+  const saveAgentPickup = useCallback(async () => {
+    const enabled = getSettings()?.['distribution.pickup_link_enabled']
+    if (typeof enabled !== 'boolean') return
+    await run('agentPickup', async () => {
+      await persist(
+        { 'distribution.pickup_link_enabled': enabled },
+        '代理提货链接设置已生效',
+        '代理提货链接设置保存失败',
+      )
+    })
+  }, [getSettings, persist, run])
 
   const saveProxy = useCallback(async () => {
     const settings = getSettings()
@@ -223,6 +256,7 @@ export function useSettingsActions(getSettings: SettingsGetter) {
     savePayment,
     saveWithdraw,
     saveDistribution,
+    saveAgentPickup,
     saveUserExpiry,
     saveProxy,
     saveHiddenMenus,

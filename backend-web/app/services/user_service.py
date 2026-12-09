@@ -42,10 +42,23 @@ from common.models.xy_account import XYAccount
 
 from common.schemas.user import AdminUserCreate, AdminUserUpdate, UserCreate, UserUpdate
 
+from common.services.system_setting_validation import (
+    RECHARGE_REGISTRATION_ENABLED_KEY,
+    parse_boolean_setting,
+)
+
 from common.utils.time_utils import get_beijing_now_naive
 
 
 
+
+
+def resolve_new_user_state(
+    recharge_setting: str | None, requested_status: UserStatus = UserStatus.ACTIVE,
+) -> tuple[UserStatus, bool]:
+    """开启充值注册时令新用户待付款，不降级管理员明确设置的封禁或删除状态。"""
+    pending = parse_boolean_setting(recharge_setting) and requested_status in {UserStatus.ACTIVE, UserStatus.INACTIVE}
+    return (UserStatus.INACTIVE if pending else requested_status, pending)
 
 
 class UserService:
@@ -121,6 +134,11 @@ class UserService:
 
 
     async def create_admin_user(self, payload: AdminUserCreate) -> User:
+        """读取充值注册开关，按有效的初始状态创建并返回管理员新增的用户。"""
+        recharge_setting = await self.session.scalar(
+            select(SystemSetting.value).where(SystemSetting.key == RECHARGE_REGISTRATION_ENABLED_KEY)
+        )
+        status, recharge_pending = resolve_new_user_state(recharge_setting, payload.status)
 
         user = User(
 
@@ -134,7 +152,8 @@ class UserService:
 
             role=payload.role,
 
-            status=payload.status,
+            status=status,
+            recharge_activation_pending=recharge_pending,
 
             account_limit=payload.account_limit,
 
@@ -197,10 +216,16 @@ class UserService:
 
 
     async def create(
-        self, payload: UserCreate, *, role: UserRole | None = None, commit: bool = True,
+        self,
+        payload: UserCreate,
+        *,
+        role: UserRole | None = None,
+        status: UserStatus = UserStatus.ACTIVE,
+        recharge_activation_pending: bool = False,
+        commit: bool = True,
     ) -> User:
 
-        """创建注册用户；commit=False 时由注册流程同时提交用户与成功审计。"""
+        """以指定角色和状态创建用户；commit=False 时由调用方连同审计一起提交。"""
 
         # 注册时按系统设置的默认天数计算到期日（未配置则为 None，表示永不过期）
 
@@ -218,7 +243,8 @@ class UserService:
 
             role=role or UserRole.MEMBER,
 
-            status=UserStatus.ACTIVE,
+            status=status,
+            recharge_activation_pending=recharge_activation_pending,
 
             expire_at=expire_at,
 
@@ -249,11 +275,29 @@ class UserService:
 
 
 
+    async def _lock_user_for_status_change(self, user_id: int) -> User:
+        """锁定用户当前行，保证人工状态变更与付款启用按同一行顺序处理。"""
+        return (await self.session.execute(
+            select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
+        )).scalar_one()
+
+    async def deactivate_user(self, user_id: int) -> None:
+        """停用指定用户并撤销其待充值资格，不删除任何数据。"""
+        user = await self._lock_user_for_status_change(user_id)
+        user.status = UserStatus.INACTIVE
+        user.recharge_activation_pending = False
+        await self.session.commit()
+
     async def update_admin_user(self, user: User, payload: AdminUserUpdate) -> User:
+        """按管理员提供的资料更新用户；状态实际变化时取消待充值资格。"""
 
         data = payload.model_dump(exclude_unset=True)
 
         password = data.pop("password", None)
+        if data.get("status") is not None or password:
+            user = await self._lock_user_for_status_change(user.id)
+            if data.get("status") is not None and data["status"] != user.status:
+                user.recharge_activation_pending = False
 
         for field, value in data.items():
 

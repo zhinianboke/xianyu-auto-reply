@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, UploadFile, Depends
 from loguru import logger
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_active_user
 from common.models.user import User
 from common.schemas.common import ApiResponse
 from common.utils.image_utils import image_manager
@@ -15,7 +15,7 @@ router = APIRouter(tags=["upload"])
 @router.post("/upload-image", response_model=ApiResponse)
 async def upload_image(
     image: UploadFile = File(...),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_active_user)
 ):
     """上传图片（用于卡券等功能）"""
     try:

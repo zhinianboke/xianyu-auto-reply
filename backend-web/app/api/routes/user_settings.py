@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import deps
 from app.services.card_dock_service import CARD_SECRET_KEY_SETTING, CardDockService
 from app.services.card_secret_key_service import CardSecretKeyService
+from app.services.personal_setting_access import validate_personal_setting_write_key
 from app.services.token_remote_test_service import test_token_remote_settings
 from app.services.user_token_setting_service import UserTokenSettingService
 from common.models.user import User
@@ -25,10 +26,6 @@ from common.schemas.system_setting import RemoteTokenTestRequest
 from common.services.remote_location_message_api import (
     RemoteLocationMessageTestResult,
     test_remote_location_message_interface,
-)
-from common.services.remote_token_api import (
-    TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
-    TOKEN_REMOTE_URL_SETTING_KEY,
 )
 from common.utils.image_utils import image_manager
 from common.utils.time_utils import safe_isoformat
@@ -43,10 +40,6 @@ LOCATION_CHAT_REMOTE_SECRET_KEY = "location_chat.remote_secret_key"
 LOCATION_API_TEST_INTERVAL_SECONDS = 5.0
 _location_api_test_active_users: set[int] = set()
 _location_api_test_last_started: dict[int, float] = {}
-TOKEN_REMOTE_SETTING_KEYS = {
-    TOKEN_REMOTE_URL_SETTING_KEY,
-    TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
-}
 
 
 class UserSettingUpdate(BaseModel):
@@ -191,12 +184,10 @@ async def update_user_setting(
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
     """更新用户设置"""
-    if key in TOKEN_REMOTE_SETTING_KEYS:
-        return ApiResponse(
-            success=False,
-            code=40001,
-            message="Token远程配置需要通过个人设置中的专用保存功能修改",
-        )
+    try:
+        key = validate_personal_setting_write_key(key)
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
     stmt = select(UserSetting).where(
         UserSetting.user_id == current_user.id,
         UserSetting.key == key,
@@ -235,12 +226,10 @@ async def delete_user_setting(
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
     """删除用户设置"""
-    if key in TOKEN_REMOTE_SETTING_KEYS:
-        return ApiResponse(
-            success=False,
-            code=40001,
-            message="请在个人设置中同时清空远程URL和秘钥后保存",
-        )
+    try:
+        key = validate_personal_setting_write_key(key)
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
     stmt = delete(UserSetting).where(
         UserSetting.user_id == current_user.id,
         UserSetting.key == key,

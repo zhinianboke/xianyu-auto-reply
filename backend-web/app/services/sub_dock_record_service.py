@@ -18,6 +18,7 @@ from common.models.user import User
 
 from common.utils.time_utils import safe_isoformat
 from common.db.query_conditions import not_deleted
+from app.services.dock_lock_guard import lock_dock_mutation
 class SubDockRecordService:
     """二级分销对接记录服务类"""
 
@@ -81,16 +82,19 @@ class SubDockRecordService:
         # 7. 创建二级对接记录
         from app.services.dock_record_service import DockRecordService
         dock_service = DockRecordService(self.session)
-        record_id = await dock_service.create_dock_record(
-            user_id=user_id,
-            card_id=parent_record.card_id,
-            dock_name=dock_name,
-            markup_amount=markup_amount,
-            remark=remark,
-            level=2,
-            parent_dock_id=parent_dock_id,
-            source_user_id=parent_record.user_id,
-        )
+        try:
+            record_id = await dock_service.create_dock_record(
+                user_id=user_id,
+                card_id=parent_record.card_id,
+                dock_name=dock_name,
+                markup_amount=markup_amount,
+                remark=remark,
+                level=2,
+                parent_dock_id=parent_dock_id,
+                source_user_id=parent_record.user_id,
+            )
+        except ValueError as exc:
+            return {"success": False, "message": str(exc), "id": None}
         
         return {"success": True, "message": "二级对接成功", "id": record_id}
 
@@ -130,30 +134,34 @@ class SubDockRecordService:
         self,
         parent_dock_id: int,
         disable_reason: str = "上级分销商被禁用",
+        *, commit: bool = True,
     ) -> int:
         """级联禁用所有下级对接记录
         
         Args:
             parent_dock_id: 上级对接记录ID
             disable_reason: 禁用原因
+            commit: 独立调用提交；父记录级联操作由调用方统一提交。
             
         Returns:
             被禁用的下级记录数
         """
+        await lock_dock_mutation(self.session, parent_dock_id)
         stmt = select(DockRecord).where(
             DockRecord.parent_dock_id == parent_dock_id,
-            DockRecord.status == True,
-        )
+        ).order_by(DockRecord.id).with_for_update().execution_options(populate_existing=True)
         result = await self.session.execute(stmt)
         sub_records = result.scalars().all()
         
         count = 0
         for record in sub_records:
+            was_active = bool(record.status)
+            record.owner_disabled = True
             record.status = False
             record.disable_reason = disable_reason
-            count += 1
+            count += int(was_active)
         
-        if count > 0:
+        if commit and sub_records:
             await self.session.commit()
             logger.info(f"级联禁用上级对接 {parent_dock_id} 的 {count} 条下级对接记录")
         
@@ -180,6 +188,7 @@ class SubDockRecordService:
             {"success": bool, "message": str, "cascade_count": int}
         """
         # 验证权限：卡券拥有者
+        await lock_dock_mutation(self.session, record_id)
         stmt = (
             select(DockRecord)
             .join(Card, DockRecord.card_id == Card.id)
@@ -194,13 +203,12 @@ class SubDockRecordService:
         if not record:
             return {"success": False, "message": "对接记录不存在或无权限", "cascade_count": 0}
         
+        record.owner_disabled = not status
         record.status = status
         if not status:
             record.disable_reason = disable_reason or "分销主禁用"
         else:
             record.disable_reason = None
-        
-        await self.session.commit()
         
         # 禁用一级分销商时，级联禁用其所有二级
         cascade_count = 0
@@ -208,8 +216,10 @@ class SubDockRecordService:
             cascade_count = await self.cascade_disable_sub_docks(
                 parent_dock_id=record_id,
                 disable_reason="上级分销商被禁用",
+                commit=False,
             )
-        
+        await self.session.commit()
+
         return {"success": True, "message": "更新成功", "cascade_count": cascade_count}
 
     async def get_dockable_sub_records_paginated(
@@ -440,6 +450,7 @@ class SubDockRecordService:
         Returns:
             是否操作成功
         """
+        await lock_dock_mutation(self.session, record_id)
         stmt = select(DockRecord).where(
             DockRecord.id == record_id,
             DockRecord.source_user_id == source_user_id,
@@ -452,6 +463,7 @@ class SubDockRecordService:
         
         record.status = False
         record.disable_reason = disable_reason or "一级分销商禁用"
+        record.owner_disabled = True
         await self.session.commit()
         logger.info(f"一级分销商 {source_user_id} 禁用二级对接记录 {record_id}")
         return True

@@ -10,11 +10,16 @@
 from __future__ import annotations
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.payment_config_service import PAYMENT_SETTING_DEFAULTS
+from app.services.agent_pickup_settings import AGENT_PICKUP_ENABLED_KEY
+from app.services.payment_config_service import (
+    PAYMENT_SETTING_DEFAULTS,
+    WITHDRAW_DISABLED_KEY,
+    is_withdraw_disabled,
+)
 from common.models.system_setting import SystemSetting
 from common.services.advertisement_types import AD_PRICE_DEFAULTS, parse_ad_price
 from common.services.auth_security_policy import (
@@ -28,7 +33,13 @@ from common.services.remote_token_api import (
     TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
     TOKEN_REMOTE_URL_SETTING_KEY,
 )
-from common.services.system_setting_validation import parse_boolean_setting
+from common.services.system_setting_validation import (
+    RECHARGE_REGISTRATION_AMOUNT_KEY,
+    RECHARGE_REGISTRATION_ENABLED_KEY,
+    RechargeRegistrationSettingError,
+    normalize_recharge_registration_settings,
+    parse_boolean_setting,
+)
 from common.services.token_api_mode import (
     TOKEN_API_MODE_SETTING_KEY,
     normalize_token_api_mode,
@@ -62,10 +73,18 @@ DEFAULT_LOGIN_SYSTEM_TITLE = "高效专业的\n闲鱼自动化管理平台"
 DEFAULT_LOGIN_SYSTEM_DESCRIPTION = "自动回复、智能客服、订单管理、数据分析，一站式解决闲鱼运营难题"
 DEFAULT_AUTH_FOOTER_AD_HTML = "© 2026 划算云服务器 ·<a href=\"http://www.hsykj.com\" target=\"_BLANK\">www.hsykj.com</a>"
 
+RECHARGE_REGISTRATION_DEFAULTS = {
+    RECHARGE_REGISTRATION_ENABLED_KEY: ("false", "是否开启充值注册"),
+    RECHARGE_REGISTRATION_AMOUNT_KEY: ("", "充值注册所需充值金额（元）"),
+}
+
 DEFAULT_SYSTEM_SETTINGS: dict[str, tuple[str, str | None]] = {
     **AUTH_SECURITY_DEFAULTS,
     **AD_PRICE_DEFAULTS,
     **PAYMENT_SETTING_DEFAULTS,
+    **RECHARGE_REGISTRATION_DEFAULTS,
+    WITHDRAW_DISABLED_KEY: ("true", "是否禁止提交新的提现申请"),
+    AGENT_PICKUP_ENABLED_KEY: ("false", "是否开启代理提货链接（仅适用于 Backend-Web）"),
     "disclaimer.title": ("免责声明", "系统免责声明标题"),
     "disclaimer.content": (DEFAULT_DISCLAIMER_CONTENT, "系统免责声明正文"),
     "disclaimer.checkbox_text": ("我已阅读并同意以上免责声明", "免责声明勾选提示文案"),
@@ -115,6 +134,7 @@ DEFAULT_SYSTEM_SETTINGS: dict[str, tuple[str, str | None]] = {
 # 不需要XSS转义的键（布尔值、数字等）
 NO_ESCAPE_KEYS = {
     *AUTH_SECURITY_DEFAULTS,
+    *RECHARGE_REGISTRATION_DEFAULTS,
     REGISTRATION_ENABLED_KEY,
     "show_default_login_info",
     "login_captcha_enabled",
@@ -154,6 +174,7 @@ NO_ESCAPE_KEYS = {
     "ad_price.home_text",
     "withdraw.notify_email",
     "withdraw.min_amount",
+    WITHDRAW_DISABLED_KEY,
     "log.retention_days",
     "account.face_verify_timeout_disable",
     # 用户到期/续期设置：均为数字字符串，无需 XSS 转义
@@ -278,6 +299,9 @@ class SystemSettingService:
         settings[REGISTRATION_ENABLED_KEY] = (
             "true" if parse_boolean_setting(settings.get(REGISTRATION_ENABLED_KEY)) else "false"
         )
+        settings[WITHDRAW_DISABLED_KEY] = (
+            "true" if is_withdraw_disabled(settings.get(WITHDRAW_DISABLED_KEY)) else "false"
+        )
         password_login_mode = str(settings.get("password_login.mode") or "").strip().lower()
         settings["password_login.mode"] = (
             password_login_mode
@@ -299,7 +323,7 @@ class SystemSettingService:
             raise ValueError("敏感设置不能通过通用接口修改")
         if key in AD_PRICE_DEFAULTS:
             parse_ad_price(value)
-        if key in AUTH_SECURITY_DEFAULTS:
+        if key in AUTH_SECURITY_DEFAULTS or key in RECHARGE_REGISTRATION_DEFAULTS:
             await self.set_settings({key: (value, description)})
             return
         try:
@@ -361,11 +385,40 @@ class SystemSettingService:
             normalized_settings[key] = (value, description)
 
         try:
-            stmt = select(SystemSetting).where(SystemSetting.key.in_(tuple(settings.keys())))
+            recharge_keys = settings.keys() & RECHARGE_REGISTRATION_DEFAULTS.keys()
+            stmt = select(SystemSetting).where(SystemSetting.key.in_(tuple(settings)))
+            if recharge_keys:
+                # 锁定开关和金额，避免并发保存基于过期配置通过校验。
+                if self.session.get_bind().dialect.name == "sqlite":
+                    await self.session.execute(
+                        update(SystemSetting)
+                        .where(SystemSetting.key == RECHARGE_REGISTRATION_ENABLED_KEY)
+                        .values(value=SystemSetting.value, updated_at=SystemSetting.updated_at)
+                    )
+                read_keys = tuple(settings.keys() | RECHARGE_REGISTRATION_DEFAULTS.keys())
+                stmt = (
+                    select(SystemSetting)
+                    .where(SystemSetting.key.in_(read_keys))
+                    .order_by(SystemSetting.key)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
             if security_updates:
                 await save_security_values(self.session, security_task, security_updates)
             result = await self.session.execute(stmt)
             records = {record.key: record for record in result.scalars().all()}
+
+            if recharge_keys:
+                target = {
+                    key: records[key].value if key in records else default[0]
+                    for key, default in RECHARGE_REGISTRATION_DEFAULTS.items()
+                }
+                target.update({key: normalized_settings[key][0] for key in recharge_keys})
+                validated = normalize_recharge_registration_settings(
+                    target[RECHARGE_REGISTRATION_ENABLED_KEY], target[RECHARGE_REGISTRATION_AMOUNT_KEY],
+                )
+                for key in recharge_keys:
+                    normalized_settings[key] = (validated[key], normalized_settings[key][1])
 
             for key, (value, description) in normalized_settings.items():
                 if key in AUTH_SECURITY_DEFAULTS:
@@ -388,6 +441,9 @@ class SystemSettingService:
                     record.group = AUTH_SECURITY_GROUP
 
             await self.session.commit()
+        except RechargeRegistrationSettingError:
+            await self.session.rollback()
+            raise
         except Exception as exc:
             await self.rollback()
             logger.opt(exception=exc).error(

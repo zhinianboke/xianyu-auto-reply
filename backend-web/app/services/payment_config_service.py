@@ -14,6 +14,13 @@ PAYMENT_CHANNEL_DICT = "payment_channel"
 ZZCODE_PAY_TYPE_DICT = "zzcode_pay_type"
 ZZCODE_PAY_TYPES = ("alipay", "wxpay", "qqpay")
 VALID_ZZCODE_PAY_TYPES = set(ZZCODE_PAY_TYPES)
+WITHDRAW_DISABLED_KEY = "withdraw.disabled"
+
+
+def is_withdraw_disabled(value: str | None) -> bool:
+    """仅明确保存为关闭才允许提现，缺失或非法值保持禁止。"""
+    return value != "false"
+
 
 PAYMENT_SETTING_DEFAULTS: dict[str, tuple[str, str]] = {
     "payment.channel": (CHANNEL_ALIPAY, "当前启用的支付渠道"),

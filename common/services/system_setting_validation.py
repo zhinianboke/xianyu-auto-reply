@@ -8,12 +8,19 @@
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal, InvalidOperation
 
 from common.utils.email_utils import normalize_email_address
 
 
 _TRUE_SETTING_VALUES = {"true", "1", "yes", "on"}
+RECHARGE_REGISTRATION_ENABLED_KEY = "user.recharge_registration_enabled"
+RECHARGE_REGISTRATION_AMOUNT_KEY = "user.recharge_registration_amount"
+
+
+class RechargeRegistrationSettingError(ValueError):
+    """充值注册开关或金额不满足配置约束。"""
 
 
 def parse_boolean_setting(raw_value: object) -> bool:
@@ -84,3 +91,20 @@ def validate_business_setting(key: str, raw_value: str) -> str | None:
     if key == "user.register_default_days" and value and (not value.isdigit() or int(value) <= 0):
         return "注册默认天数必须为正整数，留空表示不设置到期日"
     return None
+
+
+def normalize_recharge_registration_settings(enabled_value: str, amount_value: str) -> dict[str, str]:
+    """校验最终的充值注册开关和金额，返回可保存的布尔值与两位小数金额。"""
+    enabled = parse_boolean_setting(enabled_value)
+    amount = amount_value.strip()
+    if enabled and not amount:
+        raise RechargeRegistrationSettingError("开启充值注册后，请填写充值金额")
+    if amount:
+        error = validate_decimal_setting(amount, field_name="充值金额", strictly_positive=True)
+        if error or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", amount):
+            raise RechargeRegistrationSettingError("充值金额必须大于0，且最多保留两位小数")
+        amount = format(Decimal(amount), ".2f")
+    return {
+        RECHARGE_REGISTRATION_ENABLED_KEY: "true" if enabled else "false",
+        RECHARGE_REGISTRATION_AMOUNT_KEY: amount,
+    }

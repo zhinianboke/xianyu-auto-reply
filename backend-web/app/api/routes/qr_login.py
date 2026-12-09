@@ -20,6 +20,7 @@ from app.api.deps import get_db_session as get_db
 from common.models.user import User
 from common.schemas.common import ApiResponse
 from common.services.account_limit_service import AccountLimitExceededError
+from common.utils.auth_scope import is_admin_user
 
 router = APIRouter(prefix="/qr-login", tags=["二维码登录"])
 
@@ -63,6 +64,26 @@ def _build_processed_response(processed_info: dict) -> ApiResponse:
             },
         },
     )
+
+
+def _session_owner_id(session_id: str) -> int | None:
+    """返回二维码会话的所有者；已处理会话也保留原归属。"""
+    owner_id = SESSION_OWNER.get(session_id)
+    if owner_id is not None:
+        return owner_id
+    processed = PROCESSED_SESSIONS.get(session_id)
+    if processed:
+        value = processed.get("owner_id")
+        return int(value) if value is not None else None
+    return None
+
+
+def _can_access_session(session_id: str, current_user: User) -> bool:
+    """校验二维码会话归属，管理员可查看但不能认领未知会话。"""
+    owner_id = _session_owner_id(session_id)
+    if owner_id is None:
+        return False
+    return is_admin_user(current_user) or owner_id == current_user.id
 
 
 @router.post("/generate")
@@ -124,6 +145,8 @@ async def get_qr_status(
     - already_processed: 已处理过
     """
     try:
+        if not _can_access_session(session_id, current_user):
+            return ApiResponse(success=False, message="二维码会话不存在或无权访问")
         # 检查是否已处理过
         if session_id in PROCESSED_SESSIONS:
             processed_info = PROCESSED_SESSIONS[session_id]
@@ -134,7 +157,9 @@ async def get_qr_status(
         
         # 如果扫码成功，自动创建或更新账号
         if status == "success":
-            owner_id = SESSION_OWNER.get(session_id, current_user.id)
+            owner_id = _session_owner_id(session_id)
+            if owner_id is None:
+                return ApiResponse(success=False, message="二维码会话不存在或已过期")
             
             # 使用锁防止并发处理
             lock = _get_session_lock(session_id)
@@ -163,6 +188,7 @@ async def get_qr_status(
                             "message": message,
                             "account_id": unb or "",
                             "is_new_account": True,
+                            "owner_id": owner_id,
                         }
                         _cleanup_session(session_id)
                         return ApiResponse(
@@ -221,6 +247,7 @@ async def get_qr_status(
                     PROCESSED_SESSIONS[session_id] = {
                         "account_id": account.account_id,
                         "is_new_account": is_new_account,
+                        "owner_id": owner_id,
                     }
                     
                     _cleanup_session(session_id)
@@ -267,6 +294,8 @@ async def get_qr_cookie(
     仅在扫码成功后可用
     """
     try:
+        if not _can_access_session(session_id, current_user):
+            return ApiResponse(success=False, message="二维码会话不存在或无权访问")
         cookies_info = qr_login_manager.get_session_cookies(session_id)
         
         if cookies_info:

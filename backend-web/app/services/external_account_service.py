@@ -60,7 +60,7 @@ class ExternalAccountService:
                 select(User).where(User.secret_key == secret_key.strip()).limit(1)
             )
         ).scalar_one_or_none()
-        if user is None or user.status == UserStatus.DELETED:
+        if user is None or user.status != UserStatus.ACTIVE:
             return None
         return user.id
 
@@ -68,7 +68,9 @@ class ExternalAccountService:
         """根据分销秘钥获取用户对象，未找到时返回 ``None``。"""
         return (
             await self.session.execute(
-                select(User).where(User.secret_key == secret_key.strip()).limit(1)
+                select(User).where(
+                    User.secret_key == secret_key.strip(), User.status == UserStatus.ACTIVE,
+                ).limit(1)
             )
         ).scalar_one_or_none()
 

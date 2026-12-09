@@ -7,7 +7,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db_session
+from app.api.deps import get_current_active_user, get_db_session
+from common.models.xy_account import XYAccount
+from common.utils.auth_scope import is_admin_user
 from common.models.confirm_receipt_message import ConfirmReceiptMessage
 from common.models.user import User
 from common.schemas.common import ApiResponse
@@ -39,9 +41,11 @@ class ConfirmReceiptMessageUpdate(BaseModel):
 async def get_confirm_receipt_message(
     account_id: str,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """获取账号的确认收货消息配置"""
+    if not await _get_owned_account(account_id, current_user, db):
+        raise HTTPException(status_code=404, detail="账号不存在或无权操作")
     result = await db.execute(
         select(ConfirmReceiptMessage).where(ConfirmReceiptMessage.account_id == account_id)
     )
@@ -62,9 +66,11 @@ async def update_confirm_receipt_message(
     account_id: str,
     data: ConfirmReceiptMessageUpdate,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """更新账号的确认收货消息配置"""
+    if not await _get_owned_account(account_id, current_user, db):
+        return ApiResponse(success=False, message="账号不存在或无权操作")
     result = await db.execute(
         select(ConfirmReceiptMessage).where(ConfirmReceiptMessage.account_id == account_id)
     )
@@ -96,9 +102,11 @@ async def upload_confirm_receipt_image(
     account_id: str,
     image: UploadFile = File(...),
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
 ):
     """上传确认收货消息图片"""
+    if not await _get_owned_account(account_id, current_user, db):
+        return ApiResponse(success=False, message="账号不存在或无权操作")
     try:
         _, filename, _ = await save_uploaded_image(
             image,
@@ -113,3 +121,15 @@ async def upload_confirm_receipt_image(
     image_url = f"/static/uploads/confirm_receipt/{filename}"
 
     return {"success": True, "image_url": image_url}
+
+
+async def _get_owned_account(
+    account_id: str,
+    current_user: User,
+    db: AsyncSession,
+) -> XYAccount | None:
+    """按当前用户权限解析账号，管理员可访问全部账号。"""
+    query = select(XYAccount).where(XYAccount.account_id == account_id)
+    if not is_admin_user(current_user):
+        query = query.where(XYAccount.owner_id == current_user.id)
+    return (await db.execute(query)).scalar_one_or_none()

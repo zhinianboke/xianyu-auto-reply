@@ -1,4 +1,4 @@
-"""余额充值下单、支付回调验签和幂等入账。"""
+"""支付下单、回调验签，以及按订单类型分流的幂等结算。"""
 from __future__ import annotations
 
 import logging
@@ -17,9 +17,14 @@ from app.services.payment_config_service import (
     CHANNEL_ZZCODE,
     PaymentConfigService,
 )
-from app.services.zzcode_service import TRADE_SUCCESS, ZzcodeOrderResultUnknownError, ZzcodeService
+from app.services.self_unblock_settlement import settle_unblock_notification
+from app.services.zzcode_service import (
+    TRADE_SUCCESS,
+    ZzcodeOrderResultUnknownError,
+    ZzcodeService,
+)
 from common.models.fund_flow import FundFlow
-from common.models.recharge_order import RechargeOrder
+from common.models.recharge_order import PAYMENT_ORDER_UNBLOCK, RechargeOrder
 from common.models.user_setting import UserSetting
 from common.utils.time_utils import get_beijing_now_naive
 
@@ -54,10 +59,15 @@ class PaymentCheckoutService:
             return await self._create_zzcode_order(user_id, order_no, amount_text, pay_type)
         return await self._create_alipay_order(user_id, order_no, amount_text)
 
-    async def _create_alipay_order(self, user_id: int, order_no: str, amount: str) -> dict[str, Any]:
+    async def _create_alipay_order(
+        self, user_id: int | None, order_no: str, amount: str, *,
+        extra: dict[str, Any] | None = None, subject: str = "余额充值",
+    ) -> dict[str, Any]:
         """创建支付宝当面付订单；先落库保证极速回调能够查到商户订单。"""
         try:
             alipay = AlipayService(await self.config.get_alipay_config())
+            if subject != "余额充值" and not alipay.config.get("notify_url"):
+                raise ValueError("请先配置支付宝异步通知地址")
         except ValueError as exc:
             logger.exception("支付宝配置错误: order_no=%s exception=%s", order_no, exc)
             return {"success": False, "code": 40001, "message": f"支付宝配置错误：{exc}", "data": None}
@@ -65,12 +75,14 @@ class PaymentCheckoutService:
             order_no=order_no, user_id=user_id, amount=amount, status="pending",
             channel=CHANNEL_ALIPAY, callback_merchant_id=alipay.config["app_id"],
             callback_verify_key=alipay.config["alipay_public_key"],
+            **(extra or {}),
         )
         self.session.add(order)
         await self.session.commit()
         result = await alipay.create_f2f_pay({
             "out_trade_no": order_no, "total_amount": amount,
-            "subject": f"余额充值 - {order_no}", "body": "用户余额充值", "timeout_express": "30m",
+            "subject": f"{subject} - {order_no}", "body": "用户余额充值" if subject == "余额充值" else subject,
+            "timeout_express": "30m",
         })
         order = await self._lock_order(order_no)
         if not order:
@@ -87,7 +99,10 @@ class PaymentCheckoutService:
         await self.session.commit()
         return {"success": True, "code": 200, "message": "支付订单创建成功", "data": self._payment_data(order)}
 
-    async def _create_zzcode_order(self, user_id: int, order_no: str, amount: str, requested_type: str | None) -> dict[str, Any]:
+    async def _create_zzcode_order(
+        self, user_id: int | None, order_no: str, amount: str, requested_type: str | None, *,
+        extra: dict[str, Any] | None = None, subject: str = "用户余额充值",
+    ) -> dict[str, Any]:
         """创建码支付订单；先落库保证极速回调能够查到商户订单。"""
         try:
             pay_type = await self.config.resolve_pay_type(requested_type)
@@ -98,20 +113,30 @@ class PaymentCheckoutService:
             order_no=order_no, user_id=user_id, amount=amount, status="pending",
             channel=CHANNEL_ZZCODE, pay_type=pay_type,
             callback_merchant_id=str(zzcode.config["pid"]), callback_verify_key=str(zzcode.config["key"]),
+            **(extra or {}),
         )
         self.session.add(order)
         await self.session.commit()
         try:
-            target = await zzcode.create_order(order_no, amount, "用户余额充值", pay_type)
+            target = await zzcode.create_order(order_no, amount, subject, pay_type)
         except ZzcodeOrderResultUnknownError as exc:
             order = await self._lock_order(order_no)
             if order and order.status == "paid":
                 return {"success": True, "code": 200, "message": "支付订单已完成", "data": self._payment_data(order)}
+            notified_trade_no = order.trade_no if order else None
+            if order and order.order_type == PAYMENT_ORDER_UNBLOCK:
+                # 下单结果未知和回调都先锁同一订单；总有一方能处理已验签的付款通知。
+                order.unblock_zzcode_checkout_unknown = True
+                await self.session.commit()
+                if notified_trade_no:
+                    settled = await self._settle_saved_zzcode_payment(order_no, notified_trade_no)
+                    if settled:
+                        return {"success": True, "code": 200, "message": "支付订单已完成", "data": self._payment_data(settled)}
             logger.error(
                 "码支付充值下单结果未知，保留待支付订单等待回调或人工核查: order_no=%s trade_no=%s exception=%s",
-                order_no, order.trade_no if order else None, exc,
+                order_no, notified_trade_no, exc,
             )
-            message = "支付已通知但无法确认最终金额，请联系管理员" if order and order.trade_no else str(exc)
+            message = "支付已通知但无法确认最终金额，请联系管理员" if notified_trade_no else str(exc)
             return {"success": False, "code": 40001, "message": message, "data": None}
         except ValueError as exc:
             order = await self._lock_order(order_no)
@@ -125,10 +150,14 @@ class PaymentCheckoutService:
             if order and order.trade_no:
                 return {"success": False, "code": 40001, "message": "支付已通知但无法确认最终金额，请联系管理员", "data": None}
             return {"success": False, "code": 40001, "message": str(exc), "data": None}
-        actual_amount = target.get("money") or amount
         order = await self._lock_order(order_no)
         if not order:
             return {"success": False, "code": 40001, "message": "支付订单不存在", "data": None}
+        actual_amount = target.get("money") or amount
+        is_unblock = order.order_type == PAYMENT_ORDER_UNBLOCK
+        if is_unblock and len(actual_amount) > 32:
+            logger.error("自助解封码支付应付金额超出存储范围: order_no=%s", order_no)
+            return {"success": False, "code": 40001, "message": "支付渠道返回的金额异常，请联系管理员", "data": None}
         if order.status in {"pending", "failed", "expired"}:
             order.amount = str(actual_amount)
             # 成功下单响应已经返回，此时订单最终应付金额已确定；即使上游未显式返回
@@ -144,12 +173,17 @@ class PaymentCheckoutService:
         saved_trade_no = str(order.trade_no or "") if order.status != "paid" else ""
         await self.session.commit()
         if saved_trade_no:
-            settled = await self._settle_saved_zzcode_recharge(order_no, saved_trade_no)
+            settled = await self._settle_saved_zzcode_payment(order_no, saved_trade_no)
             if settled:
                 return {"success": True, "code": 200, "message": "支付订单已完成", "data": self._payment_data(settled)}
-            return {"success": False, "code": 40001, "message": "支付已通知但余额入账失败，请联系管理员", "data": None}
+            message = (
+                "支付已通知但解封处理失败，请联系管理员" if is_unblock
+                else "支付已通知但余额入账失败，请联系管理员"
+            )
+            return {"success": False, "code": 40001, "message": message, "data": None}
         if order.status in {"failed", "expired"}:
-            return {"success": False, "code": 40001, "message": "支付订单已失效，请重新发起充值", "data": None}
+            action = "解封" if is_unblock else "充值"
+            return {"success": False, "code": 40001, "message": f"支付订单已失效，请重新发起{action}", "data": None}
         return {"success": True, "code": 200, "message": "支付订单创建成功", "data": self._payment_data(order)}
 
     async def handle_alipay_notify(self, values: dict[str, Any]) -> bool:
@@ -226,8 +260,8 @@ class PaymentCheckoutService:
             await self.session.commit()
         return True
 
-    async def _settle_notify(self, order_no: str, trade_no: str, paid_amount: str, channel: str, source: str, values: dict[str, Any]) -> bool:
-        """锁定订单、核对渠道及金额，然后按余额充值或广告付款分流。"""
+    async def _settle_notify(self, order_no: str, trade_no: str, paid_amount: str | None, channel: str, source: str, values: dict[str, Any]) -> bool:
+        """锁定订单、核对渠道和交易号，再分流；None 金额仅用于已验签通知的内部补偿。"""
         await lock_order_advertisement(self.session, order_no)
         order = await self._lock_order(order_no)
         if not order:
@@ -236,6 +270,8 @@ class PaymentCheckoutService:
         if order.channel != channel:
             logger.error("%s渠道与订单不匹配: order_no=%s order_channel=%s values=%s", source, order_no, order.channel, values)
             return False
+        if order.order_type == PAYMENT_ORDER_UNBLOCK:
+            return await settle_unblock_notification(self.session, order, trade_no, paid_amount, source)
         if channel == CHANNEL_ALIPAY:
             try:
                 received_amount = Decimal(paid_amount)
@@ -317,11 +353,11 @@ class PaymentCheckoutService:
             logger.error("%s充值入账失败: order_no=%s trade_no=%s exception=%s", source, order_no, trade_no, exc)
             return False
 
-    async def _settle_saved_zzcode_recharge(self, order_no: str, trade_no: str) -> RechargeOrder | None:
-        """下单响应落库后主动结算此前已验签、但早于下单响应到达的码支付通知。"""
+    async def _settle_saved_zzcode_payment(self, order_no: str, trade_no: str) -> RechargeOrder | None:
+        """下单结果落库后主动结算此前已验签、但早于下单结果到达的码支付通知。"""
         try:
             ok = await self._settle_notify(
-                order_no, trade_no, "", CHANNEL_ZZCODE, "码支付下单响应补偿",
+                order_no, trade_no, None, CHANNEL_ZZCODE, "码支付下单响应补偿",
                 {"out_trade_no": order_no, "trade_no": trade_no},
             )
             if not ok:

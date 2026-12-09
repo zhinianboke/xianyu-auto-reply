@@ -1,7 +1,7 @@
 /** 支付渠道、费用与提现设置 Tab。 */
 import { useEffect, useMemo, useState } from 'react'
 import { CreditCard, Eye, EyeOff, Mail, Percent, QrCode, Save } from 'lucide-react'
-import { ButtonLoading } from '@/components/common/Loading'
+import { ButtonLoading, Loading } from '@/components/common/Loading'
 import { PasswordInput } from '@/components/common/PasswordInput'
 import { getPaymentConfigOptions, type PaymentOption } from '@/api/payment'
 import type { PaymentChannel, SystemSettings } from '@/types'
@@ -118,7 +118,52 @@ function SecretTextarea({ label, value, visible, onToggle, onChange }: { label: 
 }
 
 interface CardProps { settings: SystemSettings | null; update: (key: string, value: unknown) => void; saving: boolean; onSave: () => void }
-function WithdrawCard({ settings, update, saving, onSave }: CardProps) { return <div className="vben-card"><div className="vben-card-header"><h2 className="vben-card-title"><Mail className="h-4 w-4" />提现配置</h2></div><div className="vben-card-body space-y-4"><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label="提现通知邮箱"><input type="email" value={String(settings?.['withdraw.notify_email'] || '')} onChange={(e) => update('withdraw.notify_email', e.target.value)} className="input-ios" /></Field><Field label="最低提现金额（元）"><input type="number" min="0" step="0.01" value={String(settings?.['withdraw.min_amount'] || '')} onChange={(e) => update('withdraw.min_amount', e.target.value)} className="input-ios" /></Field></div><SaveButton saving={saving} onClick={onSave} label="保存提现配置" /></div></div> }
+function WithdrawCard({ settings, update, saving, onSave }: CardProps) {
+  const unavailable = typeof settings?.['withdraw.disabled'] !== 'boolean'
+  return (
+    <div className="vben-card relative" aria-busy={saving}>
+      {saving && (
+        <div role="status" className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/80 dark:bg-slate-900/80">
+          <Loading text="正在保存提现配置…" />
+        </div>
+      )}
+      <div className="vben-card-header"><h2 className="vben-card-title"><Mail className="h-4 w-4" />提现设置</h2></div>
+      <div className="vben-card-body space-y-4">
+        {unavailable && (
+          <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">
+            未能读取提现设置，请刷新后重试。
+          </p>
+        )}
+        <fieldset className="space-y-4" disabled={saving || unavailable}>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <label htmlFor="withdraw-disabled" className="font-medium text-slate-900 dark:text-slate-100">禁止提现</label>
+              <p id="withdraw-disabled-description" className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                默认开启。开启并保存后，用户无法提交新的提现申请，已有结算记录不受影响。
+              </p>
+            </div>
+            <label className="switch-ios shrink-0">
+              <input
+                id="withdraw-disabled"
+                type="checkbox"
+                role="switch"
+                aria-describedby="withdraw-disabled-description"
+                checked={settings?.['withdraw.disabled'] !== false}
+                onChange={(event) => update('withdraw.disabled', event.target.checked)}
+              />
+              <span className="switch-slider" />
+            </label>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="提现通知邮箱"><input type="email" value={String(settings?.['withdraw.notify_email'] || '')} onChange={(e) => update('withdraw.notify_email', e.target.value)} className="input-ios" /></Field>
+            <Field label="最低提现金额（元）"><input type="number" min="0" step="0.01" value={String(settings?.['withdraw.min_amount'] || '')} onChange={(e) => update('withdraw.min_amount', e.target.value)} className="input-ios" /></Field>
+          </div>
+          <SaveButton saving={saving} onClick={onSave} label="保存提现配置" />
+        </fieldset>
+      </div>
+    </div>
+  )
+}
 function DistributionCard({ settings, update, saving, onSave }: CardProps) { return <div className="vben-card"><div className="vben-card-header"><h2 className="vben-card-title"><Percent className="h-4 w-4" />分销设置</h2></div><div className="vben-card-body space-y-4"><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label="手续费类型"><select value={String(settings?.['distribution.fee_type'] || 'fixed')} onChange={(e) => update('distribution.fee_type', e.target.value)} className="input-ios"><option value="fixed">固定金额（元）</option><option value="percent">按订单金额百分比（%）</option></select></Field><Field label="手续费"><input value={String(settings?.['distribution.fee_rate'] || '')} onChange={(e) => update('distribution.fee_rate', e.target.value)} className="input-ios" /></Field></div><SaveButton saving={saving} onClick={onSave} label="保存分销设置" /></div></div> }
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <div className="input-group"><label className="input-label">{label}</label>{children}</div> }
 function Hint({ children }: { children: React.ReactNode }) { return <p className="mt-1 text-xs text-slate-400">{children}</p> }

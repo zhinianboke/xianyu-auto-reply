@@ -17,10 +17,10 @@ from jose import JWTError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.security import decode_token
+from app.core.security import decode_access_token
+from app.services.login_session_service import load_login_session_user
 from common.db.session import async_session_maker
 from common.models import User, UserRole, UserStatus
-from common.schemas.auth import TokenPayload
 
 settings = get_settings()
 
@@ -44,18 +44,9 @@ async def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = TokenPayload(**decode_token(token))
+        payload = decode_access_token(token)
+        user = await load_login_session_user(session, payload)
     except (JWTError, ValueError):
-        raise credentials_exception
-    if payload.sub is None:
-        raise credentials_exception
-
-    # 查询用户
-    from sqlalchemy import select
-    result = await session.execute(select(User).where(User.id == int(payload.sub)))
-    user = result.scalar_one_or_none()
-    
-    if not user:
         raise credentials_exception
     return user
 

@@ -30,6 +30,7 @@ from common.models.shared_scan_worker import SharedScanWorker
 from common.models.user import User
 from common.schemas.common import ApiResponse
 from common.services.account_limit_service import AccountLimitExceededError
+from common.utils.auth_scope import is_admin_user
 
 router = APIRouter(prefix="/shared-scan", tags=["共享多人扫码登录"])
 
@@ -46,7 +47,7 @@ JOINED_VISITORS: Dict[str, str] = {}
 @router.post("/create")
 async def create_shared_session(
     request: Request,
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse:
     """
@@ -92,7 +93,7 @@ async def create_shared_session(
 @router.get("/list")
 async def list_shared_sessions(
     request: Request,
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse:
     """
@@ -103,11 +104,10 @@ async def list_shared_sessions(
     try:
         settings = get_settings()
         frontend_url = _get_frontend_public_url(request, settings)
-        result = await db.execute(
-            select(SharedScanSession)
-            .where(SharedScanSession.owner_id == current_user.id)
-            .order_by(SharedScanSession.created_at.desc())
-        )
+        query = select(SharedScanSession)
+        if not is_admin_user(current_user):
+            query = query.where(SharedScanSession.owner_id == current_user.id)
+        result = await db.execute(query.order_by(SharedScanSession.created_at.desc()))
         sessions = result.scalars().all()
 
         data = []
@@ -137,7 +137,7 @@ async def list_shared_sessions(
 @router.get("/status")
 async def get_session_status(
     session_id: str,
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse:
     """
@@ -146,7 +146,7 @@ async def get_session_status(
     返回该会话下每个兼职的扫码状态、账号ID等信息。
     """
     try:
-        session = await _get_session_with_permission(session_id, current_user.id, db)
+        session = await _get_session_with_permission(session_id, current_user, db)
         if not session:
             return ApiResponse(success=False, message="会话不存在或无权访问")
 
@@ -185,7 +185,7 @@ async def get_session_status(
 @router.delete("/{session_id}")
 async def delete_shared_session(
     session_id: str,
-    current_user: User = Depends(deps.get_current_active_user),
+    current_user: User = Depends(deps.get_current_admin_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse:
     """
@@ -194,7 +194,7 @@ async def delete_shared_session(
     同时删除该会话下的所有兼职记录，并清理内存中的映射。
     """
     try:
-        session = await _get_session_with_permission(session_id, current_user.id, db)
+        session = await _get_session_with_permission(session_id, current_user, db)
         if not session:
             return ApiResponse(success=False, message="会话不存在或无权访问")
 
@@ -361,17 +361,14 @@ async def get_worker_status(
 # ==================== 私有辅助函数 ====================
 
 async def _get_session_with_permission(
-    session_id: str, owner_id: int, db: AsyncSession
+    session_id: str, current_user: User, db: AsyncSession
 ) -> Optional[SharedScanSession]:
-    """获取会话并验证权限"""
-    result = await db.execute(
-        select(SharedScanSession).where(
-            SharedScanSession.session_id == session_id,
-            SharedScanSession.owner_id == owner_id,
-        )
-    )
+    """读取权限范围内的共享会话；管理员可跨用户，普通用户仅限本人。"""
+    query = select(SharedScanSession).where(SharedScanSession.session_id == session_id)
+    if not is_admin_user(current_user):
+        query = query.where(SharedScanSession.owner_id == current_user.id)
+    result = await db.execute(query)
     return result.scalar_one_or_none()
-
 
 async def _get_active_session(
     session_id: str, db: AsyncSession

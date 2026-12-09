@@ -34,7 +34,7 @@ from app.services.system_setting_service import SystemSettingService
 from app.services.websocket_client import websocket_client
 from common.db.session import async_session_maker
 from common.models.system_setting import SystemSetting
-from common.models.user import User
+from common.models.user import User, UserStatus
 from common.schemas.common import ApiResponse
 from common.utils.internal_auth import build_internal_auth_headers, is_internal_api_url
 
@@ -157,6 +157,8 @@ async def slider_solve(
     user = result.scalar_one_or_none()
     if not user:
         return ApiResponse(success=False, message="无效的秘钥")
+    if user.status != UserStatus.ACTIVE:
+        return ApiResponse(success=False, code=403, message="秘钥对应的用户已停用或不可用", data=None)
 
     url = (request.url or "").strip()
     if not url:

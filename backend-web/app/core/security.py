@@ -47,3 +47,11 @@ def create_refresh_token(
 def decode_token(token: str) -> Dict[str, Any]:
     """解析令牌（使用 backend-web 配置实例，密钥由数据库托管）"""
     return _common_security.decode_token(token, settings=get_settings())
+
+
+def decode_access_token(token: str) -> Dict[str, Any]:
+    """解析业务访问令牌，拒绝刷新令牌；兼容没有 type 字段的历史访问令牌。"""
+    payload = decode_token(token)
+    if payload.get("type", "access") != "access":
+        raise ValueError("访问令牌类型错误，请重新登录")
+    return payload

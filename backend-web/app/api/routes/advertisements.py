@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_active_user, get_current_admin_user, get_current_user, get_db_session
+from app.api.deps import get_current_active_user, get_current_admin_user, get_db_session
 from app.services.advertisement_payment_service import AdvertisementPaymentService
 from app.services.advertisement_service import AdvertisementService
 from common.models.user import User
@@ -27,7 +27,7 @@ async def get_ad_types(db: AsyncSession = Depends(get_db_session)) -> ApiRespons
 
 
 @router.get("/prices", response_model=ApiResponse)
-async def get_ad_prices(current_user: User = Depends(get_current_user),
+async def get_ad_prices(current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
     """查询四类广告的每月费用。"""
     return await AdvertisementService(db).get_prices()
@@ -73,7 +73,7 @@ async def update_ad_admin(ad_id: int, title: str, ad_type: str, content: str | N
 
 @router.get("", response_model=ApiResponse)
 async def get_my_ads(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-    current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
+    current_user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
     """分页查询当前用户自己的广告。"""
     return await AdvertisementService(db).list_ads(page, page_size, user_id=current_user.id)
 
@@ -81,7 +81,7 @@ async def get_my_ads(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1
 @router.post("", response_model=ApiResponse)
 async def create_ad(title: str, ad_type: str, months: int, content: str | None = None,
     link: str | None = None, image_url: str | None = None,
-    current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
+    current_user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
     """按所选类型费用创建当前用户的广告申请。"""
     return await AdvertisementService(db).save_application(current_user.id, title, ad_type, months,
         content=content, link=link, image_url=image_url)
@@ -90,14 +90,14 @@ async def create_ad(title: str, ad_type: str, months: int, content: str | None =
 @router.put("/{ad_id}", response_model=ApiResponse)
 async def update_my_ad(ad_id: int, title: str, ad_type: str, months: int, content: str | None = None,
     link: str | None = None, image_url: str | None = None,
-    current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
+    current_user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
     """修改当前用户尚未复核的广告申请并重新计算费用。"""
     return await AdvertisementService(db).save_application(current_user.id, title, ad_type, months,
         ad_id=ad_id, content=content, link=link, image_url=image_url)
 
 
 @router.delete("/{ad_id}", response_model=ApiResponse)
-async def delete_my_ad(ad_id: int, current_user: User = Depends(get_current_user),
+async def delete_my_ad(ad_id: int, current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
     """软删除当前用户自己的广告。"""
     return await AdvertisementService(db).delete(ad_id, current_user.id)

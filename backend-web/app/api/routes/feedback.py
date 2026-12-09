@@ -16,12 +16,14 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, desc, asc
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_current_admin_user, get_db_session
+from app.api.deps import get_current_active_user, get_current_admin_user, get_db_session
 from common.models.user import User, UserRole
 from common.models.feedback import Feedback, FeedbackType
 from common.models.feedback_message import FeedbackMessage
+from common.models.xy_account import XYAccount
 from common.schemas.common import ApiResponse
 from common.utils.text_utils import escape_xss
+from common.utils.auth_scope import resolve_owner_scope
 
 from common.utils.time_utils import get_beijing_now_naive, safe_isoformat
 from common.utils.pagination import execute_paginated_with_filters
@@ -30,16 +32,18 @@ router = APIRouter(tags=["feedback"])
 
 @router.get("/stats", response_model=ApiResponse)
 async def get_feedback_stats(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """获取反馈统计数据（总数、已解决、待解决）- 所有用户看到相同的全局统计"""
-    # 总数
-    total_query = select(func.count(Feedback.id))
+    """获取反馈统计；管理员查看全局，普通用户仅查看本人。"""
+    # 普通用户只能看到自己的统计，管理员才可查看全局统计。
+    owner_id, _ = resolve_owner_scope(current_user)
+    scope_filter = [] if owner_id is None else [Feedback.user_id == owner_id]
+    total_query = select(func.count(Feedback.id)).where(*scope_filter)
     total = (await db.execute(total_query)).scalar() or 0
     
     # 已解决数
-    resolved_query = select(func.count(Feedback.id)).where(Feedback.is_resolved == True)
+    resolved_query = select(func.count(Feedback.id)).where(*scope_filter, Feedback.is_resolved == 1)
     resolved = (await db.execute(resolved_query)).scalar() or 0
     
     # 待解决数
@@ -61,7 +65,7 @@ async def get_feedbacks(
     page_size: int = Query(20, ge=1, le=100),
     is_resolved: bool | None = None,
     feedback_type: str | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """获取反馈列表（普通用户只能看自己的，管理员可以看所有）"""
@@ -121,7 +125,7 @@ async def get_feedbacks(
 @router.get("/{feedback_id}", response_model=ApiResponse)
 async def get_feedback_detail(
     feedback_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """获取反馈详情（包含对话消息，按时间升序）"""
@@ -194,7 +198,7 @@ async def create_feedback(
     feedback_type: str,
     cookie_id: str | None = None,
     images: str | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """提交反馈，对内容进行XSS转义"""
@@ -213,6 +217,16 @@ async def create_feedback(
             images_list = []
     
     # XSS转义
+    if cookie_id:
+        cookie_id = cookie_id.strip()
+        owner_id, _ = resolve_owner_scope(current_user)
+        account_query = select(XYAccount).where(XYAccount.account_id == cookie_id)
+        if owner_id is not None:
+            account_query = account_query.where(XYAccount.owner_id == owner_id)
+        account = (await db.execute(account_query)).scalar_one_or_none()
+        if not account:
+            return ApiResponse(success=False, message="账号不存在或无权关联")
+
     feedback = Feedback(
         user_id=current_user.id,
         cookie_id=cookie_id,
@@ -233,7 +247,7 @@ async def create_feedback(
 async def reply_feedback(
     feedback_id: int,
     content: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """回复反馈（用户和管理员都可以回复），对内容进行XSS转义"""

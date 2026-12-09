@@ -1,12 +1,23 @@
-"""支付订单表关键字段与交易号唯一索引的启动自检。"""
+"""支付订单字段、充值待启用标记、唯一索引与数据字典的幂等启动自检。"""
 from __future__ import annotations
 
 from loguru import logger
 from sqlalchemy import text
 
+from common.db.idempotent_insert import insert_defaults
+from common.models.data_dictionary import XYDataDictionary
+from common.models.recharge_order import (
+    PAYMENT_ORDER_UNBLOCK,
+    SELF_UNBLOCK_RESULT_DICT,
+    UNBLOCK_ALREADY_ACTIVE,
+    UNBLOCK_ENABLED,
+    UNBLOCK_NOT_ALLOWED,
+    UNBLOCK_NOT_FOUND,
+)
+from common.utils.time_utils import get_beijing_now_naive
 
 _PAYMENT_COLUMNS = (
-    ("order_type", "VARCHAR(20) NOT NULL DEFAULT 'recharge' COMMENT '订单类型：recharge-余额充值，ad-广告申请付款'"),
+    ("order_type", "VARCHAR(20) NOT NULL DEFAULT 'recharge' COMMENT '订单类型：recharge-余额充值，ad-广告申请付款，unblock-自助解封'"),
     ("channel", "VARCHAR(16) NOT NULL DEFAULT 'alipay' COMMENT '支付渠道：alipay-支付宝当面付，zzcode-码支付'"),
     ("pay_type", "VARCHAR(16) DEFAULT NULL COMMENT '码支付子方式：alipay/wxpay/qqpay'"),
     ("zzcode_amount_confirmed", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '码支付订单金额是否已确认'"),
@@ -16,7 +27,31 @@ _PAYMENT_COLUMNS = (
     ("pay_url", "VARCHAR(1000) DEFAULT NULL COMMENT '支付跳转或协议链接'"),
     ("ad_id", "BIGINT DEFAULT NULL COMMENT '广告付款关联广告ID'"),
     ("ad_settled_at", "DATETIME DEFAULT NULL COMMENT '广告付款结算时间'"),
+    ("unblock_username", "VARCHAR(64) DEFAULT NULL COMMENT '自助解封提交的用户名'"),
+    ("unblock_email", "VARCHAR(255) DEFAULT NULL COMMENT '自助解封提交的邮箱'"),
+    ("unblock_token_hash", "VARCHAR(64) DEFAULT NULL COMMENT '自助解封查询凭证哈希'"),
+    ("unblock_result", "VARCHAR(32) DEFAULT NULL COMMENT '自助解封处理结果，来自数据字典'"),
+    ("unblock_requested_amount", "VARCHAR(32) DEFAULT NULL COMMENT '自助解封下单时的原始配置金额'"),
+    ("unblock_paid_amount", "VARCHAR(32) DEFAULT NULL COMMENT '早于下单响应的自助解封验签支付金额'"),
+    ("unblock_zzcode_checkout_unknown", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '自助解封码支付下单结果是否未知：1-未知，0-未标记'"),
 )
+
+
+async def _ensure_recharge_activation_pending(conn) -> None:
+    """添加充值待启用标记；旧账户保持原状态，不推断它们被停用的原因。"""
+    column = (await conn.execute(text(
+        "SELECT DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'xy_users' "
+        "AND COLUMN_NAME = 'recharge_activation_pending'"
+    ))).one_or_none()
+    if column is None:
+        await conn.execute(text(
+            "ALTER TABLE xy_users ADD COLUMN recharge_activation_pending TINYINT(1) NOT NULL DEFAULT 0 "
+            "COMMENT '是否因充值注册待付款启用：1-待启用，0-不适用'"
+        ))
+        logger.info("充值注册用户状态字段已补齐：xy_users.recharge_activation_pending")
+    elif tuple(column) != ("tinyint", "NO"):
+        raise RuntimeError("充值注册待启用字段结构异常，请联系管理员")
 
 
 async def ensure_payment_schema(conn) -> None:
@@ -45,6 +80,47 @@ async def ensure_payment_schema(conn) -> None:
                 f"ALTER TABLE xy_recharge_orders ADD COLUMN `{column_name}` {definition}"
             ))
             logger.info("支付订单字段已补齐：xy_recharge_orders.{}", column_name)
+
+    nullable = (await conn.execute(text(
+        "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'xy_recharge_orders' AND COLUMN_NAME = 'user_id'"
+    ))).scalar()
+    if nullable == "NO":
+        await conn.execute(text(
+            "ALTER TABLE xy_recharge_orders MODIFY COLUMN user_id BIGINT NULL "
+            "COMMENT '用户ID，自助解封匿名付款可为空'"
+        ))
+        logger.info("支付订单支持匿名自助解封：user_id 已允许为空，历史数据保留")
+    elif nullable != "YES":
+        raise RuntimeError("支付订单所属用户字段缺失，请联系管理员")
+    await _ensure_recharge_activation_pending(conn)
+    token_index = (await conn.execute(text(
+        "SELECT NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'xy_recharge_orders' "
+        "AND INDEX_NAME = 'uk_unblock_token_hash' ORDER BY SEQ_IN_INDEX"
+    ))).all()
+    if not token_index:
+        await conn.execute(text(
+            "ALTER TABLE xy_recharge_orders ADD UNIQUE KEY uk_unblock_token_hash (unblock_token_hash)"
+        ))
+        logger.info("自助解封查询凭证唯一索引已补齐")
+    elif [tuple(row) for row in token_index] != [(0, "unblock_token_hash")]:
+        raise RuntimeError("自助解封查询凭证唯一索引结构异常，请联系管理员")
+    now = get_beijing_now_naive()
+    for dict_type, entries in {
+        "payment_order_type": {"recharge": "余额充值", "ad": "广告付款", PAYMENT_ORDER_UNBLOCK: "自助解封"},
+        SELF_UNBLOCK_RESULT_DICT: {
+            UNBLOCK_ENABLED: "用户已解封",
+            UNBLOCK_ALREADY_ACTIVE: "用户已经启用",
+            UNBLOCK_NOT_FOUND: "未找到对应用户",
+            UNBLOCK_NOT_ALLOWED: "该账号不属于充值待启用状态",
+        },
+    }.items():
+        for sort_order, (value, label) in enumerate(entries.items()):
+            await insert_defaults(conn, XYDataDictionary.__table__, {
+                "dict_type": dict_type, "dict_value": value, "dict_label": label,
+                "sort_order": sort_order, "enabled": True, "created_at": now, "updated_at": now,
+            }, ("dict_type", "dict_value"))
 
     index_rows = (await conn.execute(text(
         "SELECT NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS "

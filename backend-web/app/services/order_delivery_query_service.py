@@ -64,7 +64,7 @@ class OrderDeliveryQueryService:
             user = user_result.scalar_one_or_none()
             if not user:
                 return False, "秘钥无效或不存在", None
-            if user.status == UserStatus.DELETED:
+            if user.status != UserStatus.ACTIVE:
                 return False, "秘钥对应的用户不可用", None
 
             # 3. 校验订单是否存在，并校验归属

@@ -15,6 +15,7 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from app.core.config import get_settings
+from app.core.face_screenshot_response import protected_face_screenshot_response
 from common.utils.local_image_upload import ImageUploadError, sniff_image_ext
 
 STATIC_ROOT = Path(get_settings().static_dir).resolve()
@@ -111,6 +112,20 @@ class QrcodeStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope: Scope) -> Response:
         """使用 Starlette 归一化后的路径处理二维码链接，其他文件沿用原响应。"""
         parts = Path(normcase(path)).parts
+        original_parts = Path(path).parts
+        # 私密截图及路径变体必须先保护，不能落入普通 StaticFiles 响应。
+        if tuple(part.casefold() for part in parts[:2]) == ("uploads", "face"):
+            filename = original_parts[2] if len(original_parts) == 3 else ""
+            return await protected_face_screenshot_response(filename, scope)
+        # 私密文件的常见别名不能落入普通静态响应。
+        if any(part.casefold().startswith("face_verify_") for part in parts):
+            return Response(status_code=404, headers=NO_STORE)
+        full_path, _ = await run_in_threadpool(self.lookup_path, path)
+        if full_path:
+            resolved = Path(full_path).resolve()
+            for directory in self.all_directories:
+                if resolved.is_relative_to((Path(directory) / "uploads" / "face").resolve()):
+                    return Response(status_code=404, headers=NO_STORE)
         if parts[:2] == ("qrcode", ".current"):
             return Response(status_code=404, headers=NO_STORE)
         kind = _ALIASES.get(parts[1]) if len(parts) == 2 and parts[0] == "qrcode" else None

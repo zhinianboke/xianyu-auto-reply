@@ -149,6 +149,9 @@ class ImTransportMixin:
             是否已具备可用连接（已由其它请求完成重连时也返回 True）
         """
         async with self._reconnect_lock:
+            # 已停止的客户端可能仍被旧 HTTP 请求持有，不允许重建游离于管理器的连接。
+            if not self.reconnect_enabled:
+                return False
             # 已有其它并发请求完成重连：直接复用新连接，不重复断连
             if self._conn_generation != seen_generation:
                 logger.info(f"【{self.account_id}】IM 连接已被其它请求重建，直接复用")
@@ -225,6 +228,7 @@ class ImTransportMixin:
 
     async def _recv_loop(self):
         """后台消息接收循环"""
+        unexpected_disconnect = True
         try:
             async for ws_msg in self._ws:
                 if ws_msg.type == aiohttp.WSMsgType.TEXT:
@@ -245,10 +249,22 @@ class ImTransportMixin:
                     logger.warning(f"【{self.account_id}】WebSocket连接已关闭")
                     self._connected = False
         except asyncio.CancelledError:
-            pass
+            unexpected_disconnect = False
         except Exception as e:
             logger.error(f"【{self.account_id}】消息接收异常: {e}")
             self._connected = False
+        finally:
+            if unexpected_disconnect:
+                self._connected = False
+                self._registered = False
+                for future in list(self._pending.values()):
+                    if not future.done():
+                        future.set_exception(Exception("连接已断开"))
+                if self.on_disconnect is not None:
+                    try:
+                        await self.on_disconnect()
+                    except Exception:
+                        logger.exception(f"【{self.account_id}】通知聊天订阅离线失败")
 
     def add_push_callback(self, callback):
         """注册推送消息回调（用于向前端转发实时消息）

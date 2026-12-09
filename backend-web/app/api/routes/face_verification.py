@@ -15,13 +15,14 @@ from pathlib import Path
 import os
 
 from app.api.deps import get_db_session as get_db, get_current_active_user
+from app.services.face_screenshot_access import list_face_screenshots, sign_face_screenshot_url, validate_face_account_id
 from common.models import User, UserRole
 from common.models.message_notification import MessageNotification as Notification
 from common.models.xy_account import XYAccount as Cookie
 from common.schemas.common import ApiResponse
 from loguru import logger
 
-from common.utils.time_utils import safe_isoformat
+from common.utils.time_utils import BEIJING_TZ, safe_isoformat
 from common.utils.date_filters import date_range_conditions
 router = APIRouter(prefix="/face-verification", tags=["人脸验证管理"])
 
@@ -325,6 +326,7 @@ async def get_face_verification_screenshot(
         ApiResponse: 包含截图信息
     """
     try:
+        validate_face_account_id(account_id)
         # 查询账号信息
         account_result = await db.execute(
             select(Cookie).where(Cookie.account_id == account_id)
@@ -346,14 +348,8 @@ async def get_face_verification_screenshot(
                 data=None
             )
         
-        # 查找截图文件 - 使用统一的静态文件根目录（兼容Docker共享卷）
-        from app.core.paths import STATIC_ROOT
-        screenshot_dir = STATIC_ROOT / "uploads" / "face"
-        
-        # 查找该账号的所有截图（可能有多个带时间戳的）
-        import glob
-        pattern = str(screenshot_dir / f"face_verify_{account_id}_*.jpg")
-        screenshot_files = glob.glob(pattern)
+        # 完整账号标识精确匹配，不能把同前缀的其他账号算入当前账号。
+        screenshot_files = list_face_screenshots(account_id)
         
         if not screenshot_files:
             return ApiResponse(
@@ -370,13 +366,15 @@ async def get_face_verification_screenshot(
         # 获取文件信息
         file_stat = screenshot_path.stat()
         created_time = file_stat.st_ctime
-        created_time_dt = datetime.fromtimestamp(created_time)
+        created_time_dt = datetime.fromtimestamp(created_time, BEIJING_TZ)
         
         # 构建返回数据
         screenshot_data = {
             "filename": screenshot_filename,
             "account_id": account_id,
-            "path": f"/static/uploads/face/{screenshot_filename}",
+            "path": sign_face_screenshot_url(
+                f"/static/uploads/face/{screenshot_filename}", current_user, account_id, account_pk=account.id,
+            ),
             "size": file_stat.st_size,
             "created_time": created_time,
             "created_time_str": created_time_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -416,6 +414,7 @@ async def delete_face_verification_screenshot(
         ApiResponse: 删除结果
     """
     try:
+        validate_face_account_id(account_id)
         # 查询账号信息
         account_result = await db.execute(
             select(Cookie).where(Cookie.account_id == account_id)
@@ -437,14 +436,7 @@ async def delete_face_verification_screenshot(
                 data=None
             )
         
-        # 查找并删除截图文件 - 使用统一的静态文件根目录（兼容Docker共享卷）
-        from app.core.paths import STATIC_ROOT
-        screenshot_dir = STATIC_ROOT / "uploads" / "face"
-        
-        # 查找该账号的所有截图
-        import glob
-        pattern = str(screenshot_dir / f"face_verify_{account_id}_*.jpg")
-        screenshot_files = glob.glob(pattern)
+        screenshot_files = list_face_screenshots(account_id)
         
         deleted_count = 0
         for screenshot_file in screenshot_files:
@@ -454,6 +446,10 @@ async def delete_face_verification_screenshot(
                 logger.info(f"已删除人脸验证截图: {screenshot_file}")
             except Exception as e:
                 logger.error(f"删除截图文件失败: {screenshot_file}, 错误: {str(e)}")
+                return ApiResponse(
+                    success=False, code=50001, message="截图删除失败，请稍后重试",
+                    data={"deleted_count": deleted_count},
+                )
         
         return ApiResponse(
             success=True,

@@ -180,7 +180,7 @@ export function Register() {
       })
 
       if (result.success) {
-        addToast({ type: 'success', message: '注册成功，请登录' })
+        addToast({ type: 'success', message: result.message || '注册成功，请登录' })
         navigate('/login')
       } else {
         addToast({ type: 'error', message: result.message || '注册失败' })

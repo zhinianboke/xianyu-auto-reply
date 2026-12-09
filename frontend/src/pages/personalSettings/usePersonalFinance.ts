@@ -1,8 +1,9 @@
 /** 个人设置资金操作状态：收款码上传、提现及结算查询。 */
 import { useState, useRef } from 'react'
 import { uploadPaymentQrcode } from '@/api/settings'
-import { createWithdraw, getSettlementRecords, type SettlementRecord } from '@/api/payment'
+import { createWithdraw, getSettlementRecords, getWithdrawOptions, type SettlementRecord } from '@/api/payment'
 import { useUIStore } from '@/store/uiStore'
+import { getApiErrorMessage } from '@/utils/apiError'
 import type { usePersonalSettingsData } from './usePersonalSettingsData'
 
 export function usePersonalFinance(settings: ReturnType<typeof usePersonalSettingsData>) {
@@ -16,6 +17,8 @@ export function usePersonalFinance(settings: ReturnType<typeof usePersonalSettin
   const [settlementTotal, setSettlementTotal] = useState(0)
   const [settlementTotalPages, setSettlementTotalPages] = useState(0)
   const [withdrawing, setWithdrawing] = useState(false)
+  const [checkingWithdrawal, setCheckingWithdrawal] = useState(false)
+  const withdrawalCheckRef = useRef(false)
   const [showWithdrawModal, setShowWithdrawModal] = useState(false)
   const [withdrawAmount, setWithdrawAmount] = useState('')
   const [withdrawMinAmount, setWithdrawMinAmount] = useState('')  // 最低提现金额
@@ -67,6 +70,32 @@ export function usePersonalFinance(settings: ReturnType<typeof usePersonalSettin
       setUploadingQrcode(false)
       e.target.value = ''
     }
+  }
+
+  /** 点击提现时先检查当前系统限制，再检查收款码并打开弹窗。 */
+  const openWithdrawModal = () => {
+    // 同步拦截连续触发，避免状态尚未渲染时发出多个预检并由旧响应覆盖结果。
+    if (withdrawalCheckRef.current || withdrawing || showWithdrawModal) return
+    withdrawalCheckRef.current = true
+    setCheckingWithdrawal(true)
+    void getWithdrawOptions().then((result) => {
+      if (!result.success || !result.data) {
+        addToast({ type: 'warning', message: result.message || '读取提现设置失败，请稍后重试' })
+        return
+      }
+      if (!paymentQrcode) {
+        addToast({ type: 'warning', message: '请先上传收款码' })
+        return
+      }
+      setWithdrawMinAmount(result.data.min_amount)
+      setWithdrawAmount('')
+      setShowWithdrawModal(true)
+    }, (error: unknown) => {
+      addToast({ type: 'error', message: getApiErrorMessage(error, '读取提现设置失败，请稍后重试') })
+    }).finally(() => {
+      withdrawalCheckRef.current = false
+      setCheckingWithdrawal(false)
+    })
   }
 
   const handleWithdraw = async () => {
@@ -145,12 +174,12 @@ export function usePersonalFinance(settings: ReturnType<typeof usePersonalSettin
     settlementTotal,
     settlementTotalPages,
     withdrawing,
+    checkingWithdrawal,
     showWithdrawModal,
     setShowWithdrawModal,
     withdrawAmount,
     setWithdrawAmount,
     withdrawMinAmount,
-    setWithdrawMinAmount,
     showQrcodeModal,
     setShowQrcodeModal,
     uploadingQrcode,
@@ -158,6 +187,7 @@ export function usePersonalFinance(settings: ReturnType<typeof usePersonalSettin
     loadSettlementRecords,
     handleUploadQrcode,
     handleWithdraw,
+    openWithdrawModal,
     openSettlementModal
   }
 }

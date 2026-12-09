@@ -7,7 +7,7 @@
  */
 import { Link, useLocation } from 'react-router-dom'
 import { useState, useEffect } from 'react'
-import { Home, Key, RefreshCw, Monitor, Menu, X, MessageSquare, Code2, Sun, Moon, Info, LogIn, Terminal } from 'lucide-react'
+import { Home, Key, RefreshCw, Monitor, Menu, X, MessageSquare, Code2, Sun, Moon, Info, LogIn, Terminal, Unlock } from 'lucide-react'
 import { getDefaultLoginBrandingSettings, LOGIN_BRANDING_UPDATED_EVENT } from '@/api/settings'
 import { getLoginBrandingSettings } from '@/api/auth'
 import type { LoginBrandingSettings } from '@/types'
@@ -22,6 +22,7 @@ const isOnlineEnv = () => {
 /** 导航菜单项定义 */
 const NAV_ITEMS = [
   { path: '/', label: '首页', icon: Home, hideOnLocal: false },
+  { path: '/self-unblock', label: '自助解封', icon: Unlock, hideOnLocal: false },
   { path: '/online-install', label: '在线安装', icon: Terminal, hideOnLocal: false },
   { path: '/get-activation', label: '获取激活码', icon: Key, hideOnLocal: true },
   { path: '/renew-activation', label: '激活码续期', icon: RefreshCw, hideOnLocal: true },

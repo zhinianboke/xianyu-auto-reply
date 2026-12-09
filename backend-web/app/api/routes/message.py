@@ -4,9 +4,16 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_db_session
+from common.models.user import User, UserStatus
+from common.models.xy_account import XYAccount
+from common.utils.auth_scope import is_admin_user
 
 router = APIRouter(tags=["消息"])
 
@@ -30,18 +37,26 @@ class SendMessageResponse(BaseModel):
 
 # ==================== 工具函数 ====================
 
-# API秘钥（从配置读取）
-def get_api_secret_key() -> str:
-    """获取API密钥"""
-    from app.core.config import get_settings
-    settings = get_settings()
-    # 优先从环境变量读取，否则使用默认值
-    return getattr(settings, 'api_secret_key', 'xianyu_api_secret_2024')
-
-
-def verify_api_key(api_key: str) -> bool:
-    """验证API秘钥"""
-    return api_key == get_api_secret_key()
+async def _resolve_message_account(
+    api_key: str,
+    account_id: str,
+    db: AsyncSession,
+) -> XYAccount | None:
+    """校验用户分销秘钥及活跃状态，再限定目标账号归属。"""
+    user = (
+        await db.execute(
+            select(User).where(
+                User.secret_key == api_key,
+                User.status == UserStatus.ACTIVE,
+            )
+        )
+    ).scalar_one_or_none()
+    if user is None:
+        return None
+    query = select(XYAccount).where(XYAccount.account_id == account_id)
+    if not is_admin_user(user):
+        query = query.where(XYAccount.owner_id == user.id)
+    return (await db.execute(query)).scalar_one_or_none()
 
 
 def clean_param(param_str: str) -> str:
@@ -54,7 +69,10 @@ def clean_param(param_str: str) -> str:
 # ==================== 路由 ====================
 
 @router.post("/send", response_model=SendMessageResponse)
-async def send_message(request: SendMessageRequest):
+async def send_message(
+    request: SendMessageRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
     """
     发送消息API接口（使用秘钥验证）
     
@@ -68,20 +86,12 @@ async def send_message(request: SendMessageRequest):
         cleaned_to_user_id = clean_param(request.to_user_id)
         cleaned_message = clean_param(request.message)
         
-        # 验证API秘钥
+        # 验证API秘钥；秘钥必须是用户分销秘钥，不接受固定默认值。
         if not cleaned_api_key:
             logger.warning("API秘钥为空")
             return SendMessageResponse(
                 success=False,
                 message="API秘钥不能为空"
-            )
-        
-        # 验证秘钥
-        if not verify_api_key(cleaned_api_key):
-            logger.warning(f"API秘钥验证失败: {cleaned_api_key}")
-            return SendMessageResponse(
-                success=False,
-                message="API秘钥验证失败"
             )
         
         # 验证必需参数
@@ -99,6 +109,14 @@ async def send_message(request: SendMessageRequest):
                     success=False,
                     message=f"参数 {param_name} 不能为空"
                 )
+
+        account = await _resolve_message_account(
+            cleaned_api_key,
+            cleaned_cookie_id,
+            db,
+        )
+        if account is None:
+            return SendMessageResponse(success=False, message="账号不存在或无权操作")
         
         # 通过WebSocket服务发送消息
         from app.services.websocket_client import websocket_client

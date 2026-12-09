@@ -36,6 +36,7 @@ import type {
   ThemeFontFamily,
   ThemeFontSettings,
 } from '@/types'
+import { AgentSettingsTab } from './AgentSettingsTab'
 import { AppearanceSettingsTab } from './AppearanceSettingsTab'
 import { BasicSettingsTab } from './BasicSettingsTab'
 import { ContactSettingsTab } from './ContactSettingsTab'
@@ -207,6 +208,13 @@ export function Settings() {
         onAdPriceSave={(payload) => void actions.saveAdPrices(payload)}
         onWithdrawSave={() => void actions.saveWithdraw()}
         onDistributionSave={() => void actions.saveDistribution()}
+      />}
+
+      {activeTab === 'agent' && <AgentSettingsTab
+        enabled={settings?.['distribution.pickup_link_enabled']}
+        saving={actions.saving('agentPickup')}
+        onChange={(enabled) => setSettings((current) => current ? { ...current, 'distribution.pickup_link_enabled': enabled } : null)}
+        onSave={() => void actions.saveAgentPickup()}
       />}
 
       {activeTab === 'user' && <UserNetworkSettingsTab

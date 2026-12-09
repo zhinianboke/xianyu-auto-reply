@@ -63,4 +63,5 @@ class VerifyResponse(BaseModel):
     username: Optional[str] = None
     is_admin: Optional[bool] = None
     account_limit: Optional[int] = None
+    message: Optional[str] = None
 

@@ -7,24 +7,29 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import PlainTextResponse
+from loguru import logger
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
 from app.core.config import get_settings
 from common.models.dock_record import DockRecord
-from common.models.user import User
+from common.models.user import User, UserStatus
 from common.schemas.common import ApiResponse
 from common.utils.auth_scope import resolve_owner_scope
 from common.utils.security import generate_secret_key as _generate_secret_key
+from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
 from app.services.card_service import CardService
 from app.services.dock_record_service import DockRecordService
+from app.services.dock_lock_guard import require_supplier_unbind_allowed
 from app.services.fund_flow_service import FundFlowService
 from app.services.order_delivery_query_service import OrderDeliveryQueryService
 from app.services.pickup_service import PickupService
+from app.services.pickup_source_binding import get_pickup_link_binding_error
 
 from common.utils.time_utils import safe_isoformat
 router = APIRouter(tags=["分销管理"])
@@ -118,13 +123,16 @@ async def create_dock_record(
     service: DockRecordService = Depends(get_dock_record_service),
 ) -> ApiResponse:
     """创建对接记录"""
-    record_id = await service.create_dock_record(
-        user_id=current_user.id,
-        card_id=data.card_id,
-        dock_name=data.dock_name,
-        markup_amount=data.markup_amount,
-        remark=data.remark,
-    )
+    try:
+        record_id = await service.create_dock_record(
+            user_id=current_user.id,
+            card_id=data.card_id,
+            dock_name=data.dock_name,
+            markup_amount=data.markup_amount,
+            remark=data.remark,
+        )
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc), data=None)
     return ApiResponse(success=True, message="对接成功", data={"id": record_id})
 
 
@@ -167,7 +175,10 @@ async def delete_dock_record(
 ) -> ApiResponse:
     """删除对接记录"""
     _, is_admin = resolve_owner_scope(current_user)
-    success = await service.delete_dock_record(record_id, current_user.id, is_admin=is_admin)
+    try:
+        success = await service.delete_dock_record(record_id, current_user.id, is_admin=is_admin)
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
     if not success:
         return ApiResponse(success=False, message="对接记录不存在或无权限")
     return ApiResponse(success=True, message="删除成功")
@@ -204,6 +215,7 @@ async def get_dock_records(
 async def get_pickup_url(
     record_id: int,
     request: Request,
+    response: Response,
     current_user: User = Depends(deps.get_current_active_user),
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
@@ -216,6 +228,14 @@ async def get_pickup_url(
     注意：提货校验以"对接记录归属人"的秘钥为准，因此管理员代为获取时，
     使用并按需生成该记录归属人的提货秘钥，保证生成的链接可正常提货。
     """
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        if not await is_agent_pickup_enabled(session):
+            return ApiResponse(success=False, message=AGENT_PICKUP_DISABLED_MESSAGE)
+    except SQLAlchemyError as exc:
+        logger.opt(exception=exc).error("读取代理提货链接开关失败：dock_id={}", record_id)
+        return ApiResponse(success=False, code=50001, message="读取代理提货设置失败，请稍后重试")
+
     # 校验对接记录归属（管理员不限制归属）
     _, is_admin = resolve_owner_scope(current_user)
     record = await session.get(DockRecord, record_id)
@@ -231,6 +251,12 @@ async def get_pickup_url(
         key_owner = await session.get(User, record.user_id)
         if not key_owner:
             return ApiResponse(success=False, message="对接记录归属用户不存在")
+    if key_owner.status != UserStatus.ACTIVE:
+        return ApiResponse(success=False, message="对接记录归属账号已停用")
+
+    binding_error = await get_pickup_link_binding_error(session, record)
+    if binding_error:
+        return ApiResponse(success=False, message=binding_error)
 
     # 获取或生成提货秘钥
     if not key_owner.secret_key:
@@ -271,7 +297,7 @@ async def pickup(
     """
     service = PickupService(session)
     result = await service.pickup(key.strip(), dock_id)
-    return PlainTextResponse(content=result.content, status_code=200)
+    return PlainTextResponse(content=result.content, status_code=200, headers={"Cache-Control": "no-store"})
 
 
 # ========== 订单发货内容查询（公开接口，免认证，支持 GET/POST） ==========
@@ -640,6 +666,10 @@ async def unbind_dock_code(
         return ApiResponse(success=False, message="绑定记录不存在")
 
     target_user_id = binding.target_user_id
+    try:
+        await require_supplier_unbind_allowed(session, target_user_id, dealer_id=current_user.id)
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
 
     # 查出当前用户对接该供应商卡券的所有一级对接记录ID
     level1_ids_stmt = (
@@ -650,6 +680,7 @@ async def unbind_dock_code(
             DockRecord.level == 1,
             Card.user_id == target_user_id,
         )
+        .with_for_update()
     )
     level1_result = await session.execute(level1_ids_stmt)
     level1_ids = [row[0] for row in level1_result.all()]
@@ -1066,6 +1097,10 @@ async def remove_bound_user(
         return ApiResponse(success=False, message="记录不存在")
 
     distributor_user_id = binding.user_id
+    try:
+        await require_supplier_unbind_allowed(session, current_user.id, dealer_id=distributor_user_id)
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
 
     # 查出该分销商对接当前供应商卡券的所有一级对接记录ID
     level1_ids_stmt = (
@@ -1076,6 +1111,7 @@ async def remove_bound_user(
             DockRecord.level == 1,
             Card.user_id == current_user.id,
         )
+        .with_for_update()
     )
     level1_result = await session.execute(level1_ids_stmt)
     level1_ids = [row[0] for row in level1_result.all()]

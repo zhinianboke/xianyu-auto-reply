@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -158,6 +158,17 @@ async def get_recharge_status(
     if not result:
         return {"success": False, "code": 40001, "message": "充值订单不存在", "data": None}
     return {"success": True, "code": 200, "message": "查询成功", "data": result}
+
+
+@router.get("/withdraw/options", response_model=ApiResponse)
+async def get_withdraw_options(
+    response: Response,
+    current_user: User = Depends(deps.get_current_active_user),
+    session: AsyncSession = Depends(deps.get_db_session),
+) -> Dict[str, Any]:
+    """点击提现时读取当前限制，不缓存开关状态。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await SettlementService(session).get_withdraw_options()
 
 
 @router.post("/withdraw", response_model=ApiResponse)

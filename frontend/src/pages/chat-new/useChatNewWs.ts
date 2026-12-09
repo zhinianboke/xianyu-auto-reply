@@ -13,12 +13,19 @@ const HEARTBEAT_INTERVAL = 20000
 const RECONNECT_DELAY = 3000
 /** 连续离线时的重试间隔上限（毫秒） */
 const MAX_RECONNECT_DELAY = 30000
+/** 应用心跳超时与上游 IM 恢复等待上限，不能用聊天消息静默作为断线判据。 */
+const HEARTBEAT_TIMEOUT = 60000
+const SUBSCRIPTION_TIMEOUT = 100000
 
 /** 单个账号的 WebSocket 连接状态 */
 interface WsConnection {
   ws: WebSocket
   heartbeat: ReturnType<typeof setInterval> | null
   reconnect: ReturnType<typeof setTimeout> | null
+  deadline: ReturnType<typeof setTimeout> | null
+  lastActive: number
+  confirmed: boolean
+  ended: boolean
   closed: boolean
 }
 
@@ -30,7 +37,7 @@ interface UseChatNewWsOptions {
   /** WebSocket 连接成功时的回调（包含首次建连和重连） */
   onConnected?: (accountId: string, isReconnect: boolean) => void
   /** WebSocket 断连时的回调 */
-  onDisconnect?: (accountId: string) => void
+  onDisconnect?: (accountId: string, closeCode?: number) => void
 }
 
 /**
@@ -57,6 +64,7 @@ export function useChatNewWs({ accountIds, onNewMessage, onConnected, onDisconne
     conn.closed = true
     if (conn.heartbeat) clearInterval(conn.heartbeat)
     if (conn.reconnect) clearTimeout(conn.reconnect)
+    if (conn.deadline) clearTimeout(conn.deadline)
     conn.ws.onopen = null
     conn.ws.onmessage = null
     conn.ws.onerror = null
@@ -72,11 +80,43 @@ export function useChatNewWs({ accountIds, onNewMessage, onConnected, onDisconne
     cleanupAccount(aid)
 
     const ws = createChatNewWebSocket(aid)
-    const conn: WsConnection = { ws, heartbeat: null, reconnect: null, closed: false }
+    const conn: WsConnection = { ws, heartbeat: null, reconnect: null, deadline: null,
+      lastActive: Date.now(), confirmed: false, ended: false, closed: false }
     connectionsRef.current.set(aid, conn)
 
+    // 超时主动进入重连，不依赖半开 TCP 连接迟迟不返回的浏览器 close 事件。
+    const finish = (code: number) => {
+      if (conn.closed || conn.ended || connectionsRef.current.get(aid) !== conn) return
+      conn.ended = true
+      if (conn.heartbeat) clearInterval(conn.heartbeat)
+      if (conn.deadline) clearTimeout(conn.deadline)
+      conn.heartbeat = null
+      conn.deadline = null
+      onDisconnectRef.current?.(aid, code)
+      if (code === 4401 || code === 4403 || code === 4405) {
+        conn.closed = true
+        return
+      }
+      const retryDelay = Math.min(RECONNECT_DELAY * 2 ** retryAttempt, MAX_RECONNECT_DELAY)
+      conn.reconnect = setTimeout(() => {
+        if (!conn.closed) connectAccount(aid, true, Math.min(retryAttempt + 1, 4))
+      }, retryDelay)
+    }
+    const expire = () => {
+      finish(1006)
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close()
+    }
+    conn.deadline = setTimeout(expire, SUBSCRIPTION_TIMEOUT)
+
     ws.onopen = () => {
+      if (conn.ended || conn.closed) return
+      conn.lastActive = Date.now()
       conn.heartbeat = setInterval(() => {
+        if (conn.ended || conn.closed) return
+        if (conn.confirmed && Date.now() - conn.lastActive >= HEARTBEAT_TIMEOUT) {
+          expire()
+          return
+        }
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'ping' }))
         }
@@ -84,13 +124,18 @@ export function useChatNewWs({ accountIds, onNewMessage, onConnected, onDisconne
     }
 
     ws.onmessage = (event) => {
+      if (conn.ended || conn.closed) return
       try {
         const data: WsPushMessage = JSON.parse(event.data)
+        conn.lastActive = Date.now()
         if (data.event === 'new_message' && data.cid && data.message) {
           onNewMessageRef.current(aid, data.cid, data.message)
         } else if (data.event === 'connected') {
           // 只有 IM 订阅确认成功才重置退避；握手成功后仍可能收到 4404。
           retryAttempt = 0
+          conn.confirmed = true
+          if (conn.deadline) clearTimeout(conn.deadline)
+          conn.deadline = null
           onConnectedRef.current?.(aid, isReconnect)
         }
       } catch {
@@ -98,31 +143,36 @@ export function useChatNewWs({ accountIds, onNewMessage, onConnected, onDisconne
       }
     }
 
-    ws.onerror = () => {}
-
-    ws.onclose = (event) => {
-      if (conn.heartbeat) {
-        clearInterval(conn.heartbeat)
-        conn.heartbeat = null
-      }
-      if (!conn.closed && onDisconnectRef.current) {
-        onDisconnectRef.current(aid)
-      }
-      // 鉴权失败（4401 未认证 / 4403 无权限）为终止性关闭，不再重连，避免请求风暴
-      const isAuthFailure = event.code === 4401 || event.code === 4403
-      if (isAuthFailure) {
-        conn.closed = true
-        return
-      }
-      // 临时离线保留订阅并退避重连；主动断开或卸载时由 cleanupAccount 取消。
-      if (!conn.closed) {
-        const retryDelay = Math.min(RECONNECT_DELAY * 2 ** retryAttempt, MAX_RECONNECT_DELAY)
-        conn.reconnect = setTimeout(() => {
-          if (!conn.closed) connectAccount(aid, true, Math.min(retryAttempt + 1, 4))
-        }, retryDelay)
+    // error 不携带关闭码，先等 close，避免把随后到达的鉴权拒绝误判成可重试断线。
+    ws.onerror = () => {
+      if (!conn.ended && !conn.closed && !conn.deadline) {
+        conn.deadline = setTimeout(expire, HEARTBEAT_TIMEOUT)
       }
     }
+    ws.onclose = (event) => finish(event.code)
   }, [cleanupAccount])
+
+  // 休眠/网络恢复时探测半开连接，不必刷新整个页面。
+  useEffect(() => {
+    const resume = () => {
+      if (document.visibilityState === 'hidden') return
+      for (const [aid, conn] of connectionsRef.current) {
+        if (conn.closed) continue
+        if (conn.ended || (conn.confirmed && Date.now() - conn.lastActive >= HEARTBEAT_TIMEOUT)) {
+          if (!conn.ended) onDisconnectRef.current?.(aid)
+          connectAccount(aid, true)
+        } else if (conn.ws.readyState === WebSocket.OPEN) {
+          conn.ws.send(JSON.stringify({ type: 'ping' }))
+        }
+      }
+    }
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      window.removeEventListener('online', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [connectAccount])
 
   // 根据 accountIds 变化增量管理连接（只增减差异，不断开已有连接）
   const accountIdsKey = accountIds.join(',')
@@ -146,8 +196,9 @@ export function useChatNewWs({ accountIds, onNewMessage, onConnected, onDisconne
 
   // 组件卸载时清理所有连接
   useEffect(() => {
+    const connections = connectionsRef.current
     return () => {
-      for (const aid of Array.from(connectionsRef.current.keys())) {
+      for (const aid of Array.from(connections.keys())) {
         cleanupAccount(aid)
       }
     }

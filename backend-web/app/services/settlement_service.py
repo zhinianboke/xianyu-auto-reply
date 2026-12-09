@@ -17,6 +17,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.services.payment_config_service import WITHDRAW_DISABLED_KEY, is_withdraw_disabled
 from common.models.fund_flow import FundFlow
 from common.models.settlement_record import SettlementRecord
 from common.models.user_setting import UserSetting
@@ -37,6 +38,7 @@ PAYMENT_QRCODE_KEY = 'payment_qrcode'
 PAYMENT_TYPE_KEY = 'payment_type'
 WITHDRAW_NOTIFY_EMAIL_KEY = 'withdraw.notify_email'
 WITHDRAW_MIN_AMOUNT_KEY = 'withdraw.min_amount'
+WITHDRAW_DISABLED_MESSAGE = '系统已禁止提现，请联系管理员'
 
 
 def serialize_settlement_record(record: SettlementRecord) -> dict[str, Any]:
@@ -57,8 +59,28 @@ class SettlementService:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    async def _get_withdraw_rejection(self, *, lock: bool = False) -> dict[str, Any] | None:
+        """读取提现开关；仅显式关闭才放行，提交时持共享锁直到提现事务结束。"""
+        stmt = select(SystemSetting.value).where(SystemSetting.key == WITHDRAW_DISABLED_KEY)
+        if lock:
+            stmt = stmt.with_for_update(read=True)
+        if not is_withdraw_disabled(await self.session.scalar(stmt)):
+            return None
+        return {"success": False, "code": 40001, "message": WITHDRAW_DISABLED_MESSAGE, "data": None}
+
+    async def get_withdraw_options(self) -> dict[str, Any]:
+        """检查是否允许新申请，放行时返回最低提现金额。"""
+        rejection = await self._get_withdraw_rejection()
+        if rejection is not None:
+            return rejection
+        return {"success": True, "message": "查询成功", "data": {"min_amount": await self._get_withdraw_min_amount()}}
+
     async def create_withdraw_record(self, user_id: int, amount: str) -> Dict[str, Any]:
         """创建提现记录，状态默认为待审核，并同步扣减余额与写入流水"""
+        rejection = await self._get_withdraw_rejection(lock=True)
+        if rejection is not None:
+            return rejection
+
         # 校验系统是否配置了提现通知邮箱
         notify_email = await self._get_withdraw_notify_email()
         if not notify_email:
@@ -117,10 +139,7 @@ class SettlementService:
             return {'success': False, 'message': '单次提现金额不能超过10000元'}
 
         # 校验最低提现金额
-        min_amount_stmt = select(SystemSetting).where(SystemSetting.key == WITHDRAW_MIN_AMOUNT_KEY)
-        min_amount_result = await self.session.execute(min_amount_stmt)
-        min_amount_setting = min_amount_result.scalar_one_or_none()
-        min_amount_str = (min_amount_setting.value if min_amount_setting else '').strip()
+        min_amount_str = await self._get_withdraw_min_amount()
         if min_amount_str:
             try:
                 min_amount = Decimal(min_amount_str)
@@ -261,6 +280,11 @@ class SettlementService:
             'success': True,
             'data': build_pagination_response(items, total, page, page_size),
         }
+
+    async def _get_withdraw_min_amount(self) -> str:
+        """返回最低提现金额的配置值，未配置时返回空字符串。"""
+        stmt = select(SystemSetting.value).where(SystemSetting.key == WITHDRAW_MIN_AMOUNT_KEY)
+        return (await self.session.scalar(stmt) or "").strip()
 
     async def _get_withdraw_notify_email(self) -> str:
         """获取提现通知邮箱配置"""

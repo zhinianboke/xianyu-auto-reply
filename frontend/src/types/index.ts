@@ -285,6 +285,8 @@ export interface SystemSettings {
   'runtime.is_exe_mode'?: boolean
   default_reply?: string
   registration_enabled?: boolean
+  'user.recharge_registration_enabled'?: boolean
+  'user.recharge_registration_amount'?: string
   show_default_login_info?: boolean
   login_captcha_enabled?: boolean
   'disclaimer.title'?: string
@@ -313,6 +315,7 @@ export interface SystemSettings {
   // 模块设置
   'distribution.fee_type'?: string  // fixed-固定金额, percent-百分比
   'distribution.fee_rate'?: string
+  'distribution.pickup_link_enabled'?: boolean
   // 支付宝配置
   'alipay.app_id'?: string
   'alipay.private_key'?: string
@@ -328,6 +331,7 @@ export interface SystemSettings {
   'zzcode.return_url'?: string
   'zzcode.pay_types'?: string
   // 提现配置
+  'withdraw.disabled'?: boolean
   'withdraw.notify_email'?: string
   'withdraw.min_amount'?: string
   // 日志配置

@@ -19,6 +19,8 @@ from common.models.user import User
 
 from common.utils.time_utils import safe_isoformat
 from common.db.query_conditions import not_deleted
+from app.services.dock_creation_access import require_dock_creation_access
+from app.services.dock_lock_guard import lock_dock_mutation, require_dock_removal_allowed, require_no_owner_disabled_dock
 class DockRecordService:
     """对接记录服务类"""
 
@@ -51,6 +53,10 @@ class DockRecordService:
         Returns:
             新建记录的ID
         """
+        await require_dock_creation_access(
+            self.session, user_id, card_id, level=level,
+            parent_dock_id=parent_dock_id, source_user_id=source_user_id,
+        )
         record = DockRecord(
             user_id=user_id,
             card_id=card_id,
@@ -93,6 +99,7 @@ class DockRecordService:
         - 仅管理员启用时可解除上级锁定。
         """
         # 非管理员仅能操作本人记录；管理员不限制归属
+        await lock_dock_mutation(self.session, record_id)
         conditions = [DockRecord.id == record_id]
         if not is_admin:
             conditions.append(DockRecord.user_id == user_id)
@@ -104,6 +111,11 @@ class DockRecordService:
 
         # 上级锁定保护：被上级禁用的记录，分销商不能自行启用
         if 'status' in kwargs and bool(kwargs['status']):
+            if not is_admin:
+                try:
+                    await require_no_owner_disabled_dock(self.session, user_id, record.card_id)
+                except ValueError as exc:
+                    return False, str(exc)
             if record.owner_disabled and not is_admin:
                 return False, "该对接记录已被上级禁用，无法自行启用，请联系上级分销商"
             # 管理员启用时解除上级锁定
@@ -140,6 +152,7 @@ class DockRecordService:
             是否更新成功
         """
         # 通过关联卡券验证当前用户是卡券拥有者
+        await lock_dock_mutation(self.session, record_id)
         stmt = (
             select(DockRecord)
             .join(Card, DockRecord.card_id == Card.id)
@@ -179,6 +192,7 @@ class DockRecordService:
             是否删除成功
         """
         # 非管理员仅能删除本人记录；管理员不限制归属
+        await lock_dock_mutation(self.session, record_id)
         conditions = [DockRecord.id == record_id]
         if not is_admin:
             conditions.append(DockRecord.user_id == user_id)
@@ -188,6 +202,8 @@ class DockRecordService:
         if not record:
             return False
 
+        await require_no_owner_disabled_dock(self.session, record.user_id, record.card_id)
+        await require_dock_removal_allowed(self.session, [record.id])
         await self.session.delete(record)
         await self.session.commit()
         logger.info(f"用户 {user_id} 删除对接记录 {record_id}（管理员={is_admin}）")
@@ -814,16 +830,19 @@ class DockRecordService:
             return {"success": False, "message": "您已对接该记录，不能重复对接", "id": None}
 
         # 3. 创建二级对接记录
-        record_id = await self.create_dock_record(
-            user_id=user_id,
-            card_id=parent_record.card_id,
-            dock_name=dock_name,
-            markup_amount=markup_amount,
-            remark=remark,
-            level=2,
-            parent_dock_id=parent_dock_id,
-            source_user_id=parent_record.user_id,
-        )
+        try:
+            record_id = await self.create_dock_record(
+                user_id=user_id,
+                card_id=parent_record.card_id,
+                dock_name=dock_name,
+                markup_amount=markup_amount,
+                remark=remark,
+                level=2,
+                parent_dock_id=parent_dock_id,
+                source_user_id=parent_record.user_id,
+            )
+        except ValueError as exc:
+            return {"success": False, "message": str(exc), "id": None}
 
         return {"success": True, "message": "二级对接成功", "id": record_id}
 
@@ -897,6 +916,7 @@ class DockRecordService:
             结果字典 {"success": bool, "message": str, "cascade_count": int}
         """
         # 通过关联卡券验证当前用户是卡券拥有者
+        await lock_dock_mutation(self.session, record_id)
         stmt = (
             select(DockRecord)
             .join(Card, DockRecord.card_id == Card.id)
@@ -924,15 +944,15 @@ class DockRecordService:
             sub_stmt = select(DockRecord).where(
                 DockRecord.parent_dock_id == record_id,
                 DockRecord.level == 2,
-                DockRecord.status == True,
-            )
+            ).order_by(DockRecord.id).with_for_update().execution_options(populate_existing=True)
             sub_result = await self.session.execute(sub_stmt)
             sub_records = sub_result.scalars().all()
             for sub in sub_records:
+                was_active = bool(sub.status)
                 sub.status = False
                 sub.disable_reason = "上级分销商被禁用"
                 sub.owner_disabled = True
-                cascade_count += 1
+                cascade_count += int(was_active)
 
         await self.session.commit()
 
@@ -1034,6 +1054,7 @@ class DockRecordService:
         Returns:
             是否操作成功
         """
+        await lock_dock_mutation(self.session, record_id)
         stmt = select(DockRecord).where(
             DockRecord.id == record_id,
             DockRecord.level == 2,
@@ -1068,6 +1089,7 @@ class DockRecordService:
         Returns:
             是否操作成功
         """
+        await lock_dock_mutation(self.session, record_id)
         stmt = select(DockRecord).where(
             DockRecord.id == record_id,
             DockRecord.level == 2,

@@ -79,7 +79,7 @@ class ExternalMessageLogQueryService:
         user = await ExternalAccountService(self.session).get_user_by_secret(secret_key)
         if user is None:
             raise ExternalMessageLogAccessError(40001, "秘钥不存在")
-        if user.status == UserStatus.DELETED:
+        if user.status != UserStatus.ACTIVE:
             raise ExternalMessageLogAccessError(40001, "秘钥对应的用户不可用")
         return user.id
 

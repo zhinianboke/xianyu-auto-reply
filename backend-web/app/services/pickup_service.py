@@ -20,14 +20,21 @@ from typing import Optional
 
 from loguru import logger
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
+from app.services.pickup_source_binding import (
+    get_pickup_binding_error,
+    lock_pickup_dock_chain,
+    read_pickup_dock_parent,
+)
 from common.db.redis_client import get_redis_client, DistributedLock
+from common.db.retry import is_db_lock_contention_error
 from common.models.agent_order import AgentOrder
 from common.models.card import Card
-from common.models.dock_record import DockRecord
 from common.models.system_setting import SystemSetting
-from common.models.user import User
+from common.models.user import User, UserStatus
 from common.models.user_setting import UserSetting
 from common.services.card_api import CardApiError
 from common.services.card_delivery_content import build_delivery_content
@@ -67,15 +74,24 @@ class PickupService:
         Returns:
             PickupResult：success=True 时 content 为卡券内容，否则为错误提示
         """
+        lock: DistributedLock | None = None
+        lock_acquired = False
         try:
             # 1. 参数基础校验
             if not secret_key or not dock_record_id:
                 return PickupResult(False, "提货失败：参数不完整")
 
+            if not await is_agent_pickup_enabled(self.session):
+                return PickupResult(False, AGENT_PICKUP_DISABLED_MESSAGE)
+
             # 2. 校验秘钥对应用户（先校验身份，避免无效秘钥占用合法用户的限流窗口）
             user = await self._get_user_by_secret_key(secret_key)
             if not user:
                 return PickupResult(False, "提货失败：秘钥无效")
+
+            owned, parent_id = await read_pickup_dock_parent(self.session, dock_record_id, user.id)
+            if not owned:
+                return PickupResult(False, "提货失败：对接记录不存在或无权操作")
 
             # 3. 频率限制（按 用户+对接记录 维度，每 5 秒最多 1 次）
             #    keyed by user.id 而非原始秘钥，既防刷又不把秘钥明文写入 Redis；
@@ -89,52 +105,56 @@ class PickupService:
             #    （余额 SELECT FOR UPDATE、批量卡密消费行锁）执行，保证 Redis 故障不影响可用性。
             #    注意：_do_pickup 自身的业务异常不在此降级，避免重复执行造成重复扣费/重复消费库存。
             lock = DistributedLock(f"{PICKUP_LOCK_PREFIX}{dock_record_id}", expire=30)
-            lock_acquired = False
             try:
                 lock_acquired = await lock.acquire(blocking=True, timeout=8.0)
             except Exception as lock_err:
                 logger.warning(f"提货获取分布式锁异常，降级为数据库行锁控制: dock_id={dock_record_id}, err={lock_err}")
-                lock_acquired = None  # None 表示 Redis 异常，降级执行
-
-            if lock_acquired is False:
-                # 锁被其他请求持有且等待超时
-                return PickupResult(False, "提货失败：操作进行中，请稍后再试")
-
+            else:
+                if not lock_acquired:
+                    return PickupResult(False, "提货失败：操作进行中，请稍后再试")
+            return await self._do_pickup(user, dock_record_id, secret_key, parent_id)
+        except Exception as e:
+            logger.opt(exception=e).error("提货异常: dock_id={}, err={}", dock_record_id, e)
+            if is_db_lock_contention_error(e) or (
+                isinstance(e, OperationalError) and getattr(e.orig, "args", ())[:1] == (3572,)
+            ):
+                return PickupResult(False, "提货失败：相关资源正在处理，请稍后再试")
+            return PickupResult(False, "提货失败：系统繁忙，请稍后再试")
+        finally:
+            # 成功已提交；拒绝、异常和取消均先结束未提交事务，再放开分布式锁。
             try:
-                return await self._do_pickup(user, dock_record_id)
-            finally:
-                if lock_acquired:
+                if self.session.in_transaction():
+                    await self.session.rollback()
+            except Exception as rollback_error:
+                # 回滚未确认时不提前放锁，由锁的有效期兜底。
+                logger.opt(exception=rollback_error).error("提货事务回滚失败: dock_id={}", dock_record_id)
+            else:
+                if lock_acquired and lock is not None:
                     try:
                         await lock.release()
                     except Exception as rel_err:
                         logger.warning(f"提货释放分布式锁异常: dock_id={dock_record_id}, err={rel_err}")
-        except Exception as e:
-            logger.error(f"提货异常: dock_id={dock_record_id}, err={e}")
-            # 回滚未提交的事务，避免脏数据
-            try:
-                await self.session.rollback()
-            except Exception:
-                pass
-            return PickupResult(False, "提货失败：系统繁忙，请稍后再试")
 
-    async def _do_pickup(self, user: User, dock_record_id: int) -> PickupResult:
+    async def _do_pickup(
+        self, user: User, dock_record_id: int, secret_key: str, parent_id: int | None,
+    ) -> PickupResult:
         """锁内执行的提货主体逻辑（取卡 + 结算，同一事务）"""
-        # 查对接记录
-        dock_record = await self.session.get(DockRecord, dock_record_id)
+        dock_record, parent = await lock_pickup_dock_chain(self.session, dock_record_id, user.id, parent_id)
         if not dock_record:
-            return PickupResult(False, "提货失败：对接记录不存在")
-        if dock_record.user_id != user.id:
-            return PickupResult(False, "提货失败：无权操作该对接记录")
-        if not dock_record.status:
-            reason = dock_record.disable_reason or "对接记录已停用"
-            return PickupResult(False, f"提货失败：{reason}")
+            return PickupResult(False, "提货失败：对接记录不存在或无权操作")
 
         # 查卡券
-        card = await self.session.get(Card, dock_record.card_id)
+        card = await self.session.get(Card, dock_record.card_id, with_for_update={"nowait": True})
         if not card or card.is_deleted:
             return PickupResult(False, "提货失败：卡券不存在")
-        if not card.enabled:
-            return PickupResult(False, "提货失败：卡券已停用")
+        if not card.enabled or not card.is_dockable:
+            return PickupResult(False, "提货失败：卡券已停用或不再开放对接")
+
+        binding_error = await get_pickup_binding_error(
+            self.session, dock_record, card.user_id, parent, lock=True, secret_key=secret_key,
+        )
+        if binding_error:
+            return PickupResult(False, f"提货失败：{binding_error}")
 
         # 确定对接来源与价格
         dock_level = dock_record.level
@@ -150,7 +170,7 @@ class PickupService:
             level2_cost = Decimal('0')
         else:
             # 二级：拿货价取上级 sub_dock_price
-            level2_cost = await self._get_level2_cost(dock_record, card_price)
+            level2_cost = self._to_decimal(parent.sub_dock_price) if parent and parent.sub_dock_price else card_price
             dock_price = level2_cost
             upstream_user_id = dock_record.source_user_id
             level1_user_id = dock_record.source_user_id
@@ -183,6 +203,9 @@ class PickupService:
                 f"提货失败：{role_label}余额不足（当前余额 {balance}，本单需净支出 {shortfall}）",
             )
 
+        if not await is_agent_pickup_enabled(self.session, lock=True):
+            return PickupResult(False, AGENT_PICKUP_DISABLED_MESSAGE)
+
         # 生成虚拟订单号
         order_no = self._generate_order_no(dock_record_id)
 
@@ -198,11 +221,9 @@ class PickupService:
         try:
             content = await build_delivery_content(self.session, card, context)
         except CardApiError as exc:
-            await self.session.rollback()
             logger.opt(exception=exc).error("提货取卡失败：dock_id={} card_id={}", dock_record_id, card.id)
             return PickupResult(False, f"提货失败：{exc}")
         if not content:
-            await self.session.rollback()
             return PickupResult(False, "提货失败：卡券内容获取失败或库存不足")
 
         # 计算利润（提货 sale=dock，利润为 0）
@@ -297,20 +318,12 @@ class PickupService:
             return True
 
     async def _get_user_by_secret_key(self, secret_key: str) -> Optional[User]:
-        """按提货秘钥查询用户"""
-        stmt = select(User).where(User.secret_key == secret_key)
+        """按提货秘钥查询有效用户，停用账号的旧链接不能继续取卡。"""
+        stmt = select(User).where(User.secret_key == secret_key, User.status == UserStatus.ACTIVE)
         result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def _get_level2_cost(self, dock_record: DockRecord, card_price: Decimal) -> Decimal:
-        """获取二级拿货价（上级对接记录的 sub_dock_price），回退到卡券成本"""
-        if dock_record.parent_dock_id:
-            stmt = select(DockRecord.sub_dock_price).where(DockRecord.id == dock_record.parent_dock_id)
-            result = await self.session.execute(stmt)
-            sub_dock_price = result.scalar()
-            if sub_dock_price:
-                return self._to_decimal(sub_dock_price)
-        return card_price
+        user = result.scalar_one_or_none()
+        # 数据库排序规则可能忽略大小写；精确比对通过后才可消耗该用户的限流额度。
+        return user if user is not None and user.secret_key == secret_key else None
 
     async def _calc_fee(self, sale_price: Decimal) -> Decimal:
         """按系统配置计算手续费金额
@@ -427,7 +440,7 @@ class PickupService:
         stmt = select(UserSetting).where(
             UserSetting.user_id == user_id,
             UserSetting.key == BALANCE_KEY,
-        ).with_for_update()
+        ).with_for_update(nowait=True)
         result = await self.session.execute(stmt)
         setting = result.scalar_one_or_none()
         if not setting:

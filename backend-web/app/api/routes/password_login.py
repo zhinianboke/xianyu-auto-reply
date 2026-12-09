@@ -23,11 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import deps
 from app.core.config import get_settings
 from app.services.account_service import AccountService
+from app.services.face_screenshot_access import sign_face_screenshot_url
 from app.services.password_login import password_login_manager
 from app.services.password_login.manager import SESSION_PREFIX
 from common.models.system_setting import SystemSetting
 from common.models.user import User
 from common.services.account_limit_service import AccountLimitExceededError, AccountLimitService
+from common.utils.internal_auth import build_internal_auth_headers
 
 router = APIRouter(prefix="/password-login", tags=["密码登录"])
 
@@ -78,6 +80,9 @@ async def password_login(
     """账号密码登录入口：按模式分流协议/浏览器。"""
     if not request.account_id or not request.account or not request.password:
         return {"success": False, "message": "账号ID、登录账号和密码不能为空"}
+    existing_global = await account_service.get_account_by_identifier(request.account_id)
+    if existing_global is not None and existing_global.owner_id != current_user.id:
+        return {"success": False, "message": "账号已被其他用户占用，无法发起登录"}
 
     # 新账号先做限额校验（快速失败）
     existing = await account_service.get_account_for_user(current_user.id, request.account_id)
@@ -118,6 +123,8 @@ async def _proxy_ws_login(request: PasswordLoginRequest, user_id: int) -> dict:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 f"{settings.websocket_service_url}/password-login",
+                headers=build_internal_auth_headers(settings.internal_api_token),
+                follow_redirects=False,
                 json={
                     "account_id": request.account_id,
                     "account": request.account,
@@ -155,10 +162,18 @@ async def check_login_status(
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
-                f"{settings.websocket_service_url}/password-login/check/{session_id}"
+                f"{settings.websocket_service_url}/password-login/check/{session_id}",
+                params={"user_id": current_user.id},
+                headers=build_internal_auth_headers(settings.internal_api_token),
+                follow_redirects=False,
             )
             if resp.status_code == 200:
-                return resp.json()
+                result = resp.json()
+                if result.get("screenshot_path"):
+                    result["screenshot_path"] = sign_face_screenshot_url(
+                        result["screenshot_path"], current_user, result.get("account_id") or "",
+                    )
+                return result
             return {"status": "error", "message": f"查询服务异常: {resp.status_code}"}
     except httpx.ConnectError:
         return {"status": "error", "message": "登录服务不可用，请稍后重试"}
@@ -180,7 +195,10 @@ async def cancel_login(
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.delete(
-                f"{settings.websocket_service_url}/password-login/cancel/{session_id}"
+                f"{settings.websocket_service_url}/password-login/cancel/{session_id}",
+                params={"user_id": current_user.id},
+                headers=build_internal_auth_headers(settings.internal_api_token),
+                follow_redirects=False,
             )
             if resp.status_code == 200:
                 return resp.json()

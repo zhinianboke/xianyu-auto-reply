@@ -12,7 +12,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, Index, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from common.db.base_class import Base, TimestampMixin
@@ -49,6 +49,10 @@ class User(TimestampMixin, Base):
         default=UserStatus.ACTIVE,
         server_default=UserStatus.ACTIVE.value,
         comment="用户状态",
+    )
+    recharge_activation_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0",
+        comment="是否因充值注册待付款启用：1-待启用，0-不适用",
     )
     role: Mapped[UserRole] = mapped_column(
         Enum(UserRole),

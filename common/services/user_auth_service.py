@@ -94,10 +94,14 @@ class UserAuthService:
         logger.info("登录锁定到期，当前请求惰性解锁: user_id={}", user.id)
         return True
 
-    def _require_login_allowed(self, user: User, now) -> None:
+    async def _disabled_login_message(self, user: User) -> str:
+        """返回当前服务的非启用账号提示；默认引导联系管理员。"""
+        return "账号已禁用，请联系管理员"
+
+    async def _require_login_allowed(self, user: User, now) -> None:
         """校验已锁读账号的状态和有效锁，仅抛业务拒绝，不修改账号字段。"""
         if user.status != UserStatus.ACTIVE:
-            raise UserAuthenticationRejected("账号已禁用，请联系管理员")
+            raise UserAuthenticationRejected(await self._disabled_login_message(user))
         message = self._lock_message(user, now)
         if message:
             raise UserAuthenticationRejected(message)
@@ -112,7 +116,7 @@ class UserAuthService:
         """
         current = await self._load_user_for_update(user)
         now = get_beijing_now_naive()
-        self._require_login_allowed(current, now)
+        await self._require_login_allowed(current, now)
         if self._clear_expired_lock(current, now):
             await self.session.flush()
         return current
@@ -141,7 +145,7 @@ class UserAuthService:
         try:
             current = await self._load_user_for_update(user)
             # 密码认证只读取当前状态；到期计数由入口锁检查或最终收尾惰性清除。
-            self._require_login_allowed(current, get_beijing_now_naive())
+            await self._require_login_allowed(current, get_beijing_now_naive())
         except UserAuthenticationRejected as exc:
             return None, str(exc)
         if not self._verify_user_password(current, password):

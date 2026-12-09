@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_current_admin_user, get_db_session
+from app.api.deps import get_current_active_user, get_current_admin_user, get_db_session
 from common.models.user import User
 from common.models.announcement import Announcement
 from common.schemas.common import ApiResponse
@@ -98,7 +98,7 @@ async def get_public_announcements(
 async def get_announcements(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """获取公告列表（按创建时间倒序，过滤已删除）"""
