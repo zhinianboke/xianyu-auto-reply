@@ -218,7 +218,8 @@ async def fetch_xianyu_orders(
     for account in accounts:
         try:
             logger.info(f"开始同步闲鱼订单: account_id={account.account_id}")
-            result = await order_service.fetch_xianyu_orders(account)
+            # 人工补齐订单时必须遍历 totalCount 的所有页；已有页不能证明后续没有漏单。
+            result = await order_service.fetch_xianyu_orders(account, force_full_scan=True)
             total_fetched += result.get("total_fetched", 0)
             new_inserted += result.get("new_inserted", 0)
             updated += result.get("updated", 0)
