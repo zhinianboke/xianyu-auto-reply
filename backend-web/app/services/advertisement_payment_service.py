@@ -8,7 +8,13 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.advertisement_orders import find_payment_order, lock_order_advertisement, payment_expired
+from app.services.advertisement_orders import (
+    AD_PAYMENT_ALREADY_PAID,
+    AD_PAYMENT_LEGACY_REVIEW_REQUIRED,
+    find_payment_order,
+    lock_order_advertisement,
+    payment_expired,
+)
 from app.services.alipay_service import AlipayService
 from app.services.payment_config_service import CHANNEL_ALIPAY, CHANNEL_ZZCODE, PaymentConfigService
 from app.services.zzcode_service import ZzcodeOrderResultUnknownError, ZzcodeService
@@ -40,12 +46,14 @@ class AdvertisementPaymentService:
         if paid:
             if paid.ad_settled_at:
                 return ApiResponse(
-                    success=True, message="支付订单已完成",
+                    success=True, message=AD_PAYMENT_ALREADY_PAID,
                     data=self._serialize_payment(paid, ad.id),
                 )
             return ApiResponse(success=False, code=40001, message="该广告已有已支付订单，请刷新列表或联系管理员")
         if ad.status != AdStatus.UNPAID:
             return ApiResponse(success=False, code=40001, message="该广告当前状态不可付款")
+        if ad.legacy_payment_pending is False:
+            return ApiResponse(success=False, code=40001, message=AD_PAYMENT_LEGACY_REVIEW_REQUIRED)
         try:
             amount = Decimal(ad.total_amount or "0")
             if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -2:
@@ -207,9 +215,12 @@ class AdvertisementPaymentService:
             raise ValueError("广告支付订单金额无效，请联系管理员")
         if order.channel != CHANNEL_ZZCODE and amount != configured_amount:
             raise ValueError("支付金额与当前广告费用不匹配，请联系管理员")
-        # 仅历史未关联订单保留旧状态判定，避免再次增加旧版本已记账的收入。
-        # 新订单以自身结算标记幂等，每笔真实付款必须记录收入，复核状态不能代替付款事实。
-        if order.ad_id is None and ad.status != AdStatus.UNPAID:
+        # 仅历史未关联订单保留旧口径；管理员手动切换审核状态不应改变这项判断。
+        # 已关联订单仍以订单结算标记幂等，不用审核状态代替付款事实。
+        legacy_pending = ad.legacy_payment_pending
+        if legacy_pending is None:
+            legacy_pending = ad.status == AdStatus.UNPAID
+        if order.ad_id is None and not legacy_pending:
             order.ad_id = ad.id
             order.ad_settled_at = get_beijing_now_naive()
             logger.info("广告已生效，跳过重复结算：ad_id={} order_no={}", ad.id, order.order_no)
@@ -233,9 +244,13 @@ class AdvertisementPaymentService:
             balance_after=str(after), order_id=order.id, description=f"广告申请收入（广告ID:{ad.id} 标题:{ad.title}）"))
         if not isinstance(ad.months, int) or not 1 <= ad.months <= 120:
             raise ValueError("广告购买月数异常，请联系管理员")
-        if ad.status == AdStatus.UNPAID and not ad.is_deleted:
-            ad.status = AdStatus.APPROVED
+        if legacy_pending and not ad.is_deleted:
+            # 真实首笔付款仍从结算日计购买期限，但不把管理员选定的复核状态改回去。
+            if ad.status == AdStatus.UNPAID:
+                ad.status = AdStatus.APPROVED
             ad.expire_date = get_beijing_now_naive().date() + relativedelta(months=ad.months)
+        if ad.legacy_payment_pending is not None:
+            ad.legacy_payment_pending = False
         order.ad_id, order.ad_settled_at = ad.id, get_beijing_now_naive()
         logger.info("广告付款结算完成：ad_id={} type={} order_no={} amount={}", ad.id, ad.ad_type.value, order.order_no, amount)
         return True
@@ -354,10 +369,13 @@ class AdvertisementPaymentService:
 
     @staticmethod
     def _serialize_payment(order: RechargeOrder, ad_id: int) -> dict:
-        """返回广告付款弹窗所需数据。"""
+        """返回付款单状态；已付款时不再返回可扫码或跳转的入口。"""
+        paid = order.status == "paid"
         return {
             "order_no": order.order_no, "amount": order.amount, "ad_id": ad_id,
-            "paid": order.status == "paid",
+            "paid": paid,
             "channel": order.channel, "pay_type": order.pay_type,
-            "pay_target_kind": order.pay_target_kind, "qr_code": order.qr_code, "pay_url": order.pay_url,
+            "pay_target_kind": None if paid else order.pay_target_kind,
+            "qr_code": None if paid else order.qr_code,
+            "pay_url": None if paid else order.pay_url,
         }

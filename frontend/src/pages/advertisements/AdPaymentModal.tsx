@@ -33,6 +33,7 @@ export function AdPaymentModal({ visible, ad, onClose, onSuccess }: AdPaymentMod
   const [orderNo, setOrderNo] = useState('')
   const [paymentAmount, setPaymentAmount] = useState('')
   const [advertisementApproved, setAdvertisementApproved] = useState(false)
+  const [successMessage, setSuccessMessage] = useState('付款成功')
   const [errorMsg, setErrorMsg] = useState('')
   const [paymentOptions, setPaymentOptions] = useState<PaymentOptions | null>(null)
   const [selectedPayType, setSelectedPayType] = useState<PaymentOption['value'] | ''>('')
@@ -63,6 +64,7 @@ export function AdPaymentModal({ visible, ad, onClose, onSuccess }: AdPaymentMod
     setOrderNo('')
     setPaymentAmount('')
     setAdvertisementApproved(false)
+    setSuccessMessage('付款成功')
     setErrorMsg('')
     setPaymentOptions(null)
     setSelectedPayType('')
@@ -123,8 +125,10 @@ export function AdPaymentModal({ visible, ad, onClose, onSuccess }: AdPaymentMod
         setOrderNo(result.data.order_no)
         setPaymentAmount(result.data.amount)
         if (result.data.paid) {
+          const message = result.message || '付款已确认'
+          setSuccessMessage(message)
           setStep('success')
-          addToast({ message: '付款成功', type: 'success' })
+          addToast({ message, type: 'success' })
           closeTimerRef.current = setTimeout(() => {
             if (session !== sessionRef.current) return
             onSuccess()
@@ -290,7 +294,7 @@ export function AdPaymentModal({ visible, ad, onClose, onSuccess }: AdPaymentMod
           <div className="space-y-4 text-center py-4">
             <CheckCircle className="w-16 h-16 text-green-500 mx-auto" />
             <p className="text-lg font-semibold text-green-600 dark:text-green-400">
-              付款成功
+              {successMessage}
             </p>
             <p className="text-sm text-slate-500">
               {advertisementApproved ? '广告已自动复核通过' : '付款已确认，请在列表查看广告复核状态'}

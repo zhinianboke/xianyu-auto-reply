@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.distribution_ids import MAX_DISTRIBUTION_ID
 from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
+from app.services.pickup_resource_lock import lock_pickup_write
 from app.services.pickup_source_binding import (
     get_pickup_binding_error,
     lock_pickup_dock_chain,
@@ -147,7 +148,8 @@ class PickupService:
             return PickupResult(False, "提货失败：对接记录不存在或无权操作")
 
         # 查卡券
-        card = await self.session.get(Card, dock_record.card_id, with_for_update={"nowait": True})
+        card_stmt = select(Card).where(Card.id == dock_record.card_id).execution_options(populate_existing=True)
+        card = await self.session.scalar(lock_pickup_write(card_stmt, self.session))
         if not card or card.is_deleted:
             return PickupResult(False, "提货失败：卡券不存在")
         if not card.enabled or not card.is_dockable:
@@ -443,8 +445,8 @@ class PickupService:
         stmt = select(UserSetting).where(
             UserSetting.user_id == user_id,
             UserSetting.key == BALANCE_KEY,
-        ).with_for_update(nowait=True)
-        result = await self.session.execute(stmt)
+        )
+        result = await self.session.execute(lock_pickup_write(stmt, self.session))
         setting = result.scalar_one_or_none()
         if not setting:
             return Decimal('0')

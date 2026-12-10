@@ -5,7 +5,7 @@
  * 1. 广告管理（管理员）：获取所有广告、复核、删除
  * 2. 广告申请（所有用户）：新建、修改、删除自己的广告
  */
-import { get, post, put, del } from '@/utils/request'
+import { get, post, put, del, patch } from '@/utils/request'
 import type { ApiResponse } from '@/types'
 
 const PREFIX = '/api/v1/advertisements'
@@ -16,6 +16,10 @@ export interface AdvertisementTypeOption {
   value: AdvertisementType
   label: string
   price_key: string
+}
+export interface AdvertisementStatusOption {
+  value: string
+  label: string
 }
 
 export interface Advertisement {
@@ -33,6 +37,8 @@ export interface Advertisement {
   status: 'unpaid' | 'pending' | 'approved'
   /** 已生成支付订单或已复核的申请不可编辑。 */
   can_edit?: boolean
+  /** 审核状态为待付款但当前不应再次下单时，展示服务端说明。 */
+  payment_block_reason?: string
   created_at: string | null
   updated_at: string | null
   /** 广告来源：local-本站，remote-官方远程 */
@@ -62,6 +68,9 @@ export const getPublicAds = async (placement: AdvertisementPlacement = 'dashboar
 export const getAdvertisementTypes = (): Promise<ApiResponse<AdvertisementTypeOption[]>> => get(`${PREFIX}/types`)
 
 // ==================== 广告管理（管理员） ====================
+
+/** 读取全部有效审核状态；数量和中文名称以服务端字典为准。 */
+export const getAdvertisementStatuses = (): Promise<ApiResponse<AdvertisementStatusOption[]>> => get(`${PREFIX}/admin/statuses`)
 
 /** 获取所有广告列表（管理员） */
 export const getAllAds = async (params?: {
@@ -93,26 +102,18 @@ export const deleteAdAdmin = async (id: number): Promise<ApiResponse> => {
   return del(`${PREFIX}/admin/${id}`)
 }
 
-/** 修改广告（管理员） */
-export const updateAdAdmin = async (id: number, data: {
-  title: string
-  ad_type: string
-  content?: string
-  link?: string
-  expire_date?: string
-  image_url?: string
+export interface AdvertisementAdminUpdate {
+  title?: string
+  ad_type?: string
+  content?: string | null
+  link?: string | null
+  expire_date?: string | null
+  image_url?: string | null
   status?: string
-}): Promise<ApiResponse> => {
-  const query = new URLSearchParams()
-  query.append('title', data.title)
-  query.append('ad_type', data.ad_type)
-  if (data.content) query.append('content', data.content)
-  if (data.link) query.append('link', data.link)
-  if (data.expire_date) query.append('expire_date', data.expire_date)
-  if (data.image_url) query.append('image_url', data.image_url)
-  if (data.status) query.append('status', data.status)
-  return put(`${PREFIX}/admin/${id}?${query.toString()}`)
 }
+
+/** 仅更新已修改字段；选填字段传 null 表示清空。 */
+export const updateAdAdmin = (id: number, data: AdvertisementAdminUpdate): Promise<ApiResponse> => patch(`${PREFIX}/admin/${id}`, data)
 
 // ==================== 广告申请（所有用户） ====================
 

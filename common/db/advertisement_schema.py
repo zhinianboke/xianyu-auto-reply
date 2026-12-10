@@ -1,4 +1,4 @@
-"""广告新增首页类型、软删除、支付关联字段和类型字典的启动自检，保留历史数据。"""
+"""广告类型、审核状态字典及相关字段的启动自检，保留历史数据。"""
 from __future__ import annotations
 
 import re
@@ -6,11 +6,30 @@ import re
 from loguru import logger
 from sqlalchemy import text
 
-from common.services.advertisement_types import AD_PRICE_DEFAULTS, AD_TYPE_DICTIONARY, AD_TYPE_LABELS
+from common.db.idempotent_insert import insert_defaults
+from common.models.data_dictionary import XYDataDictionary
+from common.services.advertisement_types import (
+    AD_PRICE_DEFAULTS,
+    AD_STATUS_DICTIONARY,
+    AD_STATUS_LABELS,
+    AD_TYPE_DICTIONARY,
+    AD_TYPE_LABELS,
+)
+from common.utils.time_utils import get_beijing_now_naive
+
+
+async def ensure_advertisement_status_dictionary(conn) -> None:
+    """在启动事务补齐缺失的状态名称；已有名称、顺序、启用标记保持原值。"""
+    now = get_beijing_now_naive()
+    for position, (status, label) in enumerate(AD_STATUS_LABELS.items(), 1):
+        await insert_defaults(conn, XYDataDictionary.__table__, {
+            "dict_type": AD_STATUS_DICTIONARY, "dict_value": status.value, "dict_label": label,
+            "sort_order": position * 10, "enabled": True, "created_at": now, "updated_at": now,
+        }, ("dict_type", "dict_value"))
 
 
 async def ensure_advertisement_schema(conn) -> None:
-    """在启动命名锁内幂等补齐广告字段、类型字典与空价格，不覆盖已配置价格。"""
+    """在启动命名锁内幂等补齐广告字段、字典与空价格，不覆盖已配置价格。"""
     result = await conn.execute(text(
         "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'xy_advertisements' AND COLUMN_NAME = 'ad_type'"
@@ -34,6 +53,7 @@ async def ensure_advertisement_schema(conn) -> None:
 
     columns = (
         ("xy_advertisements", "is_deleted", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否删除：0-正常，1-已删除'"),
+        ("xy_advertisements", "legacy_payment_pending", "TINYINT(1) DEFAULT NULL COMMENT '未关联旧订单的待付款口径：空=未人工切换，1=待付款，0=非待付款'"),
         ("xy_recharge_orders", "ad_id", "BIGINT DEFAULT NULL COMMENT '广告付款关联广告ID'"),
         ("xy_recharge_orders", "ad_settled_at", "DATETIME DEFAULT NULL COMMENT '广告付款结算时间'"),
     )
@@ -57,4 +77,5 @@ async def ensure_advertisement_schema(conn) -> None:
             "INSERT IGNORE INTO xy_system_settings (`key`, value, description, updated_at) "
             "VALUES (:key, :value, :description, NOW())"
         ), {"key": key, "value": value, "description": description})
-    logger.info("广告类型字典及四类费用设置自检完成")
+    await ensure_advertisement_status_dictionary(conn)
+    logger.info("广告类型、审核状态字典及四类费用设置自检完成")

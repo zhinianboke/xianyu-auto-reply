@@ -5,7 +5,7 @@
 1. 定义广告表结构（xy_advertisements）
 2. 支持广告申请和管理
 3. 广告类型：仪表盘轮播图、仪表盘文字广告、首页轮播图、首页文字广告
-4. 审核状态：待复核、已复核
+4. 审核状态：待付款、待复核、已复核
 """
 from __future__ import annotations
 
@@ -56,4 +56,7 @@ class Advertisement(TimestampMixin, Base):
         SQLEnum(AdStatus, values_callable=lambda x: [e.value for e in x]),
         default=AdStatus.UNPAID,
         comment="审核状态"
+    )
+    legacy_payment_pending: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, comment="未关联旧订单的待付款口径：空=未人工切换，1=待付款，0=非待付款",
     )

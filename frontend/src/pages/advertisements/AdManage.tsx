@@ -24,29 +24,27 @@ import {
   deleteAdAdmin,
   updateAdAdmin,
 } from '@/api/advertisements'
-import type { Advertisement } from '@/api/advertisements'
+import type { Advertisement, AdvertisementAdminUpdate } from '@/api/advertisements'
 import { useUIStore } from '@/store/uiStore'
-import { useAuthStore } from '@/store/authStore'
-import { Loading, PageLoading } from '@/components/common/Loading'
+import { selectAdminUserId, useAuthStore } from '@/store/authStore'
+import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { Select } from '@/components/common/Select'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { AdvertisementFormModal } from './AdvertisementFormModal'
-import { useAdvertisementTypes } from './useAdvertisementTypes'
+import { useAdvertisementStatuses, useAdvertisementTypes } from './useAdvertisementTypes'
 import { getApiErrorMessage } from '@/utils/apiError'
-
-const STATUS_OPTIONS = [
-  { value: 'unpaid', label: '待付款' },
-  { value: 'pending', label: '待复核' },
-  { value: 'approved', label: '已复核' },
-]
 
 export default function AdManage() {
   const { addToast } = useUIStore()
   const { adTypeOptions, typesLoading, typesError, reloadTypes } = useAdvertisementTypes()
   const { token, isAuthenticated, _hasHydrated } = useAuthStore()
+  const adminUserId = useAuthStore(selectAdminUserId)
+  const { adStatusOptions, statusesLoading, statusesError, reloadStatuses } = useAdvertisementStatuses(adminUserId !== null)
+  const statusLabels = new Map(adStatusOptions.map(({ value, label }) => [value, label]))
 
   const [loading, setLoading] = useState(true)
+  const [listError, setListError] = useState('')
   const [ads, setAds] = useState<Advertisement[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -54,6 +52,7 @@ export default function AdManage() {
   const [filterStatus, setFilterStatus] = useState('')
   const [filterType, setFilterType] = useState('')
   const [activeFilters, setActiveFilters] = useState({ status: '', type: '' })
+  const [listRevision, setListRevision] = useState(0)
 
   // 编辑弹窗
   const [editAd, setEditAd] = useState<Advertisement | null>(null)
@@ -63,8 +62,9 @@ export default function AdManage() {
   const [formExpireDate, setFormExpireDate] = useState('')
   const [formImageUrl, setFormImageUrl] = useState('')
   const [formAdType, setFormAdType] = useState('text')
-  const [formStatus, setFormStatus] = useState('pending')
+  const [formStatus, setFormStatus] = useState('')
   const [saving, setSaving] = useState(false)
+  const statusUnavailable = statusesLoading || Boolean(statusesError) || !statusLabels.has(formStatus)
 
   // 图片预览
   const [previewImage, setPreviewImage] = useState<string | null>(null)
@@ -76,31 +76,48 @@ export default function AdManage() {
   })
   const [deleting, setDeleting] = useState(false)
 
-  // 翻页、刷新及编辑后按已查询条件加载，筛选草稿仅点击查询时生效。
-  const loadAds = async () => {
-    if (!_hasHydrated || !isAuthenticated || !token) return
-    try {
-      setLoading(true)
-      const result = await getAllAds({
-        page,
-        page_size: pageSize,
-        status: activeFilters.status || undefined,
-        ad_type: activeFilters.type || undefined,
-      })
-      if (result.success && result.data) {
-        setAds(result.data.items)
-        setTotal(result.data.total)
-      } else addToast({ type: 'error', message: result.message || '加载广告列表失败' })
-    } catch (error: unknown) {
-      addToast({ type: 'error', message: getApiErrorMessage(error, '加载广告列表失败') })
-    } finally {
-      setLoading(false)
-    }
-  }
+  // 写操作完成后只触发刷新，由 effect 使用最新的筛选和页码。
+  const refreshAds = () => setListRevision((revision) => revision + 1)
 
   useEffect(() => {
-    loadAds()
-  }, [_hasHydrated, isAuthenticated, token, page, pageSize, activeFilters])
+    if (!_hasHydrated || !isAuthenticated || !token || adminUserId === null) return
+    let current = true
+    const showListError = (message: string) => {
+      setAds([])
+      setTotal(0)
+      setListError(message)
+      addToast({ type: 'error', message })
+    }
+    const loadAds = async () => {
+      setLoading(true)
+      setListError('')
+      try {
+        const result = await getAllAds({
+          page,
+          page_size: pageSize,
+          status: activeFilters.status || undefined,
+          ad_type: activeFilters.type || undefined,
+        })
+        if (!current) return
+        if (result.success && result.data) {
+          const lastPage = Math.max(1, Math.ceil(result.data.total / pageSize))
+          if (page > lastPage) {
+            setAds([])
+            setTotal(result.data.total)
+            setPage(lastPage)
+            return
+          }
+          setAds(result.data.items)
+          setTotal(result.data.total)
+        } else showListError(result.message || '加载广告列表失败')
+      } catch (error: unknown) {
+        if (current) showListError(getApiErrorMessage(error, '加载广告列表失败'))
+      }
+      if (current) setLoading(false)
+    }
+    void loadAds()
+    return () => { current = false }
+  }, [_hasHydrated, isAuthenticated, token, adminUserId, page, pageSize, activeFilters, listRevision, addToast])
 
   // 点击「查询」：使用当前筛选草稿回到第 1 页并加载
   const handleSearch = () => {
@@ -128,30 +145,35 @@ export default function AdManage() {
   }
 
   const handleSave = async () => {
-    if (!editAd) return
-    if (!formTitle.trim()) {
+    if (!editAd || adminUserId === null || saving || statusUnavailable) return
+    const changes: AdvertisementAdminUpdate = {}
+    if (formTitle.trim() !== editAd.title.trim()) changes.title = formTitle.trim()
+    if (formAdType !== editAd.ad_type) changes.ad_type = formAdType
+    if (formContent !== (editAd.content ?? '')) changes.content = formContent || null
+    if (formLink !== (editAd.link ?? '')) changes.link = formLink || null
+    if (formExpireDate !== (editAd.expire_date ?? '')) changes.expire_date = formExpireDate || null
+    if (formImageUrl !== (editAd.image_url ?? '')) changes.image_url = formImageUrl || null
+    if (formStatus !== editAd.status) changes.status = formStatus
+    if (changes.title === '') {
       addToast({ type: 'warning', message: '请输入标题' })
       return
     }
-    if (typesLoading || typesError || !adTypeOptions.some((option) => option.value === formAdType)) {
+    if (changes.ad_type && (typesLoading || typesError || !adTypeOptions.some((option) => option.value === changes.ad_type))) {
       addToast({ type: 'warning', message: typesError || '请等待广告类型加载完成' })
+      return
+    }
+    if (!Object.keys(changes).length) {
+      addToast({ type: 'info', message: '没有需要保存的修改' })
+      setEditAd(null)
       return
     }
     setSaving(true)
     try {
-      const result = await updateAdAdmin(editAd.id, {
-        title: formTitle.trim(),
-        ad_type: formAdType,
-        content: formContent || undefined,
-        link: formLink || undefined,
-        expire_date: formExpireDate || undefined,
-        image_url: formImageUrl || undefined,
-        status: formStatus,
-      })
+      const result = await updateAdAdmin(editAd.id, changes)
       if (result.success) {
         addToast({ type: 'success', message: '保存成功' })
         setEditAd(null)
-        loadAds()
+        refreshAds()
       } else {
         addToast({ type: 'error', message: result.message || '保存失败' })
       }
@@ -167,7 +189,7 @@ export default function AdManage() {
       const result = await approveAd(ad.id)
       if (result.success) {
         addToast({ type: 'success', message: '复核成功' })
-        loadAds()
+        refreshAds()
       } else {
         addToast({ type: 'error', message: result.message || '操作失败' })
       }
@@ -181,7 +203,7 @@ export default function AdManage() {
       const result = await rejectAd(ad.id)
       if (result.success) {
         addToast({ type: 'success', message: '已取消复核' })
-        loadAds()
+        refreshAds()
       } else {
         addToast({ type: 'error', message: result.message || '操作失败' })
       }
@@ -197,7 +219,7 @@ export default function AdManage() {
       if (result.success) {
         addToast({ type: 'success', message: '删除成功' })
         setDeleteConfirm({ open: false, ad: null })
-        loadAds()
+        refreshAds()
       } else {
         addToast({ type: 'error', message: result.message || '删除失败' })
       }
@@ -208,10 +230,6 @@ export default function AdManage() {
     }
   }
 
-  if (loading && ads.length === 0) {
-    return <PageLoading />
-  }
-
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -220,7 +238,7 @@ export default function AdManage() {
           <h1 className="page-title">广告管理</h1>
           <p className="page-description">管理所有广告申请</p>
         </div>
-        <button onClick={() => loadAds()} className="btn-ios-secondary">
+        <button onClick={refreshAds} className="btn-ios-secondary">
           <RefreshCw className="w-4 h-4" />
           刷新
         </button>
@@ -233,7 +251,8 @@ export default function AdManage() {
           <Select
             value={filterStatus}
             onChange={setFilterStatus}
-            options={[{ value: '', label: '全部状态' }, ...STATUS_OPTIONS]}
+            options={[{ value: '', label: '全部状态' }, ...adStatusOptions]}
+            disabled={statusesLoading || Boolean(statusesError) || !adStatusOptions.length}
             className="w-32"
           />
         </div>
@@ -251,7 +270,7 @@ export default function AdManage() {
           <button onClick={handleSearch} className="btn-ios-primary">
             查询
           </button>
-          {(filterStatus || filterType) && (
+          {(activeFilters.status || activeFilters.type) && (
             <button onClick={handleReset} className="btn-ios-secondary text-red-500">
               重置
             </button>
@@ -259,8 +278,11 @@ export default function AdManage() {
         </div>
       </div>
 
-      {typesError && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-600 dark:text-red-400">
+      {typesError && !editAd && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-600 dark:text-red-400">
         {typesError}<button onClick={() => void reloadTypes()} className="btn-ios-secondary">重新加载类型</button>
+      </div>}
+      {statusesError && !editAd && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-600 dark:text-red-400">
+        {statusesError}<button type="button" onClick={() => void reloadStatuses()} className="btn-ios-secondary">重新加载状态</button>
       </div>}
       {/* 表格 */}
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="vben-card">
@@ -269,9 +291,9 @@ export default function AdManage() {
             <Megaphone className="w-4 h-4" />
             广告列表
           </h2>
-          <span className="badge-primary">{total} 条</span>
+          {!listError && <span className="badge-primary">{total} 条</span>}
         </div>
-        <div className="relative">
+        <div className="relative" aria-busy={loading}>
         {loading && <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm"><Loading text="加载中..." /></div>}
         <div className="table-scroll">
             <table className="w-full text-sm">
@@ -287,10 +309,19 @@ export default function AdManage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
-                {ads.length === 0 ? (
+                {listError ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-12 text-center">
+                      <div role="alert" className="flex flex-wrap items-center justify-center gap-3 text-red-600 dark:text-red-400">
+                        {listError}
+                        <button type="button" onClick={refreshAds} className="btn-ios-secondary">重新加载列表</button>
+                      </div>
+                    </td>
+                  </tr>
+                ) : ads.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-12 text-center text-slate-500">
-                      暂无广告
+                      {!loading && '暂无广告'}
                     </td>
                   </tr>
                 ) : (
@@ -323,18 +354,20 @@ export default function AdManage() {
                         {ad.status === 'approved' ? (
                           <span className="badge-success flex items-center gap-1 w-fit">
                             <CheckCircle className="w-3 h-3" />
-                            已复核
+                            {statusLabels.get(ad.status) ?? '状态名称未加载'}
                           </span>
                         ) : ad.status === 'unpaid' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 w-fit">
                             <DollarSign className="w-3 h-3" />
-                            待付款
+                            {statusLabels.get(ad.status) ?? '状态名称未加载'}
                           </span>
-                        ) : (
+                        ) : ad.status === 'pending' ? (
                           <span className="badge-warning flex items-center gap-1 w-fit">
                             <Clock className="w-3 h-3" />
-                            待复核
+                            {statusLabels.get(ad.status) ?? '状态名称未加载'}
                           </span>
+                        ) : (
+                          <span className="text-slate-600 dark:text-slate-300">{statusLabels.get(ad.status) ?? '状态名称未加载'}</span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-slate-500">
@@ -382,8 +415,8 @@ export default function AdManage() {
             </table>
         </div>
         </div>
-        <Pager page={page} pageSize={pageSize} total={total} loading={loading}
-          onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
+        {!listError && <Pager page={page} pageSize={pageSize} total={total} loading={loading}
+          onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />}
       </motion.div>
 
       {/* 编辑弹窗 */}
@@ -393,11 +426,23 @@ export default function AdManage() {
             title: { value: formTitle, onChange: setFormTitle }, content: { value: formContent, onChange: setFormContent },
             link: { value: formLink, onChange: setFormLink }, image: { value: formImageUrl, onChange: setFormImageUrl },
             type: { value: formAdType, onChange: setFormAdType },
-          }} typeOptions={adTypeOptions} typesLoading={typesLoading} typesError={typesError} saving={saving} onSave={handleSave}
+          }} typeOptions={adTypeOptions} typesLoading={typesLoading} typesError={typesError} extraLoading={statusesLoading}
+          allowSaveWithTypesError onReloadTypes={reloadTypes}
+          saveDisabled={statusUnavailable} saving={saving} onSave={handleSave}
           onClose={() => setEditAd(null)}>
-          <div className="input-group"><label className="input-label">审核状态</label>
-            <Select value={formStatus} onChange={setFormStatus}
-              options={editAd.status === 'unpaid' ? STATUS_OPTIONS.filter((item) => item.value === 'unpaid') : STATUS_OPTIONS.filter((item) => item.value !== 'unpaid')} /></div>
+          <div className="input-group">
+            <label htmlFor="ad-review-status" className="input-label">审核状态</label>
+            <select id="ad-review-status" aria-describedby="ad-review-status-hint" className="input-ios dark:[color-scheme:dark]"
+              value={statusLabels.has(formStatus) ? formStatus : ''} onChange={(event) => setFormStatus(event.target.value)}
+              disabled={saving || statusesLoading || Boolean(statusesError) || !adStatusOptions.length}>
+              {!statusLabels.has(formStatus) && <option value="" disabled>{statusesLoading ? '正在加载审核状态…' : '请选择审核状态'}</option>}
+              {adStatusOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <p id="ad-review-status-hint" className="text-xs text-slate-500 dark:text-slate-400">修改审核状态不会更改实际付款记录。</p>
+            {statusesError && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-600 dark:text-red-400">
+              {statusesError}<button type="button" onClick={() => void reloadStatuses()} className="btn-ios-secondary btn-sm">重新加载状态</button>
+            </div>}
+          </div>
           <div className="input-group"><label className="input-label">到期日期</label>
             <input type="date" value={formExpireDate} onChange={(e) => setFormExpireDate(e.target.value)} className="input-ios" /></div>
         </AdvertisementFormModal>

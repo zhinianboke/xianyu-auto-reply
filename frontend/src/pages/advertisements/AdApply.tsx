@@ -250,7 +250,7 @@ export default function AdApply() {
                   <th className="px-4 py-3 text-left font-medium">类型</th>
                   <th className="px-4 py-3 text-left font-medium">图片</th>
                   <th className="px-4 py-3 text-left font-medium">到期日</th>
-                  <th className="px-4 py-3 text-left font-medium">状态</th>
+                  <th className="px-4 py-3 text-left font-medium">审核状态</th>
                   <th className="px-4 py-3 text-left font-medium">创建时间</th>
                   <th className="px-4 py-3 text-center font-medium">操作</th>
                 </tr>
@@ -311,7 +311,9 @@ export default function AdApply() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-center gap-1">
-                          {ad.status === 'unpaid' && (
+                          {ad.payment_block_reason ? (
+                            <span className="max-w-36 text-xs text-slate-600 dark:text-slate-300">{ad.payment_block_reason}</span>
+                          ) : ad.status === 'unpaid' && (
                             <button
                               onClick={() => { setPaymentAd(ad); setShowPayment(true) }}
                               className="px-3 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 rounded-lg shadow-sm hover:shadow-md transition-all flex items-center gap-1"

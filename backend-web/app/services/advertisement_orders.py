@@ -11,6 +11,8 @@ from common.models.recharge_order import RechargeOrder
 from common.utils.time_utils import get_beijing_now_naive
 
 AD_PAYMENT_TIMEOUT = timedelta(minutes=30)
+AD_PAYMENT_ALREADY_PAID = "该广告已付款，无需重复支付"
+AD_PAYMENT_LEGACY_REVIEW_REQUIRED = "历史付款记录待核实，请联系管理员"
 
 
 def payment_expired(order: RechargeOrder) -> bool:
@@ -26,6 +28,17 @@ async def payment_locked_ids(session: AsyncSession, ad_ids: list[int], *, lock: 
         RechargeOrder.order_type == "ad", RechargeOrder.ad_id.in_(ad_ids),
     )
     rows = await session.execute(statement.with_for_update() if lock else statement.distinct())
+    return set(rows.scalars())
+
+
+async def paid_payment_ids(session: AsyncSession, ad_ids: list[int], *, user_id: int) -> set[int]:
+    """批量查询本人的广告付款事实，不用审核状态推断是否已付款。"""
+    if not ad_ids:
+        return set()
+    rows = await session.execute(select(RechargeOrder.ad_id).where(
+        RechargeOrder.order_type == "ad", RechargeOrder.ad_id.in_(ad_ids),
+        RechargeOrder.user_id == user_id, RechargeOrder.status == "paid",
+    ).distinct())
     return set(rows.scalars())
 
 

@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.pickup_resource_lock import lock_pickup_read
+from app.services.pickup_resource_lock import lock_pickup_read, lock_pickup_write
 from common.db.query_conditions import not_deleted
 from common.models.card import Card
 from common.models.dock_record import DockRecord
@@ -27,7 +27,7 @@ async def read_pickup_dock_parent(
 async def lock_pickup_dock_chain(
     session: AsyncSession, record_id: int, user_id: int, parent_id: int | None,
 ) -> tuple[DockRecord | None, DockRecord | None]:
-    """锁定上游和当前归属记录，返回最新数据；锁冲突立即退出。"""
+    """锁定上游和当前归属记录，返回最新数据；支持 NOWAIT 的数据库立即拒绝锁冲突。"""
     parent = None
     if parent_id is not None:
         parent_stmt = select(DockRecord).where(
@@ -36,7 +36,8 @@ async def lock_pickup_dock_chain(
         parent = (await session.execute(lock_pickup_read(parent_stmt, session))).scalar_one_or_none()
     record_stmt = select(DockRecord).where(
         DockRecord.id == record_id, DockRecord.user_id == user_id,
-    ).with_for_update(nowait=True).execution_options(populate_existing=True)
+    ).execution_options(populate_existing=True)
+    record_stmt = lock_pickup_write(record_stmt, session)
     record = (await session.execute(record_stmt)).scalar_one_or_none()
     return record, parent
 
