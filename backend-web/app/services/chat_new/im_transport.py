@@ -24,9 +24,8 @@ TOKEN_INVALID_LWP_CODES = (400,)
 
 
 class ImRequestRejected(Exception):
-    """IM LWP 请求被服务端拒绝（响应 code 非 200 且不带 body）
+    """IM LWP 请求被服务端拒绝，携带响应 code 供调用方分类处理。
 
-    携带服务端返回的 code，供上层区分「Token/连接失效(400)」与其它拒绝原因。
     继承 Exception，原有 `except Exception` 的调用方行为不变。
     """
 
@@ -64,17 +63,15 @@ class ImTransportMixin:
             },
         }
 
-        try:
-            reg_response = await self._send_and_wait(reg_mid, reg_msg, timeout=5)
-            reg_code = reg_response.get("code", 0)
-            logger.info(
-                f"【{self.account_id}】注册响应: code={reg_code}, "
-                f"body={json.dumps(reg_response.get('body', {}), ensure_ascii=False)[:200]}"
-            )
-            if reg_code != 200:
-                logger.warning(f"【{self.account_id}】注册返回非200: {reg_code}")
-        except Exception as e:
-            logger.warning(f"【{self.account_id}】等待注册响应异常: {e}，继续尝试")
+        reg_response = await self._send_and_wait(reg_mid, reg_msg, timeout=5)
+        reg_code = reg_response.get("code", 0)
+        logger.info(
+            f"【{self.account_id}】注册响应: code={reg_code}, "
+            f"body={json.dumps(reg_response.get('body', {}), ensure_ascii=False)[:200]}"
+        )
+        if reg_code != 200:
+            logger.warning(f"【{self.account_id}】注册返回非200: {reg_code}")
+            raise ImRequestRejected(f"IM注册返回非200: {reg_code}", reg_code)
 
         # 发送 ackDiff
         current_time = int(time.time() * 1000)
