@@ -64,8 +64,9 @@ personal_router = APIRouter(tags=["个人资金流水"], route_class=FundFlowRou
 
 FlowPage = Annotated[int, Query(ge=1, description="页码")]
 FlowPageSize = Annotated[int, Query(ge=1, le=100, description="每页条数")]
-FlowType = Annotated[str, Query(alias="type", max_length=64, description="流水类型字典值")]
+FlowType = Annotated[str, Query(alias="type", max_length=64, description="收支类型字典值")]
 FlowDescription = Annotated[str, Query(max_length=500, description="流水描述字面包含查询")]
+FlowScene = Annotated[str, Query(max_length=64, description="流水类型：触发场景字典值")]
 
 
 @router.get("/users/{user_id}/fund-flows", response_model=ApiResponse)
@@ -75,13 +76,14 @@ async def list_user_fund_flows(
     page_size: FlowPageSize = 20,
     flow_type: FlowType = "",
     description: FlowDescription = "",
+    scene: FlowScene = "",
     _: User = Depends(deps.get_current_admin_user),
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
     """按路径中的用户精确分页，管理员权限在读取目标及流水之前校验。"""
     data = await FundFlowService(session).get_user_fund_flows(
         user_id=user_id, page=page, page_size=page_size,
-        flow_type=flow_type, description=description,
+        flow_type=flow_type, description=description, scene=scene,
     )
     return ApiResponse(success=True, message="资金流水查询成功", data=data)
 
@@ -92,12 +94,13 @@ async def list_my_fund_flows(
     page_size: FlowPageSize = 20,
     flow_type: FlowType = "",
     description: FlowDescription = "",
+    scene: FlowScene = "",
     current_user: User = Depends(deps.get_current_active_user),
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
     """个人入口仅用已认证用户的编号查询；任何角色都不能通过这一入口指定其他用户。"""
     data = await FundFlowService(session).get_user_fund_flows(
         user_id=current_user.id, page=page, page_size=page_size,
-        flow_type=flow_type, description=description,
+        flow_type=flow_type, description=description, scene=scene,
     )
     return ApiResponse(success=True, message="资金流水查询成功", data=data)

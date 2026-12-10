@@ -28,7 +28,7 @@ from app.services.card_service import CardService
 from app.services.dock_code_binding_service import bind_source_dock_code
 from app.services.dock_record_service import DockRecordService
 from app.services.dock_lock_guard import require_supplier_unbind_allowed
-from app.services.fund_flow_service import FundFlowService
+from app.services.fund_flow_service import FundFlowQueryError, FundFlowService
 from app.services.order_delivery_query_service import OrderDeliveryQueryService
 from app.services.pickup_service import PickupService
 from app.services.pickup_source_binding import get_pickup_link_binding_error
@@ -537,24 +537,24 @@ async def get_sub_dealer_details(
 async def get_fund_flows(
     page: int = Query(default=1, ge=1, description="页码"),
     page_size: int = Query(default=20, ge=1, le=100, description="每页数量"),
-    flow_type: str = Query(default="", alias="type", description="流水类型：income/expense"),
+    flow_type: str = Query(default="", alias="type", description="收支类型：income/expense/fee"),
     username: str = Query(default="", description="用户名模糊筛选（仅管理员生效）"),
     description: str = Query(default="", max_length=500, description="流水描述模糊筛选"),
+    scene: str = Query(default="", max_length=64, description="流水类型：触发场景字典值"),
     current_user: User = Depends(deps.get_current_active_user),
     service: FundFlowService = Depends(get_fund_flow_service),
 ):
     """获取资金流水列表，支持按描述模糊筛选，管理员还可按用户名筛选"""
     user_id, is_admin = resolve_owner_scope(current_user)
-    result = await service.get_fund_flows_paginated(
-        user_id=user_id,
-        flow_type=flow_type,
-        # 用户名筛选仅对管理员生效，普通用户已被 user_id 限定为本人
-        username=username if is_admin else "",
-        description=description,
-        page=page,
-        page_size=page_size,
-    )
-    return result
+    try:
+        return await service.get_fund_flows_paginated(
+            user_id=user_id, flow_type=flow_type, scene=scene,
+            # 用户名筛选仅对管理员生效，普通用户已被 user_id 限定为本人
+            username=username if is_admin else "", description=description,
+            page=page, page_size=page_size,
+        )
+    except FundFlowQueryError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc), data=None)
 
 
 # ========== 货源管理（对接码绑定） ==========

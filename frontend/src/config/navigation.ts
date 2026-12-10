@@ -170,7 +170,6 @@ export const adminNavItems: NavEntry[] = [
     ],
   },
   { key: 'admin-scheduled-tasks', icon: Timer, label: '定时任务', path: '/admin/scheduled-tasks', adminOnly: true },
-  { key: 'admin-announcements', icon: Megaphone, label: '公告管理', path: '/admin/announcements', adminOnly: true },
   {
     key: 'admin-advertising',
     icon: Image,
@@ -178,6 +177,7 @@ export const adminNavItems: NavEntry[] = [
     adminOnly: true,
     children: [
       { key: 'admin-ad-manage', icon: Image, label: '广告管理', path: '/admin/ad-manage', adminOnly: true },
+      { key: 'admin-announcements', icon: Megaphone, label: '公告管理', path: '/admin/announcements', adminOnly: true },
       { key: 'admin-popup-announcements', icon: Megaphone, label: '弹窗公告', path: '/admin/popup-announcements', adminOnly: true },
       { key: 'admin-site-messages', icon: Mail, label: '站内信', path: '/admin/site-messages', adminOnly: true },
     ],

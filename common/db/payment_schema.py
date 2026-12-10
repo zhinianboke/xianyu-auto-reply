@@ -6,7 +6,6 @@ from sqlalchemy import text
 
 from common.db.idempotent_insert import insert_defaults
 from common.models.data_dictionary import XYDataDictionary
-from common.models.fund_flow import FUND_FLOW_TYPE_DICTIONARY
 from common.models.payment_order_dictionary import PAYMENT_ORDER_DICTIONARIES
 from common.models.recharge_order import (
     SELF_UNBLOCK_RESULT_DICT,
@@ -37,19 +36,6 @@ _PAYMENT_COLUMNS = (
     ("unblock_paid_amount", "VARCHAR(32) DEFAULT NULL COMMENT '早于下单响应的自助解封验签支付金额'"),
     ("unblock_zzcode_checkout_unknown", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '自助解封码支付下单结果是否未知：1-未知，0-未标记'"),
 )
-
-
-async def ensure_fund_flow_dictionary(conn) -> None:
-    """启动入口幂等补齐流水类型；接收初始化连接，保留已有中文名及启用状态。"""
-    now = get_beijing_now_naive()
-    for sort_order, (value, label) in enumerate((
-        ("income", "收入"), ("expense", "支出"), ("fee", "手续费"),
-    )):
-        await insert_defaults(conn, XYDataDictionary.__table__, {
-            "dict_type": FUND_FLOW_TYPE_DICTIONARY, "dict_value": value,
-            "dict_label": label, "sort_order": sort_order, "enabled": True,
-            "created_at": now, "updated_at": now,
-        }, ("dict_type", "dict_value"))
 
 
 async def ensure_payment_order_dictionaries(conn) -> None:
@@ -121,7 +107,6 @@ async def ensure_payment_schema(conn) -> None:
     elif nullable != "YES":
         raise RuntimeError("支付订单所属用户字段缺失，请联系管理员")
     await _ensure_recharge_activation_pending(conn)
-    await ensure_fund_flow_dictionary(conn)
     await ensure_payment_order_dictionaries(conn)
     token_index = (await conn.execute(text(
         "SELECT NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS "

@@ -23,7 +23,7 @@ from app.services.zzcode_service import (
     ZzcodeOrderResultUnknownError,
     ZzcodeService,
 )
-from common.models.fund_flow import FundFlow
+from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.recharge_order import PAYMENT_ORDER_UNBLOCK, RechargeOrder
 from common.models.user_setting import UserSetting
 from common.utils.time_utils import get_beijing_now_naive
@@ -393,7 +393,8 @@ class PaymentCheckoutService:
             self.session.add(UserSetting(user_id=order.user_id, key=BALANCE_KEY, value=str(after), description="用户余额"))
         channel_label = "码支付" if channel == CHANNEL_ZZCODE else "支付宝当面付"
         self.session.add(FundFlow(
-            user_id=order.user_id, type="income", amount=str(order.amount), balance_before=str(before),
+            user_id=order.user_id, scene=FundFlowScene.RECHARGE.value,
+            type="income", amount=str(order.amount), balance_before=str(before),
             balance_after=str(after), order_id=order.id,
             description=f"余额充值（{channel_label}）订单号: {order.order_no}",
         ))

@@ -37,9 +37,11 @@ async def get_ad_prices(current_user: User = Depends(get_current_active_user),
 @router.get("/admin", response_model=ApiResponse)
 async def get_all_ads(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
     status: str | None = None, ad_type: str | None = None,
+    user_keyword: str = Query("", max_length=255), unexpired_only: bool = False,
     current_user: User = Depends(get_current_admin_user), db: AsyncSession = Depends(get_db_session)) -> ApiResponse:
-    """管理员分页查询广告，支持类型和状态筛选。"""
-    return await AdvertisementService(db).list_ads(page, page_size, status=status, ad_type=ad_type)
+    """管理员分页查询广告，支持类型、状态、申请用户和仅未到期筛选。"""
+    return await AdvertisementService(db).list_ads(page, page_size, status=status, ad_type=ad_type,
+        user_keyword=user_keyword, unexpired_only=unexpired_only)
 
 
 @router.get("/admin/statuses", response_model=ApiResponse)

@@ -32,6 +32,7 @@ from common.db.site_message_template_schema import ensure_site_message_template_
 from common.db.delivery_timeout_schema import ensure_delivery_timeout_index
 from common.db.scheduled_publish_rule_schema import ensure_scheduled_publish_rule_schema
 from common.db.payment_schema import ensure_payment_schema
+from common.db.fund_flow_schema import ensure_fund_flow_schema
 from common.db.item_query_indexes import ensure_item_query_indexes
 from common.db.api_keyword_schema import ensure_api_keyword_schema
 from common.db.user_role_dictionary import ensure_user_role_dictionary
@@ -1361,7 +1362,8 @@ class DatabaseInitializer:
             CREATE TABLE IF NOT EXISTS xy_fund_flows (
                 id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
                 user_id BIGINT NOT NULL COMMENT '用户ID',
-                type VARCHAR(32) NOT NULL COMMENT '流水类型：income-收入，expense-支出',
+                scene VARCHAR(64) DEFAULT NULL COMMENT '流水类型：资金变动触发场景字典值，历史未记录为空',
+                type VARCHAR(32) NOT NULL COMMENT '收支类型：income-收入，expense-支出，fee-手续费',
                 amount VARCHAR(32) NOT NULL COMMENT '发生额',
                 balance_before VARCHAR(32) NOT NULL COMMENT '发生前余额',
                 balance_after VARCHAR(32) NOT NULL COMMENT '发生后余额',
@@ -2346,6 +2348,10 @@ class DatabaseInitializer:
                 with suppress_db_warnings():
                     # 1. 创建所有表
                     await self.create_all_tables()
+
+                    # 所有写流水服务依赖场景字段，只由 Backend-Web 补齐，保留历史记录。
+                    async with ddl_connection() as conn:
+                        await ensure_fund_flow_schema(conn)
 
                     # 安全配置按分组管理；只补字段、缺失配置和迁移分组，保留已有键值。
                     async with ddl_connection() as conn:

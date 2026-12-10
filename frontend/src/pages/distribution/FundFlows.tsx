@@ -2,7 +2,7 @@
  * 资金流水页面
  * 
  * 功能：展示当前用户的资金流水记录，管理员可查看所有用户的流水
- * 支持按类型、用户名、描述筛选和后端分页、指定页跳转
+ * 支持按流水类型（触发场景）、收支类型、用户名、描述筛选和后端分页、指定页跳转
  */
 import { useState } from 'react'
 import { RefreshCw, Wallet } from 'lucide-react'
@@ -11,29 +11,24 @@ import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { EMPTY_FUND_FLOW_FILTERS, submitFundFlowSearchOnEnter, useFundFlows, type FundFlowFilters } from '../personalSettings/useFundFlows'
 
-/** 流水类型中文映射 */
-const FLOW_TYPE_MAP: Record<string, string> = {
-  income: '收入',
-  expense: '支出',
-  fee: '手续费',
-}
-
 export function FundFlows() {
   const isAdmin = useAuthStore(state => Boolean(state.user?.is_admin))
-  const { data, page, pageSize, loading, error, load: loadData, tableScrollRef } = useFundFlows(true, 'distribution')
+  const { data, types, scenes, page, pageSize, loading, error, load: loadData, tableScrollRef } = useFundFlows(true, 'distribution')
   const flows = data?.list ?? []
   const [flowType, setFlowType] = useState('')
+  const [scene, setScene] = useState('')
   // 用户名查询草稿（仅管理员使用）
   const [username, setUsername] = useState('')
   const [description, setDescription] = useState('')
   const [appliedFilters, setAppliedFilters] = useState<FundFlowFilters>(EMPTY_FUND_FLOW_FILTERS)
-  const hasAppliedFilters = Boolean(appliedFilters.flowType || appliedFilters.username || appliedFilters.description)
+  const hasAppliedFilters = Boolean(appliedFilters.scene || appliedFilters.flowType || appliedFilters.username || appliedFilters.description)
 
   // 查询：以当前选中的条件回到第 1 页
   const handleSearch = () => {
     if (loading) return
     const filters = {
       flowType,
+      scene,
       username: username.trim(),
       description: description.trim(),
     }
@@ -45,6 +40,7 @@ export function FundFlows() {
   const handleReset = () => {
     if (loading) return
     setFlowType('')
+    setScene('')
     setUsername('')
     setDescription('')
     setAppliedFilters(EMPTY_FUND_FLOW_FILTERS)
@@ -79,18 +75,24 @@ export function FundFlows() {
       {/* 筛选 */}
       <div className="vben-card">
         <div className="vben-card-body">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-end gap-4">
+            <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
+              流水类型：
+              <select value={scene} onChange={event => setScene(event.target.value)} className="input-ios w-auto py-1.5 px-3 text-sm">
+                <option value="">全部流水类型</option>
+                {scenes.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
             <div className="flex items-center gap-2">
-              <span className="text-sm text-gray-600 dark:text-gray-400">流水类型：</span>
+              <span className="text-sm text-gray-600 dark:text-gray-400">类型：</span>
               <select
+                aria-label="类型（收支）"
                 value={flowType}
                 onChange={(e) => setFlowType(e.target.value)}
                 className="input-ios w-auto py-1.5 px-3 text-sm"
               >
                 <option value="">全部</option>
-                <option value="income">收入</option>
-                <option value="expense">支出</option>
-                <option value="fee">手续费</option>
+                {types.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             </div>
             {isAdmin && (
@@ -147,6 +149,7 @@ export function FundFlows() {
                   <tr>
                     <th className="whitespace-nowrap">ID</th>
                     <th className="whitespace-nowrap">用户</th>
+                    <th className="whitespace-nowrap">流水类型</th>
                     <th className="whitespace-nowrap">类型</th>
                     <th className="whitespace-nowrap">发生额</th>
                     <th className="whitespace-nowrap">发生前余额</th>
@@ -160,7 +163,7 @@ export function FundFlows() {
                 <tbody>
                   {!loading && data && flows.length === 0 ? (
                     <tr>
-                      <td colSpan={10}>
+                      <td colSpan={11}>
                         <div className="empty-state py-8">
                           <Wallet className="empty-state-icon" />
                           <p className="text-gray-500">{hasAppliedFilters ? '未找到符合查询条件的流水' : '暂无资金流水记录'}</p>
@@ -174,6 +177,7 @@ export function FundFlows() {
                         <td className="text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap">
                           {flow.username || '-'}
                         </td>
+                        <td className="whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">{flow.scene_label}</td>
                         <td>
                           <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${
                             flow.type === 'income'
@@ -182,7 +186,7 @@ export function FundFlows() {
                               ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
                               : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
                           }`}>
-                            {FLOW_TYPE_MAP[flow.type] || flow.type}
+                            {flow.type_label}
                           </span>
                         </td>
                         <td className="text-sm font-medium">

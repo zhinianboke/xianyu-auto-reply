@@ -116,6 +116,9 @@ export interface FundFlow {
   id: number
   user_id: number
   username?: string       // 关联用户名（用户被删除时为空）
+  scene: string           // 流水类型：触发场景字典值
+  scene_label: string     // 触发场景中文名（数据库字典）
+  type_label: string      // 收支类型中文名（数据库字典）
   type: string            // income-收入，expense-支出
   amount: string          // 发生额
   balance_before: string  // 发生前余额
@@ -127,8 +130,11 @@ export interface FundFlow {
 }
 
 // 资金流水列表响应
+export interface FundFlowTypeOption { value: string; label: string; enabled: boolean }
 export interface FundFlowListResponse {
   list: FundFlow[]
+  types: FundFlowTypeOption[]
+  scenes: FundFlowTypeOption[]
   total: number
   page: number
   page_size: number
@@ -254,6 +260,7 @@ export const getFundFlows = (
   flowType: string = '',
   username: string = '',
   description: string = '',
+  scene: string = '',
 ): Promise<FundFlowListResponse> => {
   const params = new URLSearchParams()
   params.append('page', String(page))
@@ -261,6 +268,7 @@ export const getFundFlows = (
   if (flowType) params.append('type', flowType)
   if (username) params.append('username', username)
   if (description.trim()) params.append('description', description.trim())
+  if (scene) params.append('scene', scene)
   return get(`/api/v1/distribution/fund-flows?${params.toString()}`)
 }
 

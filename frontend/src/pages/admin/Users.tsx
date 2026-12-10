@@ -52,6 +52,7 @@ export function Users() {
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [total, setTotal] = useState(0)
+  const [totalBalance, setTotalBalance] = useState<string | null>(null)
 
   // 编辑条件与已生效条件分离，下拉选择不会发起查询，翻页保留已生效条件。
   const [searchUsername, setSearchUsername] = useState('')
@@ -72,6 +73,7 @@ export function Users() {
     if (!_hasHydrated || !isAuthenticated || !token) return
     try {
       setLoading(true)
+      setTotalBalance(null)
       const result = await getUsers({ page: currentPage, pageSize, ...appliedFilters })
       if (!result.success) {
         setUsers([])
@@ -81,6 +83,7 @@ export function Users() {
       }
       setUsers(result.data || [])
       setTotal(result.total || 0)
+      setTotalBalance(result.total_balance ?? null)
       setRoleOptions(result.roles || [])
     } catch (error) {
       addToast({ type: 'error', message: getApiErrorMessage(error, '加载用户列表失败') })
@@ -257,7 +260,10 @@ export function Users() {
             <UsersIcon className="w-4 h-4" />
             用户列表
           </h2>
-          <span className="badge-primary whitespace-nowrap">{total} 个用户</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="badge-primary whitespace-nowrap">全部用户总余额：{loading ? '加载中…' : totalBalance === null ? '-' : `¥${totalBalance}`}</span>
+            <span className="badge-primary whitespace-nowrap">{total} 个用户</span>
+          </div>
         </div>
         <div className="table-scroll">
           <table className="table-ios min-w-[2200px] whitespace-nowrap">

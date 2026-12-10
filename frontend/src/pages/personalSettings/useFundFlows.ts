@@ -5,9 +5,9 @@ import { getMyFundFlows, getUserFundFlows, type FundFlowTypeOption } from '@/api
 import { ApiBusinessError, getApiErrorMessage } from '@/utils/apiError'
 import { useUIStore } from '@/store/uiStore'
 
-export interface FundFlowFilters { flowType: string; description: string; username?: string }
-export const EMPTY_FUND_FLOW_FILTERS: FundFlowFilters = { flowType: '', description: '' }
-type FundFlowData = FundFlowListResponse & { types?: FundFlowTypeOption[] }
+export interface FundFlowFilters { flowType: string; scene: string; description: string; username?: string }
+export const EMPTY_FUND_FLOW_FILTERS: FundFlowFilters = { flowType: '', scene: '', description: '' }
+type FundFlowData = FundFlowListResponse
 type FundFlowScope = 'distribution' | 'self' | 'user'
 
 /** 仅在明确按回车提交时查询，输入法确认候选字和长按回车不提交。 */
@@ -23,6 +23,7 @@ export function useFundFlows(visible: boolean, scope: FundFlowScope, userId?: nu
   const [data, setData] = useState<FundFlowData | null>(null)
   const [loading, setLoading] = useState(true)
   const [types, setTypes] = useState<FundFlowTypeOption[]>([])
+  const [scenes, setScenes] = useState<FundFlowTypeOption[]>([])
   const [error, setError] = useState('')
   // 查询位置独立于结果保存，错误清空列表时仍能原页、原条数重试。
   const [page, setPage] = useState(1)
@@ -40,15 +41,15 @@ export function useFundFlows(visible: boolean, scope: FundFlowScope, userId?: nu
     setLoading(true)
     setError('')
     const request: Promise<FundFlowData> = scope === 'distribution'
-      ? getFundFlows(page, pageSize, filters.flowType, filters.username ?? '', filters.description).then(result => {
+      ? getFundFlows(page, pageSize, filters.flowType, filters.username ?? '', filters.description, filters.scene).then(result => {
           const response = result as FundFlowListResponse & { success?: boolean; message?: string; code?: number }
           if (response?.success === false) throw new ApiBusinessError(response.message || '资金流水查询失败', response.code)
           return result
         })
       : (scope === 'self'
-          ? getMyFundFlows(page, pageSize, filters.flowType, filters.description)
+          ? getMyFundFlows(page, pageSize, filters.flowType, filters.description, filters.scene)
           : typeof userId === 'number' && Number.isSafeInteger(userId) && userId > 0
-            ? getUserFundFlows(userId, page, pageSize, filters.flowType, filters.description)
+            ? getUserFundFlows(userId, page, pageSize, filters.flowType, filters.description, filters.scene)
             : Promise.reject(new ApiBusinessError('目标用户无效，请重新选择用户'))
         ).then(response => {
           if (!response?.success || !response.data) throw new ApiBusinessError(response?.message || '资金流水查询失败', response?.code)
@@ -59,13 +60,14 @@ export function useFundFlows(visible: boolean, scope: FundFlowScope, userId?: nu
         if (!result || !Array.isArray(result.list)
           || ![result.page, result.page_size, result.total, result.total_pages].every(Number.isSafeInteger)
           || !(result.page >= 1) || !(result.page_size >= 1) || !(result.total >= 0) || !(result.total_pages >= 0)
-          || (scope !== 'distribution' && !Array.isArray(result.types))) {
+          || !Array.isArray(result.types) || !Array.isArray(result.scenes)) {
           throw new ApiBusinessError('资金流水响应不完整，请刷新重试')
         }
         setData(result)
         setPage(result.page)
         setPageSize(result.page_size)
         if (result.types) setTypes(result.types)
+        setScenes(result.scenes)
       }
     }).catch(reason => {
       if (!mounted.current || requestGeneration !== generation.current) return
@@ -82,6 +84,7 @@ export function useFundFlows(visible: boolean, scope: FundFlowScope, userId?: nu
     mounted.current = visible
     setData(null)
     setTypes([])
+    setScenes([])
     setError('')
     setPage(1)
     setPageSize(20)
@@ -94,5 +97,5 @@ export function useFundFlows(visible: boolean, scope: FundFlowScope, userId?: nu
     if (data && tableScrollRef.current) tableScrollRef.current.scrollTop = 0
   }, [data])
 
-  return { data, types, page, pageSize, loading, error, load, tableScrollRef }
+  return { data, types, scenes, page, pageSize, loading, error, load, tableScrollRef }
 }

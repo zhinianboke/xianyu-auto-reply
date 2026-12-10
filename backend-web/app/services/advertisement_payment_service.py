@@ -19,7 +19,7 @@ from app.services.alipay_service import AlipayService
 from app.services.payment_config_service import CHANNEL_ALIPAY, CHANNEL_ZZCODE, PaymentConfigService
 from app.services.zzcode_service import ZzcodeOrderResultUnknownError, ZzcodeService
 from common.models.advertisement import Advertisement, AdStatus
-from common.models.fund_flow import FundFlow
+from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.recharge_order import RechargeOrder
 from common.models.user import User, UserRole
 from common.models.user_setting import UserSetting
@@ -240,7 +240,8 @@ class AdvertisementPaymentService:
             setting.value = str(after)
         else:
             self.session.add(UserSetting(user_id=admin.id, key="balance", value=str(after), description="用户余额"))
-        self.session.add(FundFlow(user_id=admin.id, type="income", amount=str(amount), balance_before=str(before),
+        self.session.add(FundFlow(user_id=admin.id, scene=FundFlowScene.ADVERTISEMENT_INCOME.value,
+            type="income", amount=str(amount), balance_before=str(before),
             balance_after=str(after), order_id=order.id, description=f"广告申请收入（广告ID:{ad.id} 标题:{ad.title}）"))
         if not isinstance(ad.months, int) or not 1 <= ad.months <= 120:
             raise ValueError("广告购买月数异常，请联系管理员")

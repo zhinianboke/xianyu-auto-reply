@@ -44,7 +44,7 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.models.fund_flow import FundFlow
+from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.user_setting import UserSetting
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,7 @@ class SettlementService:
             if cost > 0:
                 await self._deduct_balance(
                     user_id=dealer_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=cost,
                     description=f'支付卡券成本给货主（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -133,6 +134,7 @@ class SettlementService:
             if cost > 0:
                 await self._add_balance(
                     user_id=owner_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=cost,
                     description=f'收到一级代理卡券成本（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -142,6 +144,7 @@ class SettlementService:
             if fee > 0:
                 await self._deduct_balance(
                     user_id=owner_user_id,
+                    scene=FundFlowScene.DISTRIBUTION_FEE,
                     amount=fee,
                     description=f'分销手续费-货主承担（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -154,6 +157,7 @@ class SettlementService:
             if cost > 0:
                 await self._deduct_balance(
                     user_id=dealer_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=cost,
                     description=f'支付卡券成本给货主（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -163,6 +167,7 @@ class SettlementService:
             if fee > 0:
                 await self._deduct_balance(
                     user_id=dealer_user_id,
+                    scene=FundFlowScene.DISTRIBUTION_FEE,
                     amount=fee,
                     description=f'分销手续费-分销商承担（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -173,6 +178,7 @@ class SettlementService:
             if cost > 0:
                 await self._add_balance(
                     user_id=owner_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=cost,
                     description=f'收到一级代理卡券成本（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -237,6 +243,7 @@ class SettlementService:
             if l2_cost > 0:
                 await self._deduct_balance(
                     user_id=dealer_user_id,
+                    scene=FundFlowScene.DOCK_COST,
                     amount=l2_cost,
                     description=f'支付对接成本给一级代理（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -246,6 +253,7 @@ class SettlementService:
             if l2_cost > 0:
                 await self._add_balance(
                     user_id=level1_user_id,
+                    scene=FundFlowScene.DOCK_COST,
                     amount=l2_cost,
                     description=f'收到二级代理对接成本（订单: {order_no}）',
                     dock_record_id=parent_dock_record_id,
@@ -255,6 +263,7 @@ class SettlementService:
             if l1_cost > 0:
                 await self._deduct_balance(
                     user_id=level1_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=l1_cost,
                     description=f'支付卡券成本给货主（订单: {order_no}）',
                     dock_record_id=parent_dock_record_id,
@@ -264,6 +273,7 @@ class SettlementService:
             if l1_cost > 0:
                 await self._add_balance(
                     user_id=owner_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=l1_cost,
                     description=f'收到一级代理卡券成本（订单: {order_no}）',
                     dock_record_id=parent_dock_record_id,
@@ -273,6 +283,7 @@ class SettlementService:
             if fee > 0:
                 await self._deduct_balance(
                     user_id=owner_user_id,
+                    scene=FundFlowScene.DISTRIBUTION_FEE,
                     amount=fee,
                     description=f'分销手续费-货主承担（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -285,6 +296,7 @@ class SettlementService:
             if l2_cost > 0:
                 await self._deduct_balance(
                     user_id=dealer_user_id,
+                    scene=FundFlowScene.DOCK_COST,
                     amount=l2_cost,
                     description=f'支付对接成本给一级代理（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -294,6 +306,7 @@ class SettlementService:
             if fee > 0:
                 await self._deduct_balance(
                     user_id=dealer_user_id,
+                    scene=FundFlowScene.DISTRIBUTION_FEE,
                     amount=fee,
                     description=f'分销手续费-分销商承担（订单: {order_no}）',
                     dock_record_id=dock_record_id,
@@ -304,6 +317,7 @@ class SettlementService:
             if l2_cost > 0:
                 await self._add_balance(
                     user_id=level1_user_id,
+                    scene=FundFlowScene.DOCK_COST,
                     amount=l2_cost,
                     description=f'收到二级代理对接成本（订单: {order_no}）',
                     dock_record_id=parent_dock_record_id,
@@ -313,6 +327,7 @@ class SettlementService:
             if l1_cost > 0:
                 await self._deduct_balance(
                     user_id=level1_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=l1_cost,
                     description=f'支付卡券成本给货主（订单: {order_no}）',
                     dock_record_id=parent_dock_record_id,
@@ -322,6 +337,7 @@ class SettlementService:
             if l1_cost > 0:
                 await self._add_balance(
                     user_id=owner_user_id,
+                    scene=FundFlowScene.CARD_COST,
                     amount=l1_cost,
                     description=f'收到一级代理卡券成本（订单: {order_no}）',
                     dock_record_id=parent_dock_record_id,
@@ -345,6 +361,7 @@ class SettlementService:
         description: str,
         dock_record_id: Optional[int] = None,
         order_id: Optional[int] = None,
+        *, scene: FundFlowScene,
     ) -> bool:
         """增加用户余额（SELECT ... FOR UPDATE 行锁）
         
@@ -354,6 +371,7 @@ class SettlementService:
             description: 流水描述
             dock_record_id: 关联对接记录ID
             order_id: 关联代理订单ID
+            scene: 调用场景，必须由结算业务明确传入
             
         Returns:
             是否成功
@@ -388,6 +406,7 @@ class SettlementService:
         # 插入流水
         flow = FundFlow(
             user_id=user_id,
+            scene=scene.value,
             type='income',
             amount=str(amount),
             balance_before=str(balance_before),
@@ -413,6 +432,7 @@ class SettlementService:
         dock_record_id: Optional[int] = None,
         order_id: Optional[int] = None,
         flow_type: str = 'expense',
+        *, scene: FundFlowScene,
     ) -> bool:
         """扣减用户余额（SELECT ... FOR UPDATE 行锁）
         
@@ -423,6 +443,7 @@ class SettlementService:
             dock_record_id: 关联对接记录ID
             order_id: 关联代理订单ID
             flow_type: 流水类型，默认 expense，手续费扣除时传 fee
+            scene: 调用场景，必须由结算业务明确传入
             
         Returns:
             是否成功
@@ -457,6 +478,7 @@ class SettlementService:
         # 插入流水
         flow = FundFlow(
             user_id=user_id,
+            scene=scene.value,
             type=flow_type,
             amount=str(amount),
             balance_before=str(balance_before),

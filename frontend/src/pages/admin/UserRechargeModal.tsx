@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { rechargeUser } from '@/api/admin'
 import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage } from '@/utils/request'
+import { formatBalanceAmount, parseBalanceAmount } from '@/utils/balanceAmount'
 import type { User } from '@/types'
 
 interface Props {
@@ -22,48 +23,43 @@ export function UserRechargeModal({ user, onClose, onSuccess }: Props) {
   const [amount, setAmount] = useState('')
   const [remark, setRemark] = useState('')
   const [saving, setSaving] = useState(false)
+  const submittingRef = useRef(false)
 
   const currentBalance = useMemo(() => {
-    const val = Number(user.balance ?? '0')
-    return Number.isFinite(val) ? val : 0
+    return parseBalanceAmount(user.balance ?? '0')
   }, [user.balance])
 
   const parsedAmount = useMemo(() => {
-    const trimmed = amount.trim()
-    if (trimmed === '' || trimmed === '-') return null
-    const val = Number(trimmed)
-    return Number.isFinite(val) ? val : null
+    return parseBalanceAmount(amount)
   }, [amount])
 
   const estimatedBalance = useMemo(() => {
-    if (parsedAmount === null) return null
+    if (parsedAmount === null || currentBalance === null) return null
     return currentBalance + parsedAmount
   }, [currentBalance, parsedAmount])
 
   const handleSave = async () => {
+    if (submittingRef.current) return
     const trimmed = amount.trim()
     if (trimmed === '' || trimmed === '-') {
       addToast({ type: 'warning', message: '请输入调整金额' })
       return
     }
-    const val = Number(trimmed)
-    if (!Number.isFinite(val)) {
-      addToast({ type: 'warning', message: '请输入正确的金额' })
+    if (parsedAmount === null) {
+      addToast({ type: 'warning', message: '请输入正确的金额，最多保留两位小数' })
       return
     }
-    if (val === 0) {
+    if (parsedAmount === 0n) {
       addToast({ type: 'warning', message: '调整金额不能为0' })
       return
     }
-    if (Math.abs(val) > 10000) {
-      addToast({ type: 'warning', message: '单次调整金额不能超过10000元' })
-      return
-    }
-    if (estimatedBalance !== null && estimatedBalance < 0) {
-      addToast({ type: 'warning', message: `当前余额 ¥${currentBalance.toFixed(2)}，扣减后将为负，操作被拒绝` })
+    if (estimatedBalance !== null && estimatedBalance < 0n && currentBalance !== null) {
+      addToast({ type: 'warning', message: `当前余额 ¥${formatBalanceAmount(currentBalance)}，扣减后将为负，操作被拒绝` })
       return
     }
 
+    // 同步占用提交锁，防止 React 更新禁用状态前重复发送资金调整请求。
+    submittingRef.current = true
     setSaving(true)
     try {
       const result = await rechargeUser(user.user_id, { amount: trimmed, remark: remark.trim() })
@@ -76,6 +72,7 @@ export function UserRechargeModal({ user, onClose, onSuccess }: Props) {
     } catch (error) {
       addToast({ type: 'error', message: getApiErrorMessage(error, '余额调整失败') })
     } finally {
+      submittingRef.current = false
       setSaving(false)
     }
   }
@@ -97,23 +94,24 @@ export function UserRechargeModal({ user, onClose, onSuccess }: Props) {
             </div>
             <div className="flex items-center justify-between rounded-lg bg-slate-50 dark:bg-slate-700/40 px-4 py-3">
               <span className="text-sm text-slate-500 dark:text-slate-400">当前余额</span>
-              <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">¥{currentBalance.toFixed(2)}</span>
+              <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">{currentBalance === null ? '余额数据异常' : `¥${formatBalanceAmount(currentBalance)}`}</span>
             </div>
             <div className="input-group">
               <label className="input-label">调整金额 <span className="text-red-500">*</span></label>
               <input
                 className="input-ios"
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 value={amount}
+                disabled={saving}
                 onChange={(event) => setAmount(event.target.value)}
                 placeholder="正数为充值，负数为扣减，如 10.00 或 -5.00"
               />
             </div>
             <div className="flex items-center justify-between rounded-lg bg-blue-50 dark:bg-blue-900/20 px-4 py-3">
               <span className="text-sm text-slate-500 dark:text-slate-400">调整后余额（预估）</span>
-              <span className={`font-medium tabular-nums ${estimatedBalance !== null && estimatedBalance < 0 ? 'text-red-500' : 'text-blue-600 dark:text-blue-400'}`}>
-                {estimatedBalance === null ? '—' : `¥${estimatedBalance.toFixed(2)}`}
+              <span className={`font-medium tabular-nums ${estimatedBalance !== null && estimatedBalance < 0n ? 'text-red-500' : 'text-blue-600 dark:text-blue-400'}`}>
+                {estimatedBalance === null ? '—' : `¥${formatBalanceAmount(estimatedBalance)}`}
               </span>
             </div>
             <div className="input-group">
@@ -121,6 +119,7 @@ export function UserRechargeModal({ user, onClose, onSuccess }: Props) {
               <input
                 className="input-ios"
                 value={remark}
+                disabled={saving}
                 onChange={(event) => setRemark(event.target.value)}
                 placeholder="可选，记录本次调整原因"
                 maxLength={200}

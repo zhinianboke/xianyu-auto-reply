@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp
 
 from app.core.config import get_settings
+from app.core.public_error_response import PublicDatabaseErrorMiddleware
 from app.core.qrcode_files import STATIC_ROOT, QrcodeStaticFiles
 from app.services.db_backup_log_service import DbBackupLogService
 from app.services.system_setting_service import SystemSettingService
@@ -262,7 +263,9 @@ class BackendWebApp(FastAPI):
 
     def build_middleware_stack(self) -> ASGIApp:
         """返回含统一访问日志的 ASGI 栈，覆盖正常响应及全局异常响应。"""
-        return RequestOriginLoggingMiddleware(super().build_middleware_stack())
+        return RequestOriginLoggingMiddleware(
+            PublicDatabaseErrorMiddleware(super().build_middleware_stack())
+        )
 
 
 app = BackendWebApp(
@@ -341,7 +344,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         content={
             "success": False,
             "code": exc.status_code,
-            "message": exc.detail,
+            "message": get_public_database_error_message(str(exc.detail)) or exc.detail,
             "data": None,
         },
     )
@@ -407,7 +410,7 @@ async def global_exception_handler(request, exc):
             content={
                 "success": False,
                 "code": exc.status_code,
-                "message": exc.detail,
+                "message": get_public_database_error_message(str(exc.detail)) or exc.detail,
                 "data": None,
             },
         )
@@ -421,7 +424,7 @@ async def global_exception_handler(request, exc):
         content={
             "success": False,
             "code": 500,
-            "message": public_error_message or f"服务器内部错误: {str(exc)}",
+            "message": public_error_message or "服务器内部错误，请稍后重试",
             "data": None,
         },
     )

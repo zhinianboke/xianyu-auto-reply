@@ -100,6 +100,11 @@ class AdminUserQueryService:
 
         total_stmt = select(func.count()).select_from(User).where(*conditions)
         total = (await self.session.execute(total_stmt)).scalar() or 0
+        # 全用户统计独立于列表筛选和分页，不限制启用、停用等状态。
+        balance_total_stmt = select(func.sum(cast(UserSetting.value, Numeric(65, 30)))).select_from(
+            UserSetting
+        ).join(User, User.id == UserSetting.user_id).where(UserSetting.key == BALANCE_KEY)
+        total_balance = (await self.session.execute(balance_total_stmt)).scalar_one_or_none()
         users_stmt = (
             select(User).where(*conditions)
             .order_by(User.created_at.desc(), User.id.desc()).limit(limit).offset(offset)
@@ -118,6 +123,7 @@ class AdminUserQueryService:
         return {
             "users": [build_admin_user_payload(user, cookie_counts, balances) for user in users],
             "total": total,
+            "total_balance": f"{total_balance if total_balance is not None else Decimal('0'):.2f}",
             "limit": limit,
             "offset": offset,
             "roles": [{"value": value, "label": label} for value, label in roles],

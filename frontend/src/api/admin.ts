@@ -70,7 +70,7 @@ const mapAdminUser = (user: AdminUserApiItem): User => ({
 })
 
 // 获取用户列表
-export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | ''; balanceNotZero?: boolean }): Promise<{ success: boolean; data?: User[]; total?: number; roles?: UserRoleOption[]; message?: string }> => {
+export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | ''; balanceNotZero?: boolean }): Promise<{ success: boolean; data?: User[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; message?: string }> => {
   const query = new URLSearchParams()
   const page = params?.page || 1
   const pageSize = params?.pageSize || 20
@@ -89,12 +89,12 @@ export const getUsers = async (params?: { page?: number; pageSize?: number; user
     query.set('balance_not_zero', 'true')
   }
 
-  const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; roles?: UserRoleOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`)
+  const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; total_balance?: string; roles?: UserRoleOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`)
   if (!result.success) {
     return { success: false, data: [], total: result.total, message: result.message }
   }
   const users: User[] = (result.users || []).map(mapAdminUser)
-  return { success: true, data: users, total: result.total, roles: result.roles, message: result.message }
+  return { success: true, data: users, total: result.total, total_balance: result.total_balance, roles: result.roles, message: result.message }
 }
 
 export const addUser = (payload: CreateAdminUserPayload): Promise<ApiResponse<{ user: AdminUserApiItem }>> => {

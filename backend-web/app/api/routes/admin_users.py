@@ -150,7 +150,7 @@ async def update_user(
 class AdminRechargeRequest(BaseModel):
     """管理员手动调整用户余额请求"""
     amount: str = Field(..., description="调整金额，正数为充值，负数为扣减，例如：10.00 或 -5.00")
-    remark: str = Field(default="", description="备注（可选）")
+    remark: str = Field(default="", max_length=200, description="备注（可选）")
 
 
 @router.post("/users/{user_id}/recharge", response_model=ApiResponse)
@@ -159,25 +159,30 @@ async def recharge_user(
     payload: AdminRechargeRequest,
     current_admin: User = Depends(deps.get_current_admin_user),
     session: AsyncSession = Depends(deps.get_db_session),
-    user_service: UserService = Depends(deps.get_user_service),
 ) -> ApiResponse:
     """管理员手动调整指定用户余额（正数充值 / 负数扣减）
 
     余额调整与流水写入在 RechargeService.manual_recharge 内加行锁防并发，
     并在 service 内部 commit，路由层不重复 commit。
     """
-    user = await user_service.get(user_id)
-    if not user:
-        return ApiResponse(success=False, message="用户不存在")
-
+    admin_id = current_admin.id
     service = RechargeService(session)
-    result = await service.manual_recharge(
-        admin_user_id=current_admin.id,
-        target_user_id=user_id,
-        amount=payload.amount,
-        remark=payload.remark,
-    )
+    try:
+        result = await service.manual_recharge(
+            admin_user_id=admin_id,
+            target_user_id=user_id,
+            amount=payload.amount,
+            remark=payload.remark,
+            authenticated_admin=current_admin,
+        )
+    except HTTPException:
+        await rollback_session(session, operation="余额调整鉴权失败")
+        raise
+    except Exception as exc:
+        logger.opt(exception=exc).error("余额调整异常：管理员={} 目标用户={}", admin_id, user_id)
+        return await _user_write_failure(session, "余额调整", user_id, exc)
     if not result.get("success"):
+        await rollback_session(session, operation="余额调整业务拒绝")
         return ApiResponse(success=False, message=result.get("message", "余额调整失败"))
     return ApiResponse(success=True, message=result.get("message", "余额调整成功"), data=result.get("data"))
 

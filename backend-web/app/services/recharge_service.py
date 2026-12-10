@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, Optional
 
 from dateutil.relativedelta import relativedelta
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.models.fund_flow import FundFlow
+from app.services.login_session_service import AdminWriteAuthorization
+from common.db.shared_row_lock import lock_exclusive_read
+from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.recharge_order import RechargeOrder
 from common.models.system_setting import SystemSetting
-from common.models.user import User
+from common.models.user import User, UserStatus
 from common.models.user_setting import UserSetting
 from app.services.payment_checkout_service import PaymentCheckoutService
 from common.utils.time_utils import get_beijing_now_naive, safe_isoformat
@@ -60,11 +63,13 @@ class RechargeService:
         target_user_id: int,
         amount: str,
         remark: str = '',
+        *,
+        authenticated_admin: User | None = None,
     ) -> Dict[str, Any]:
         """管理员手动调整用户余额（正数充值 / 负数扣减），加锁防并发
 
         复用与支付宝充值一致的加锁改余额 + 写流水模式：
-        SELECT ... FOR UPDATE 锁定 balance 行 -> 计算 balance_before/after ->
+        事务内重新确认管理员 -> 锁定目标用户及 balance 行 -> 计算 balance_before/after ->
         upsert UserSetting -> 插入 FundFlow -> commit。
 
         与支付宝充值的差异：
@@ -75,54 +80,91 @@ class RechargeService:
           （见 withdraw_risk_check.py，其按 '充值' in description 匹配充值订单）。
 
         Args:
-            admin_user_id: 操作管理员ID（记入流水描述，便于审计）
+            admin_user_id: 操作管理员ID，必须与后端认证对象一致，不作为独立授权依据
             target_user_id: 目标用户ID
             amount: 调整金额字符串，正数为充值，负数为扣减
             remark: 备注（可选）
+            authenticated_admin: 后端认证的管理员，事务内重新核对会话、角色与启用状态
 
         Returns:
             {'success': bool, 'message': str, 'data': {...}}
         """
-        # 校验金额：解析失败 / 为零 / 绝对值超上限均拒绝
+        if authenticated_admin is None or authenticated_admin.id != admin_user_id:
+            raise HTTPException(status_code=403, detail='余额调整需要当前管理员权限')
+        admin_user_id = await AdminWriteAuthorization(self.session, authenticated_admin).lock_current()
+
+        # 不设置金额业务上限；拒绝非有限数、零金额及无法按分精确表示的金额。
         try:
             amt = Decimal(amount)
-        except (InvalidOperation, ValueError):
+        except (InvalidOperation, TypeError, ValueError):
+            return {'success': False, 'message': '金额格式不正确'}
+        if not amt.is_finite():
             return {'success': False, 'message': '金额格式不正确'}
         if amt == 0:
             return {'success': False, 'message': '调整金额不能为0'}
-        if abs(amt) > Decimal('10000'):
-            return {'success': False, 'message': '单次调整金额不能超过10000元'}
+        if amt.as_tuple().exponent < -2:
+            return {'success': False, 'message': '调整金额最多保留两位小数'}
+        # 现有资金流水字段有实际存储容量，禁止数据库静默截断金额；不改表结构。
+        if max(amt.adjusted() + 1, 1) + 3 > FundFlow.__table__.c.amount.type.length:
+            return {'success': False, 'message': '调整金额超出资金流水存储容量，无法完整保存'}
+        amount_text = format(amt, '.2f')
+        if len(amount_text.lstrip('-')) > FundFlow.__table__.c.amount.type.length:
+            return {'success': False, 'message': '调整金额超出资金流水存储容量，无法完整保存'}
+        if len(remark) > 200:
+            return {'success': False, 'message': '备注不能超过200个字符'}
+
+        # 用户行锁覆盖余额记录尚不存在的情况，并防止目标删除后仍写入资金流水。
+        target_stmt = lock_exclusive_read(
+            select(User).where(User.id == target_user_id).execution_options(populate_existing=True),
+            self.session,
+        )
+        target = (await self.session.execute(target_stmt)).scalar_one_or_none()
+        if target is None or target.status == UserStatus.DELETED:
+            return {'success': False, 'message': '用户不存在或已删除'}
 
         # SELECT ... FOR UPDATE 锁定目标用户余额行，防止并发
         lock_stmt = select(UserSetting).where(
             UserSetting.user_id == target_user_id,
             UserSetting.key == BALANCE_KEY,
-        ).with_for_update()
+        ).with_for_update().execution_options(populate_existing=True)
         result = await self.session.execute(lock_stmt)
         balance_setting = result.scalar_one_or_none()
 
-        if balance_setting:
-            balance_before = Decimal(balance_setting.value or '0')
-        else:
-            balance_before = Decimal('0')
-
-        balance_after = balance_before + amt
+        try:
+            balance_before = Decimal(balance_setting.value) if balance_setting else Decimal('0')
+        except (InvalidOperation, TypeError, ValueError):
+            return {'success': False, 'message': '账户余额数据异常，请先核对'}
+        if not balance_before.is_finite():
+            return {'success': False, 'message': '账户余额数据异常，请先核对'}
+        capacity = FundFlow.__table__.c.balance_before.type.length
+        if balance_before.adjusted() + 1 > capacity or balance_before.as_tuple().exponent < -capacity:
+            return {'success': False, 'message': '账户余额超出资金流水存储容量，无法完整保存'}
+        with localcontext() as context:
+            # 根据真实金额位数提高精度，避免默认 28 位精度舍入大额余额。
+            context.prec = max(28, max(balance_before.adjusted(), amt.adjusted(), 0)
+                               - min(balance_before.as_tuple().exponent, amt.as_tuple().exponent, -2) + 3)
+            balance_after = balance_before + amt
+        balance_before_text = format(balance_before, 'f')
+        balance_after_text = format(balance_after, 'f')
+        if (len(balance_before_text) > FundFlow.__table__.c.balance_before.type.length
+                or len(balance_after_text) > FundFlow.__table__.c.balance_after.type.length):
+            return {'success': False, 'message': '账户余额超出资金流水存储容量，无法完整保存'}
 
         # 不允许扣成负余额
         if balance_after < 0:
             return {
                 'success': False,
-                'message': f'当前余额 ¥{balance_before:.2f}，扣减 ¥{abs(amt):.2f} 后将为负，操作被拒绝',
+                'message': f'当前余额 ¥{balance_before:.2f}，扣减 ¥{amount_text.lstrip("-")} 后将为负，操作被拒绝',
             }
 
         # upsert 余额
         if balance_setting:
-            balance_setting.value = str(balance_after)
+            balance_setting.value = balance_after_text
         else:
             balance_setting = UserSetting(
                 user_id=target_user_id,
                 key=BALANCE_KEY,
-                value=str(balance_after),
+                value=balance_after_text,
                 description='用户余额',
             )
             self.session.add(balance_setting)
@@ -139,10 +181,11 @@ class RechargeService:
             desc += f'，备注: {safe_remark}'
         flow = FundFlow(
             user_id=target_user_id,
+            scene=FundFlowScene.ADMIN_ADJUSTMENT.value,
             type=flow_type,
-            amount=str(abs(amt)),
-            balance_before=str(balance_before),
-            balance_after=str(balance_after),
+            amount=amount_text.lstrip('-'),
+            balance_before=balance_before_text,
+            balance_after=balance_after_text,
             description=desc,
         )
         self.session.add(flow)
@@ -241,6 +284,7 @@ class RechargeService:
         # 写流水：续期为支出，金额存绝对值
         flow = FundFlow(
             user_id=user_id,
+            scene=FundFlowScene.MEMBERSHIP_RENEWAL.value,
             type='expense',
             amount=str(total),
             balance_before=str(balance_before),

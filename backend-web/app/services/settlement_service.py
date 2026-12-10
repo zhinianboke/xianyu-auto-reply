@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.services.payment_config_service import WITHDRAW_DISABLED_KEY, is_withdraw_disabled
-from common.models.fund_flow import FundFlow
+from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.settlement_record import SettlementRecord
 from common.models.user_setting import UserSetting
 from common.models.user import User
@@ -178,6 +178,7 @@ class SettlementService:
 
         flow = FundFlow(
             user_id=user_id,
+            scene=FundFlowScene.WITHDRAWAL.value,
             type='expense',
             amount=str(withdraw_amount),
             balance_before=str(balance_before),

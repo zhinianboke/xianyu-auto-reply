@@ -5,7 +5,7 @@ from datetime import date
 
 from dateutil.relativedelta import relativedelta
 from loguru import logger
-from sqlalchemy import desc, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.advertisement import AdvertisementAdminUpdate
@@ -107,6 +107,11 @@ class AdvertisementService:
             "source": "local", "created_at": safe_isoformat(ad.created_at), "updated_at": safe_isoformat(ad.updated_at),
         }
 
+    @staticmethod
+    def _unexpired_condition():
+        """返回北京时间尚未到期的广告条件；到期当天及未设置到期日均有效。"""
+        return or_(Advertisement.expire_date >= get_beijing_now_naive().date(), Advertisement.expire_date.is_(None))
+
     @retry_ad_read
     async def get_public(self, placement: str, user_agent: str | None) -> ApiResponse:
         """仅查询指定位置已复核、未删除且未过期的广告，再合并相同位置的官方广告。"""
@@ -117,7 +122,7 @@ class AdvertisementService:
         ads = (await self.session.execute(select(Advertisement).where(
             not_deleted(Advertisement), Advertisement.status == AdStatus.APPROVED,
             Advertisement.ad_type.in_((carousel_type, text_type)),
-            (Advertisement.expire_date >= get_beijing_now_naive().date()) | Advertisement.expire_date.is_(None),
+            self._unexpired_condition(),
         ).order_by(desc(Advertisement.created_at)))).scalars().all()
         labels = await self._labels()
         groups: dict[str, list[dict]] = {"carousel": [], "text": []}
@@ -142,11 +147,32 @@ class AdvertisementService:
         return ApiResponse(success=True, data={item.value: values.get(f"ad_price.{item.value}", "") or "" for item in AdType})
 
     @retry_ad_read
-    async def list_ads(self, page: int, page_size: int, *, user_id: int | None = None, status: str | None = None, ad_type: str | None = None) -> ApiResponse:
-        """按管理员筛选或申请用户隔离读取广告列表，使用后端分页。"""
+    async def list_ads(self, page: int, page_size: int, *, user_id: int | None = None,
+        status: str | None = None, ad_type: str | None = None, user_keyword: str = "",
+        unexpired_only: bool = False) -> ApiResponse:
+        """按到期日降序分页查询广告，管理员附真实申请用户信息，个人列表保留用户隔离。
+
+        Args:
+            page/page_size: 页码和每页条数。
+            user_id: 个人查询的当前用户ID；管理员查询不传入。
+            status/ad_type: 审核状态与广告类型，空值不筛选。
+            user_keyword: 用户名或邮箱的字面包含查询，忽略首尾空格和大小写。
+            unexpired_only: 仅查询到期日不早于北京时间今天或未设置到期日的广告。
+        Returns:
+            统一业务响应，含当前页广告、总数和分页参数。
+        """
         filters = [not_deleted(Advertisement)]
         if user_id is not None:
             filters.append(Advertisement.user_id == user_id)
+        keyword = user_keyword.strip()
+        if keyword:
+            matching_users = select(User.id).where(or_(
+                User.username.icontains(keyword, autoescape=True),
+                User.email.icontains(keyword, autoescape=True),
+            ))
+            filters.append(Advertisement.user_id.in_(matching_users))
+        if unexpired_only:
+            filters.append(self._unexpired_condition())
         try:
             if status:
                 filters.append(Advertisement.status == AdStatus(status))
@@ -155,9 +181,18 @@ class AdvertisementService:
         except ValueError:
             return ApiResponse(success=False, code=40001, message="广告筛选类型或状态无效")
         ads, total = await execute_paginated_with_filters(self.session, Advertisement, filters=filters,
-            order_by=[desc(Advertisement.created_at)], page=page, page_size=page_size)
+            order_by=[desc(Advertisement.expire_date), desc(Advertisement.created_at), desc(Advertisement.id)],
+            page=page, page_size=page_size)
         labels = await self._labels()
         items = [self.serialize(ad, labels) for ad in ads]
+        if user_id is None and ads:
+            # 只批量读取当前页用户的展示字段，不载入密码等敏感字段，不逐行查询。
+            users = {row.id: row for row in (await self.session.execute(
+                select(User.id, User.username, User.email).where(User.id.in_({ad.user_id for ad in ads}))
+            )).all()}
+            for ad, item in zip(ads, items, strict=True):
+                user = users.get(ad.user_id)
+                item.update({"username": user.username if user else None, "email": user.email if user else None})
         if user_id is not None:
             locked = await payment_locked_ids(self.session, [ad.id for ad in ads])
             paid = await paid_payment_ids(self.session, [ad.id for ad in ads if ad.status == AdStatus.UNPAID and ad.id in locked],

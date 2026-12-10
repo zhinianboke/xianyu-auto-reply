@@ -25,6 +25,9 @@ export interface AdvertisementStatusOption {
 export interface Advertisement {
   id: number
   user_id: number
+  /** 管理员列表中的真实申请用户信息；旧接口或用户不存在时允许为空。 */
+  username?: string | null
+  email?: string | null
   title: string
   content: string | null
   link: string | null
@@ -72,18 +75,22 @@ export const getAdvertisementTypes = (): Promise<ApiResponse<AdvertisementTypeOp
 /** 读取全部有效审核状态；数量和中文名称以服务端字典为准。 */
 export const getAdvertisementStatuses = (): Promise<ApiResponse<AdvertisementStatusOption[]>> => get(`${PREFIX}/admin/statuses`)
 
-/** 获取所有广告列表（管理员） */
+/** 管理员分页查询广告，支持申请用户和仅未到期筛选。 */
 export const getAllAds = async (params?: {
   page?: number
   page_size?: number
   status?: string
   ad_type?: string
+  user_keyword?: string
+  unexpired_only?: boolean
 }): Promise<ApiResponse & { data?: AdListResponse }> => {
   const query = new URLSearchParams()
   if (params?.page) query.append('page', String(params.page))
   if (params?.page_size) query.append('page_size', String(params.page_size))
   if (params?.status) query.append('status', params.status)
   if (params?.ad_type) query.append('ad_type', params.ad_type)
+  if (params?.user_keyword?.trim()) query.append('user_keyword', params.user_keyword.trim())
+  if (params?.unexpired_only !== undefined) query.append('unexpired_only', String(params.unexpired_only))
   return get(`${PREFIX}/admin?${query.toString()}`)
 }
 

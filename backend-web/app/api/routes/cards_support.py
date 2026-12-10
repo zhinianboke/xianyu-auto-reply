@@ -327,7 +327,7 @@ class CardAPIRoute(APIRoute):
             except Exception as exc:
                 failure = exc
                 # 沿用全局异常处理器的响应契约，同时补齐本次请求的完整失败日志。
-                message = get_public_database_error_message(exc) or f"服务器内部错误: {exc}"
+                message = get_public_database_error_message(exc) or "服务器内部错误，请稍后重试"
                 response = JSONResponse(ApiResponse(success=False, code=500, message=message, data=None).model_dump(), status_code=200)
             _log_card_response(request, response, request_id, body, failure)
             return response
