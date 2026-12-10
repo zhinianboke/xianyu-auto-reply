@@ -13,6 +13,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from common.db.base_class import Base
 
+FUND_FLOW_TYPE_DICTIONARY = "fund_flow_type"
+FUND_FLOW_TYPES = ("income", "expense", "fee")
+
 
 class FundFlow(Base):
     """资金流水表"""

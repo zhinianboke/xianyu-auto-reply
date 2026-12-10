@@ -10,6 +10,7 @@ from loguru import logger
 
 from app.services.xianyu.api_keyword_lock import api_keyword_order_lock
 from app.services.xianyu.api_keyword_trigger_guard import ApiKeywordTriggerGuard
+from app.services.xianyu.order_dock_delivery import DockDeliveryBlocked, require_order_dock_delivery
 from app.services.xianyu.resource_manager import pause_manager
 from common.services.api_keyword_client import request_api_keyword
 from common.services.api_keyword_runtime import (
@@ -112,6 +113,16 @@ class ApiKeywordHandler:
         elif str(current.get("delivery_content") or "").strip():
             raise ApiKeywordDeliveryConflict("该订单已有发货内容，请先核对原发货记录")
 
+    def _confirmation_checkpoint(self, order: dict) -> dict | None:
+        """识别平台已发货但本地未写入正式内容的 API 订单，不重新请求或发送。"""
+        if (order["status"] not in FULFILLED_ORDER_STATUSES or not order.get("card_only_delivered")
+                or str(order.get("delivery_content") or "").strip()):
+            return None
+        checkpoint = (order.get("metadata_json") or {}).get(API_DELIVERY_METADATA_KEY)
+        if checkpoint is not None and not isinstance(checkpoint, dict):
+            raise ApiKeywordDeliveryConflict("订单API发货记录异常，请核对原发货记录")
+        return checkpoint or None
+
     async def _pre_check(self, current) -> None:
         """复用自动发货拦截入口；下单限制分支在取API结果之前执行。"""
         shipping = getattr(self.instance, "auto_delivery_handler", None)
@@ -134,6 +145,11 @@ class ApiKeywordHandler:
         await self.trigger_guard.ensure_owned()
         if ensure_owned is not None:
             await ensure_owned()
+        check_dock = self.order is not None and config["sync_confirm_delivery"]
+        if check_dock:
+            await require_order_dock_delivery(
+                self.order["order_no"], self.order["account_id"], self.order["owner_id"], self.item_id,
+            )
         if not self.content:
             self.content = await request_api_keyword(config, self.item_id, message)
         await self.trigger_guard.ensure_owned()
@@ -145,7 +161,7 @@ class ApiKeywordHandler:
         if self.trace is not None:
             self.trace.update(reply_mode="text", reply_text=self.content,
                               reply_segments=segments)
-        if self.order is not None and config["sync_confirm_delivery"] and config["trigger_after_order"]:
+        if check_dock:
             await ensure_owned()
             await save_api_order_checkpoint(self.order, config["id"], self.signature, self.content)
             self.checkpoint_saved = True
@@ -181,6 +197,10 @@ class ApiKeywordHandler:
                 await ensure_owned()
                 if await self._lookup_order(config, self.order["id"]) is None:
                     raise ValueError("订单状态已变化，已停止发送API结果，请核对订单")
+            if check_dock:
+                await require_order_dock_delivery(
+                    self.order["order_no"], self.order["account_id"], self.order["owner_id"], self.item_id,
+                )
             start = len(self.results)
             await self._send(segment["content"], enforce_trigger=True)
             current_results = self.results[start:]
@@ -332,12 +352,7 @@ class ApiKeywordHandler:
                 raise ValueError("订单已不处于待发货状态，请核对订单后重试")
         self.order = current
         if current["status"] in FULFILLED_ORDER_STATUSES:
-            checkpoint = (current.get("metadata_json") or {}).get(API_DELIVERY_METADATA_KEY)
-            needs_recovery = bool(
-                checkpoint and current.get("card_only_delivered")
-                and not str(current.get("delivery_content") or "").strip()
-            )
-            if not needs_recovery:
+            if self._confirmation_checkpoint(current) is None:
                 # 已完成发货的订单仍具备下单资格，仅返回本次API结果，不覆盖原发货记录。
                 await self._request_and_send({**config, "sync_confirm_delivery": False}, message, ensure_owned)
                 self._context(api_keyword_delivery_skipped="订单已发货或已完成，仅回复API结果，跳过重复确认发货")
@@ -388,24 +403,25 @@ class ApiKeywordHandler:
                 async with api_keyword_order_lock(self.instance, self.order["order_no"]) as ensure_owned:
                     await self._process_order(config, message, ensure_owned)
             elif config["sync_confirm_delivery"]:
-                # 下单限制关闭时先返回本次API结果，订单查询只服务于同步发货。
-                if not await self._request_and_send(config, message):
-                    return self.results
-                if not self.send_checked:
-                    await self._check_send_rejection()
-                if not self.buyer_id or not self.item_id or self.item_id == "未知商品":
-                    self._context(api_keyword_delivery_skipped="缺少买家或商品信息，跳过同步确认发货")
-                    return self.results
-                self.order = await self._lookup_order(config)
+                # 未限下单也要在请求API/回复前锁定真实待发货订单；没有订单才作为普通回复。
+                if self.buyer_id and self.item_id and self.item_id != "未知商品":
+                    self.order = await self._lookup_order(config)
+                    if self.order is None:
+                        previous = await self._lookup_order(config, for_trigger=True)
+                        checkpoint = self._confirmation_checkpoint(previous) if previous else None
+                        if checkpoint and checkpoint.get("signature") == self.signature:
+                            self.order = previous
+                    skip_reason = "没有该商品的待发货订单，跳过同步确认发货"
+                else:
+                    skip_reason = "缺少买家或商品信息，跳过同步确认发货"
                 if self.order is None:
-                    self._context(api_keyword_delivery_skipped="没有该商品的待发货订单，跳过同步确认发货")
-                    logger.info("API关键词已回复，未找到待发货订单: account={}, buyer={}, item={}",
-                                self.service.cookie_id, self.buyer_id, self.item_id)
+                    self._context(api_keyword_delivery_skipped=skip_reason)
+                    await self._request_and_send(config, message)
                     return self.results
                 if self.trace is not None:
                     self.trace["order_no"] = self.order["order_no"]
                 async with api_keyword_order_lock(self.instance, self.order["order_no"]) as ensure_owned:
-                    await self._confirm(config, ensure_owned)
+                    await self._process_order(config, message, ensure_owned)
             else:
                 await self._request_and_send(config, message)
         except Exception as exc:  # noqa: BLE001
@@ -420,7 +436,7 @@ class ApiKeywordHandler:
                 self.trace["_api_keyword_error"] = error
             if self.order is not None and self.checkpoint_saved:
                 self._context(api_keyword_recovery="重新发送同一API关键词可复用已保存结果并重试确认")
-            if self.order is not None and (self.confirm_attempted or self.checkpoint_saved):
+            if self.order is not None and (self.confirm_attempted or self.checkpoint_saved or isinstance(exc, DockDeliveryBlocked)):
                 try:
                     await save_api_order_delivery(self.order, self.content, error)
                 except Exception:  # noqa: BLE001

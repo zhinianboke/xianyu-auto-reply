@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import func, select
+from sqlalchemy import Numeric, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.user_role_dictionary import USER_ROLE_DICTIONARY
@@ -71,14 +71,16 @@ class AdminUserQueryService:
 
     async def list(
         self, *, limit: int, offset: int, username: str | None, role: UserRole | None,
+        balance_not_zero: bool = False,
     ) -> dict:
-        """按用户名和角色查询分页列表、总数与角色字典；参数均经ORM绑定。
+        """按用户名、角色和余额查询分页列表、总数与角色字典；参数均经ORM绑定。
 
         Args:
             limit: 当前页最大条数。
             offset: 分页偏移量。
             username: 可选用户名关键字，去除首尾空格后模糊匹配。
             role: 已校验的角色枚举或空值。
+            balance_not_zero: 为真时筛选正、负非零余额，未保存余额的用户不匹配。
         Returns:
             用户列表、总条数、分页信息及数据库中的有效角色选项。
         """
@@ -88,6 +90,13 @@ class AdminUserQueryService:
             conditions.append(User.username.ilike(f"%{username_keyword}%"))
         if role is not None:
             conditions.append(User.role == role)
+        if balance_not_zero:
+            # 余额按文本存储，转为高精度数值比较；EXISTS 避免设置记录造成重复用户。
+            conditions.append(select(UserSetting.id).where(
+                UserSetting.user_id == User.id,
+                UserSetting.key == BALANCE_KEY,
+                cast(UserSetting.value, Numeric(65, 30)) != 0,
+            ).exists())
 
         total_stmt = select(func.count()).select_from(User).where(*conditions)
         total = (await self.session.execute(total_stmt)).scalar() or 0

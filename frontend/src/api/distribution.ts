@@ -189,6 +189,15 @@ export const getSupplyCards = (
 
 // ========== 对接记录管理 ==========
 
+export type DockAccessTarget =
+  | { card_id: number; parent_dock_id?: never }
+  | { parent_dock_id: number; card_id?: never }
+
+// 点「对接」时只读核对上游绑定，正式提交仍由后端重新校验。
+export const checkDockAccess = (target: DockAccessTarget, signal?: AbortSignal): Promise<ApiResponse> => {
+  return get('/api/v1/distribution/dock-access', { params: target, signal })
+}
+
 // 创建对接记录
 export const createDockRecord = (data: DockRecordCreateData): Promise<ApiResponse> => {
   return post('/api/v1/distribution/dock-records', data)

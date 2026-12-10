@@ -6,6 +6,7 @@ import { cn } from '@/utils/cn'
 import { initializeThemeMode, toggleThemeMode } from '@/utils/theme'
 import { getPublicAnnouncements } from '@/api/announcements'
 import type { Announcement } from '@/api/announcements'
+import { SiteMessageInbox } from './SiteMessageInbox'
 
 interface TopNavbarProps {
   systemName?: string
@@ -116,6 +117,8 @@ export function TopNavbar({ systemName = '闲鱼管理系统' }: TopNavbarProps)
         >
           {isDark ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
         </button>
+
+        <SiteMessageInbox />
 
         {/* 用户菜单 */}
         <div className="relative">

@@ -2,15 +2,14 @@
  * 资金流水页面
  * 
  * 功能：展示当前用户的资金流水记录，管理员可查看所有用户的流水
- * 支持按类型、用户名、描述筛选和后端分页
+ * 支持按类型、用户名、描述筛选和后端分页、指定页跳转
  */
-import { useState, useEffect, useCallback } from 'react'
+import { useState } from 'react'
 import { RefreshCw, Wallet } from 'lucide-react'
-import { getFundFlows } from '@/api/distribution'
-import type { FundFlow } from '@/api/distribution'
-import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
-import { PageLoading } from '@/components/common/Loading'
+import { Loading } from '@/components/common/Loading'
+import { Pager } from '@/components/common/Pager'
+import { EMPTY_FUND_FLOW_FILTERS, submitFundFlowSearchOnEnter, useFundFlows, type FundFlowFilters } from '../personalSettings/useFundFlows'
 
 /** 流水类型中文映射 */
 const FLOW_TYPE_MAP: Record<string, string> = {
@@ -19,72 +18,20 @@ const FLOW_TYPE_MAP: Record<string, string> = {
   fee: '手续费',
 }
 
-interface FundFlowFilters {
-  flowType: string
-  username: string
-  description: string
-}
-
-const EMPTY_FILTERS: FundFlowFilters = {
-  flowType: '',
-  username: '',
-  description: '',
-}
-
 export function FundFlows() {
-  const { addToast } = useUIStore()
-  const { user } = useAuthStore()
-  const isAdmin = Boolean(user?.is_admin)
-  const [loading, setLoading] = useState(true)
-  const [flows, setFlows] = useState<FundFlow[]>([])
-  const [total, setTotal] = useState(0)
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
-  const [totalPages, setTotalPages] = useState(0)
+  const isAdmin = useAuthStore(state => Boolean(state.user?.is_admin))
+  const { data, page, pageSize, loading, error, load: loadData, tableScrollRef } = useFundFlows(true, 'distribution')
+  const flows = data?.list ?? []
   const [flowType, setFlowType] = useState('')
   // 用户名查询草稿（仅管理员使用）
   const [username, setUsername] = useState('')
   const [description, setDescription] = useState('')
-  const [appliedFilters, setAppliedFilters] = useState<FundFlowFilters>(EMPTY_FILTERS)
-
-  // 加载数据
-  const loadData = useCallback(async (
-    p: number,
-    ps: number,
-    filters: FundFlowFilters,
-  ) => {
-    setLoading(true)
-    try {
-      const result = await getFundFlows(
-        p,
-        ps,
-        filters.flowType,
-        filters.username,
-        filters.description,
-      )
-      setFlows(result.list)
-      setTotal(result.total)
-      setPage(result.page)
-      setPageSize(result.page_size)
-      setTotalPages(result.total_pages)
-    } catch {
-      addToast({ type: 'error', message: '加载资金流水失败' })
-    } finally {
-      setLoading(false)
-    }
-  }, [addToast])
-
-  useEffect(() => {
-    loadData(1, 20, EMPTY_FILTERS)
-  }, [loadData])
-
-  // 类型筛选变化：仅更新草稿，不即时查询
-  const handleTypeChange = (type: string) => {
-    setFlowType(type)
-  }
+  const [appliedFilters, setAppliedFilters] = useState<FundFlowFilters>(EMPTY_FUND_FLOW_FILTERS)
+  const hasAppliedFilters = Boolean(appliedFilters.flowType || appliedFilters.username || appliedFilters.description)
 
   // 查询：以当前选中的条件回到第 1 页
   const handleSearch = () => {
+    if (loading) return
     const filters = {
       flowType,
       username: username.trim(),
@@ -96,21 +43,22 @@ export function FundFlows() {
 
   // 重置：清空所有筛选并以空值重新查询第 1 页
   const handleReset = () => {
+    if (loading) return
     setFlowType('')
     setUsername('')
     setDescription('')
-    setAppliedFilters(EMPTY_FILTERS)
-    loadData(1, pageSize, EMPTY_FILTERS)
+    setAppliedFilters(EMPTY_FUND_FLOW_FILTERS)
+    loadData(1, pageSize, EMPTY_FUND_FLOW_FILTERS)
   }
 
   // 分页切换
   const handlePageChange = (newPage: number) => {
-    if (newPage < 1 || newPage > totalPages) return
+    if (loading || !data || newPage < 1 || newPage > data.total_pages) return
     loadData(newPage, pageSize, appliedFilters)
   }
 
   const handlePageSizeChange = (newSize: number) => {
-    setPageSize(newSize)
+    if (loading) return
     loadData(1, newSize, appliedFilters)
   }
 
@@ -122,7 +70,7 @@ export function FundFlows() {
           <h1 className="page-title">资金流水</h1>
           <p className="page-description">查看资金变动明细记录</p>
         </div>
-        <button onClick={() => loadData(page, pageSize, appliedFilters)} className="btn-ios-secondary">
+        <button onClick={() => loadData(page, pageSize, appliedFilters)} disabled={loading} className="btn-ios-secondary">
           <RefreshCw className="w-4 h-4" />
           刷新
         </button>
@@ -136,7 +84,7 @@ export function FundFlows() {
               <span className="text-sm text-gray-600 dark:text-gray-400">流水类型：</span>
               <select
                 value={flowType}
-                onChange={(e) => handleTypeChange(e.target.value)}
+                onChange={(e) => setFlowType(e.target.value)}
                 className="input-ios w-auto py-1.5 px-3 text-sm"
               >
                 <option value="">全部</option>
@@ -152,7 +100,7 @@ export function FundFlows() {
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleSearch() }}
+                  onKeyDown={event => submitFundFlowSearchOnEnter(event, handleSearch)}
                   placeholder="按用户名筛选"
                   className="input-ios w-auto py-1.5 px-3 text-sm"
                 />
@@ -164,21 +112,18 @@ export function FundFlows() {
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleSearch() }}
+                onKeyDown={event => submitFundFlowSearchOnEnter(event, handleSearch)}
                 maxLength={500}
                 placeholder="按描述模糊查询"
                 className="input-ios w-auto py-1.5 px-3 text-sm"
               />
             </div>
-            <span className="text-sm text-gray-500">
-              共 {total} 条记录
-            </span>
             <div className="ml-auto flex items-center gap-2">
-              <button onClick={handleSearch} className="btn-ios-primary">
+              <button onClick={handleSearch} disabled={loading} className="btn-ios-primary">
                 查询
               </button>
-              {(flowType || username || description) && (
-                <button onClick={handleReset} className="btn-ios-secondary text-red-500">
+              {hasAppliedFilters && (
+                <button onClick={handleReset} disabled={loading} className="btn-ios-secondary text-red-500">
                   重置
                 </button>
               )}
@@ -190,10 +135,13 @@ export function FundFlows() {
       {/* 表格 */}
       <div className="vben-card flex min-h-0 flex-col">
         <div className="vben-card-body flex min-h-0 flex-1 flex-col p-0">
-          {loading ? (
-            <PageLoading />
-          ) : (
-            <div className="table-scroll h-[60vh] min-h-[320px] max-h-[720px]">
+          {error && (
+            <p role="alert" className="m-3 rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">
+              {error} · 点击「刷新」重试第 {page} 页（每页 {pageSize} 条）。
+            </p>
+          )}
+          <div className="relative h-[60vh] min-h-[320px] max-h-[720px]">
+            <div ref={tableScrollRef} className="table-scroll h-full">
               <table className="table-ios">
                 <thead>
                   <tr>
@@ -210,12 +158,12 @@ export function FundFlows() {
                   </tr>
                 </thead>
                 <tbody>
-                  {flows.length === 0 ? (
+                  {!loading && data && flows.length === 0 ? (
                     <tr>
                       <td colSpan={10}>
                         <div className="empty-state py-8">
                           <Wallet className="empty-state-icon" />
-                          <p className="text-gray-500">暂无资金流水记录</p>
+                          <p className="text-gray-500">{hasAppliedFilters ? '未找到符合查询条件的流水' : '暂无资金流水记录'}</p>
                         </div>
                       </td>
                     </tr>
@@ -270,45 +218,24 @@ export function FundFlows() {
                 </tbody>
               </table>
             </div>
-          )}
+            {loading && (
+              <div role="status" className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 dark:bg-slate-900/80">
+                <Loading text="加载中..." />
+              </div>
+            )}
+          </div>
 
-          {/* 分页 */}
-          {total > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-t border-slate-200 dark:border-slate-700">
-              <div className="flex items-center gap-2 text-sm text-gray-500">
-                <span>每页</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-                  className="input-ios w-auto py-1 px-2 text-sm"
-                >
-                  <option value={10}>10</option>
-                  <option value={20}>20</option>
-                  <option value={50}>50</option>
-                  <option value={100}>100</option>
-                </select>
-                <span>条，共 {total} 条</span>
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => handlePageChange(page - 1)}
-                  disabled={page <= 1}
-                  className="btn-ios-secondary btn-sm"
-                >
-                  上一页
-                </button>
-                <span className="px-3 text-sm text-gray-600 dark:text-gray-400">
-                  {page} / {totalPages}
-                </span>
-                <button
-                  onClick={() => handlePageChange(page + 1)}
-                  disabled={page >= totalPages}
-                  className="btn-ios-secondary btn-sm"
-                >
-                  下一页
-                </button>
-              </div>
-            </div>
+          {/* 公共分页：页码点击、首页/尾页和指定页跳转均保留已查询条件 */}
+          {data && (
+            <Pager
+              page={data.page}
+              pageSize={data.page_size}
+              total={data.total}
+              totalPages={data.total_pages}
+              loading={loading}
+              onPageChange={handlePageChange}
+              onPageSizeChange={handlePageSizeChange}
+            />
           )}
         </div>
       </div>

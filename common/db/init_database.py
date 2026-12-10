@@ -28,12 +28,15 @@ from common.db.default_publish_addresses import (
 )
 from common.db.auto_relist_schema import ensure_auto_relist_schema
 from common.db.advertisement_schema import ensure_advertisement_schema
+from common.db.site_message_template_schema import ensure_site_message_template_schema
 from common.db.delivery_timeout_schema import ensure_delivery_timeout_index
 from common.db.scheduled_publish_rule_schema import ensure_scheduled_publish_rule_schema
 from common.db.payment_schema import ensure_payment_schema
 from common.db.item_query_indexes import ensure_item_query_indexes
 from common.db.api_keyword_schema import ensure_api_keyword_schema
 from common.db.user_role_dictionary import ensure_user_role_dictionary
+from common.db.user_login_log_dictionary import ensure_user_login_result_dictionary
+from common.db.user_anomaly_dictionary import ensure_user_anomaly_dictionary
 from common.db.notification_schema import ensure_notification_schema
 from common.db.card_schema import ensure_card_schema
 from common.db.auth_security_schema import ensure_auth_security_schema
@@ -2367,6 +2370,10 @@ class DatabaseInitializer:
                     async with ddl_connection() as conn:
                         await ensure_advertisement_schema(conn)
 
+                    # 站内信模板及通知结构只由 Backend-Web 启动入口补齐，保留历史记录。
+                    async with ddl_connection() as conn:
+                        await ensure_site_message_template_schema(conn)
+
                     # 支付表结构是回调入账和幂等处理的前置条件，缺失时禁止带病启动。
                     async with ddl_connection() as conn:
                         await ensure_payment_schema(conn)
@@ -2501,6 +2508,8 @@ class DatabaseInitializer:
         )
         async with ddl_connection() as conn:
             await ensure_user_role_dictionary(conn)
+            await ensure_user_login_result_dictionary(conn)
+            await ensure_user_anomaly_dictionary(conn)
             for dict_type, dict_value, dict_label, sort_order in items:
                 await conn.execute(
                     text(

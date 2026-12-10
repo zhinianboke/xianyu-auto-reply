@@ -10,10 +10,16 @@ from typing import Any, Dict, Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.models.fund_flow import FundFlow
+from common.db.retry import with_db_retry
+from common.models.data_dictionary import XYDataDictionary
+from common.models.fund_flow import FUND_FLOW_TYPE_DICTIONARY, FUND_FLOW_TYPES, FundFlow
 from common.models.user import User
 from common.utils.pagination import build_pagination_response
 from common.utils.time_utils import safe_isoformat
+
+
+class FundFlowQueryError(ValueError):
+    """可直接展示给用户的资金流水查询错误。"""
 
 
 class FundFlowService:
@@ -21,6 +27,52 @@ class FundFlowService:
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    @with_db_retry()
+    async def get_user_fund_flows(
+        self, user_id: int, page: int = 1, page_size: int = 20,
+        flow_type: str = "", description: str = "",
+    ) -> Dict[str, Any]:
+        """按已授权的用户编号精确查询全部历史流水，复用已有分页条件。
+
+        Args:
+            user_id: 当前登录用户编号或管理员选中的真实用户编号。
+            page: 从 1 开始的页码。
+            page_size: 每页条数。
+            flow_type: 可选的字典流水类型；空值查询全部类型。
+            description: 可选的描述字面包含条件。
+        Returns:
+            真实分页数据、类型中文字典及每条记录的类型中文名。
+        """
+        try:
+            exists = (await self.session.execute(
+                select(User.id).where(User.id == user_id)
+            )).scalar_one_or_none()
+            if exists is None:
+                raise FundFlowQueryError("用户不存在")
+            rows = (await self.session.execute(
+                select(XYDataDictionary).where(
+                    XYDataDictionary.dict_type == FUND_FLOW_TYPE_DICTIONARY,
+                ).order_by(XYDataDictionary.sort_order, XYDataDictionary.id)
+            )).scalars().all()
+            options = [{"value": row.dict_value, "label": row.dict_label,
+                        "enabled": bool(row.enabled)} for row in rows]
+            labels = {item["value"]: item["label"] for item in options}
+            if not set(FUND_FLOW_TYPES).issubset(labels):
+                raise FundFlowQueryError("资金流水类型字典未初始化，请更新并重启后端服务")
+            if flow_type and flow_type not in labels:
+                raise FundFlowQueryError("流水类型无效，请选择有效的流水类型")
+            data = await self.get_fund_flows_paginated(
+                user_id=user_id, flow_type=flow_type, page=page,
+                page_size=page_size, description=description,
+            )
+            data["list"] = [{**item, "type_label": labels.get(item["type"], item["type"])}
+                            for item in data["list"]]
+            return {**data, "types": options}
+        except BaseException:
+            # 连接失效时先回滚，统一重试装饰器不会复用失败事务。
+            await self.session.rollback()
+            raise
 
     async def get_fund_flows_paginated(
         self,
@@ -75,17 +127,20 @@ class FundFlowService:
             list_stmt = list_stmt.where(*conditions)
             count_stmt = count_stmt.where(*conditions)
 
+        # 按本次统计确定最后一页，避免旧页码超过最新总页数，也避免无效的超大偏移量。
+        total = int((await self.session.execute(count_stmt)).scalar() or 0)
+        last_page = max(1, (total + page_size - 1) // page_size)
+        page = min(max(page, 1), last_page)
         list_stmt = (
             list_stmt.order_by(FundFlow.id.desc())
-            .offset(max(page - 1, 0) * page_size)
+            .offset((page - 1) * page_size)
             .limit(page_size)
         )
 
-        total = (await self.session.execute(count_stmt)).scalar() or 0
         rows = (await self.session.execute(list_stmt)).all()
         items = [self._flow_to_dict(flow, uname) for flow, uname in rows]
 
-        return build_pagination_response(items, int(total), page, page_size)
+        return build_pagination_response(items, total, page, page_size)
 
     def _flow_to_dict(self, flow: FundFlow, username: Optional[str] = None) -> Dict[str, Any]:
         """将资金流水记录转换为字典

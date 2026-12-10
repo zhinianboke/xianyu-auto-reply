@@ -20,6 +20,7 @@ import aiohttp
 from loguru import logger
 
 from app.services.shipping.base import BaseShippingService
+from app.services.xianyu.order_dock_delivery import DeliveryCardBinding
 from common.utils.xianyu_utils import generate_sign, trans_cookies
 
 
@@ -40,6 +41,8 @@ class ConfirmShippingService(BaseShippingService):
         item_id: Optional[str] = None,
         retry_count: int = 0,
         trade_text: Optional[str] = None,
+        *,
+        delivery_binding: DeliveryCardBinding | None = None,
     ) -> Dict[str, Any]:
         """自动确认发货
         
@@ -48,6 +51,7 @@ class ConfirmShippingService(BaseShippingService):
             item_id: 商品ID(可选,用于Token刷新)
             retry_count: 当前重试次数
             trade_text: 无需邮寄凭证内容
+            delivery_binding: 服务端选中的代销或自有卡券来源；未选卡时按订单查找
             
         Returns:
             结果字典,包含success或error字段
@@ -113,6 +117,9 @@ class ConfirmShippingService(BaseShippingService):
         params['sign'] = sign
 
         try:
+            blocked = await self._check_dock_delivery(order_id, item_id, delivery_binding)
+            if blocked:
+                return blocked
             logger.info(f"【{self.account_id}】开始自动确认发货,订单ID: {order_id}")
             
             async with self.http_session.post(
@@ -143,7 +150,8 @@ class ConfirmShippingService(BaseShippingService):
                     
                     # 重试
                     return await self.auto_confirm(
-                        order_id, item_id, retry_count + 1, trade_text=normalized_trade_text
+                        order_id, item_id, retry_count + 1, trade_text=normalized_trade_text,
+                        delivery_binding=delivery_binding,
                     )
 
         except Exception as e:
@@ -154,7 +162,8 @@ class ConfirmShippingService(BaseShippingService):
             if retry_count < 2:
                 logger.info(f"【{self.account_id}】网络异常,准备重试...")
                 return await self.auto_confirm(
-                    order_id, item_id, retry_count + 1, trade_text=normalized_trade_text
+                    order_id, item_id, retry_count + 1, trade_text=normalized_trade_text,
+                    delivery_binding=delivery_binding,
                 )
 
             return {"error": f"网络异常: {self._safe_str(e)}", "order_id": order_id}

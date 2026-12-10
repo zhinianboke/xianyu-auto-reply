@@ -41,6 +41,9 @@ from common.models.scheduled_api_cookie_renew_log import ScheduledApiCookieRenew
 from common.models.scheduled_close_notice_log import ScheduledCloseNoticeLog
 from common.models.db_backup_log import DbBackupLog
 from common.models.announcement import Announcement
+from common.models.site_message_batch import SiteMessageBatch
+from common.models.site_message_template import SiteMessageTemplate
+from common.models.site_message_notification import SiteMessageNotification
 from common.models.confirm_receipt_message import ConfirmReceiptMessage
 from common.models.scheduled_task import ScheduledTask
 from common.models.card_item_relation import CardItemRelation
@@ -80,6 +83,9 @@ from common.models.scheduled_publish_record import ScheduledPublishRecord
 from common.models.scheduled_publish_trigger import ScheduledPublishTrigger
 
 __all__ = [
+    "SiteMessageTemplate",
+    "SiteMessageNotification",
+    "SiteMessageBatch",
     "User",
     "UserRole",
     "UserStatus",

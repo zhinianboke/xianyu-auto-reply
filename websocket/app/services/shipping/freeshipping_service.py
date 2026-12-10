@@ -19,6 +19,7 @@ import aiohttp
 from loguru import logger
 
 from app.services.shipping.base import BaseShippingService
+from app.services.xianyu.order_dock_delivery import DeliveryCardBinding
 from common.utils.xianyu_utils import generate_sign, trans_cookies
 
 
@@ -39,6 +40,8 @@ class FreeshippingService(BaseShippingService):
         item_id: str,
         buyer_id: str,
         retry_count: int = 0,
+        *,
+        delivery_binding: DeliveryCardBinding | None = None,
     ) -> Dict[str, Any]:
         """自动免拼发货
         
@@ -47,6 +50,7 @@ class FreeshippingService(BaseShippingService):
             item_id: 商品ID
             buyer_id: 买家ID
             retry_count: 当前重试次数
+            delivery_binding: 服务端选中的卡券来源；未选卡时按实际订单查找
             
         Returns:
             结果字典,包含success或error字段
@@ -98,6 +102,9 @@ class FreeshippingService(BaseShippingService):
         params['sign'] = sign
 
         try:
+            blocked = await self._check_dock_delivery(order_id, item_id, delivery_binding)
+            if blocked:
+                return blocked
             logger.info(f"【{self.account_id}】开始自动免拼发货,订单ID: {order_id}")
             
             async with self.http_session.post(
@@ -141,7 +148,7 @@ class FreeshippingService(BaseShippingService):
                         return {"error": error_msg, "order_id": order_id}
                     
                     # 其他错误进行重试
-                    return await self.auto_freeshipping(order_id, item_id, buyer_id, retry_count + 1)
+                    return await self.auto_freeshipping(order_id, item_id, buyer_id, retry_count + 1, delivery_binding=delivery_binding)
 
         except Exception as e:
             logger.error(f"【{self.account_id}】自动免拼发货API请求异常: {self._safe_str(e)}")
@@ -150,7 +157,7 @@ class FreeshippingService(BaseShippingService):
             # 网络异常也进行重试
             if retry_count < 2:
                 logger.info(f"【{self.account_id}】网络异常,准备重试...")
-                return await self.auto_freeshipping(order_id, item_id, buyer_id, retry_count + 1)
+                return await self.auto_freeshipping(order_id, item_id, buyer_id, retry_count + 1, delivery_binding=delivery_binding)
 
             return {"error": f"网络异常: {self._safe_str(e)}", "order_id": order_id}
 

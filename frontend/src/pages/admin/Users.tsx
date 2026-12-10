@@ -10,6 +10,7 @@ import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { UserFormModal } from './UserFormModal'
 import { UserRechargeModal } from './UserRechargeModal'
 import { UserSettlementsModal } from './UserSettlementsModal'
+import { FundFlowModal } from '../personalSettings/FundFlowModal'
 import { getApiErrorMessage } from '@/utils/request'
 import { formatBeijingDateTime } from '@/utils/date'
 import type { User, UserRole } from '@/types'
@@ -54,7 +55,8 @@ export function Users() {
   // 编辑条件与已生效条件分离，下拉选择不会发起查询，翻页保留已生效条件。
   const [searchUsername, setSearchUsername] = useState('')
   const [searchRole, setSearchRole] = useState<UserRole | ''>('')
-  const [appliedFilters, setAppliedFilters] = useState<{ username: string; role: UserRole | '' }>({ username: '', role: '' })
+  const [searchBalanceNotZero, setSearchBalanceNotZero] = useState(false)
+  const [appliedFilters, setAppliedFilters] = useState<{ username: string; role: UserRole | ''; balanceNotZero: boolean }>({ username: '', role: '', balanceNotZero: false })
   const [roleOptions, setRoleOptions] = useState<UserRoleOption[]>([])
 
   const [statusConfirm, setStatusConfirm] = useState<{ open: boolean; user: User | null; action: 'enable' | 'disable' }>({ open: false, user: null, action: 'disable' })
@@ -63,6 +65,7 @@ export function Users() {
   const [editingUser, setEditingUser] = useState<User | null>(null)
   const [rechargingUser, setRechargingUser] = useState<User | null>(null)
   const [settlementUser, setSettlementUser] = useState<User | null>(null)
+  const [fundFlowUser, setFundFlowUser] = useState<User | null>(null)
 
   const loadUsers = async () => {
     if (!_hasHydrated || !isAuthenticated || !token) return
@@ -90,9 +93,9 @@ export function Users() {
     loadUsers()
   }, [_hasHydrated, isAuthenticated, token, currentPage, pageSize, appliedFilters])
 
-  // 查询时一次性应用用户名和角色，并回到第一页。
+  // 查询时一次性应用用户名、角色和余额条件，并回到第一页。
   const handleSearch = () => {
-    setAppliedFilters({ username: searchUsername.trim(), role: searchRole })
+    setAppliedFilters({ username: searchUsername.trim(), role: searchRole, balanceNotZero: searchBalanceNotZero })
     setCurrentPage(1)
   }
 
@@ -100,7 +103,8 @@ export function Users() {
   const handleResetSearch = () => {
     setSearchUsername('')
     setSearchRole('')
-    setAppliedFilters({ username: '', role: '' })
+    setSearchBalanceNotZero(false)
+    setAppliedFilters({ username: '', role: '', balanceNotZero: false })
     setCurrentPage(1)
   }
 
@@ -152,7 +156,7 @@ export function Users() {
   }
 
   const isEnableAction = statusConfirm.action === 'enable'
-  const hasAppliedFilters = Boolean(appliedFilters.username || appliedFilters.role)
+  const hasAppliedFilters = Boolean(appliedFilters.username || appliedFilters.role || appliedFilters.balanceNotZero)
   const roleLabelMap = Object.fromEntries(roleOptions.map((option) => [option.value, option.label]))
 
   return (
@@ -212,6 +216,18 @@ export function Users() {
                 ))}
               </select>
             </div>
+            <div className="input-group w-full sm:w-44">
+              <label htmlFor="user-search-balance" className="input-label">余额</label>
+              <select
+                id="user-search-balance"
+                value={searchBalanceNotZero ? 'nonzero' : ''}
+                onChange={(event) => setSearchBalanceNotZero(event.target.value === 'nonzero')}
+                className="input-ios"
+              >
+                <option value="">全部余额</option>
+                <option value="nonzero">余额不为0</option>
+              </select>
+            </div>
             <div className="ml-auto flex gap-3">
               <button type="submit" disabled={loading} className="btn-ios-primary">
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
@@ -252,18 +268,17 @@ export function Users() {
                 <th className="min-w-[120px]">角色</th>
                 <th className="min-w-[130px]">可添加账号数</th>
                 <th className="min-w-[130px]">余额</th>
-                <th className="min-w-[130px]">结算记录</th>
                 <th className="min-w-[230px]">到期日</th>
                 <th className="min-w-[190px]">创建时间</th>
                 <th className="min-w-[190px]">最后登录时间</th>
                 <th className="min-w-[100px]">状态</th>
-                <th className="min-w-[320px]">操作</th>
+                <th className="min-w-[500px]">操作</th>
               </tr>
             </thead>
             <tbody>
               {users.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="text-center py-8 text-slate-500 dark:text-slate-400">
+                  <td colSpan={12} className="text-center py-8 text-slate-500 dark:text-slate-400">
                     <div className="flex flex-col items-center gap-2">
                       <UsersIcon className="w-12 h-12 text-slate-300 dark:text-slate-600" />
                       <p>{hasAppliedFilters ? '未找到符合查询条件的用户' : '暂无用户数据'}</p>
@@ -284,7 +299,6 @@ export function Users() {
                     </td>
                     <td className="text-slate-500 dark:text-slate-400">{user.account_limit ?? '-'}</td>
                     <td className="font-medium text-slate-700 dark:text-slate-300 tabular-nums">¥{user.balance ?? '0.00'}</td>
-                    <td><button type="button" className="btn-ios-secondary btn-sm whitespace-nowrap" onClick={() => setSettlementUser(user)}>结算记录</button></td>
                     <td className={`whitespace-nowrap text-sm ${isExpired(user.expire_at) ? 'text-red-500 font-medium' : 'text-slate-500 dark:text-slate-400'}`}>
                       {formatExpireAt(user.expire_at)}
                       {isExpired(user.expire_at) && <span className="ml-1">(已到期)</span>}
@@ -318,6 +332,8 @@ export function Users() {
                           <Wallet className="w-4 h-4" />
                           余额调整
                         </button>
+                        <button type="button" className="btn-ios-secondary btn-sm whitespace-nowrap" onClick={() => setFundFlowUser(user)}>资金流水</button>
+                        <button type="button" className="btn-ios-secondary btn-sm whitespace-nowrap" onClick={() => setSettlementUser(user)}>结算记录</button>
                         {user.status === 'INACTIVE' ? (
                           <button
                             onClick={() => setStatusConfirm({ open: true, user, action: 'enable' })}
@@ -404,6 +420,7 @@ export function Users() {
         />
       )}
       {settlementUser && <UserSettlementsModal key={settlementUser.user_id} user={settlementUser} onClose={() => setSettlementUser(null)} />}
+      {fundFlowUser && <FundFlowModal key={fundFlowUser.user_id} visible user={fundFlowUser} onClose={() => setFundFlowUser(null)} />}
     </div>
   )
 }

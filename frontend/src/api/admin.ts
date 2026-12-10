@@ -70,7 +70,7 @@ const mapAdminUser = (user: AdminUserApiItem): User => ({
 })
 
 // 获取用户列表
-export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | '' }): Promise<{ success: boolean; data?: User[]; total?: number; roles?: UserRoleOption[]; message?: string }> => {
+export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | ''; balanceNotZero?: boolean }): Promise<{ success: boolean; data?: User[]; total?: number; roles?: UserRoleOption[]; message?: string }> => {
   const query = new URLSearchParams()
   const page = params?.page || 1
   const pageSize = params?.pageSize || 20
@@ -84,6 +84,9 @@ export const getUsers = async (params?: { page?: number; pageSize?: number; user
   }
   if (params?.role) {
     query.set('role', params.role)
+  }
+  if (params?.balanceNotZero) {
+    query.set('balance_not_zero', 'true')
   }
 
   const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; roles?: UserRoleOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`)

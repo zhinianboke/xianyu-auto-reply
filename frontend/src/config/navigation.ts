@@ -6,6 +6,7 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  CreditCard,
   Database,
   FileText,
   Filter,
@@ -173,14 +174,16 @@ export const adminNavItems: NavEntry[] = [
   {
     key: 'admin-advertising',
     icon: Image,
-    label: '广告',
+    label: '广告&通告',
     adminOnly: true,
     children: [
       { key: 'admin-ad-manage', icon: Image, label: '广告管理', path: '/admin/ad-manage', adminOnly: true },
       { key: 'admin-popup-announcements', icon: Megaphone, label: '弹窗公告', path: '/admin/popup-announcements', adminOnly: true },
+      { key: 'admin-site-messages', icon: Mail, label: '站内信', path: '/admin/site-messages', adminOnly: true },
     ],
   },
   { key: 'admin-fund-flows', icon: Wallet, label: '资金流水', path: '/admin/fund-flows', adminOnly: true },
+  { key: 'admin-payment-orders', icon: CreditCard, label: '付款订单', path: '/admin/payment-orders', adminOnly: true },
 ]
 
 export const bottomNavItems: NavItem[] = [

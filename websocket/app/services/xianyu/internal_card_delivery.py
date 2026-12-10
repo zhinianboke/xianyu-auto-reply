@@ -1,12 +1,16 @@
 """内部订单发货的当前卡券加载与配置校验，防止异步等待后使用旧内容。"""
 from __future__ import annotations
 
-from sqlalchemy import select
+from loguru import logger
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.xianyu.order_dock_delivery import delivery_card_binding, require_delivery_dock_codes
 from common.models.card import Card
+from common.models.xy_order import XYOrder
 from common.services.card_access import CardAccessError
 from common.services.card_api import CardApiConfigurationError, parse_card_api_config
+from common.services.card_delivery_content import consume_batch_data
 from common.services.card_matcher import CardMatcher
 from common.services.order_delivery_result import read_delivery_result
 from common.db.query_conditions import not_deleted
@@ -45,13 +49,18 @@ async def load_authorized_delivery_card(
     authorized = next((row for row in cards if row['id'] == card_id), None)
     if not authorized:
         raise CardAccessError("卡券不存在、已停用或未授权关联该订单商品")
-    source = authorized.get('card_source') or 'own'
-    dock_id = authorized.get('dock_record_id') or 0
+    binding = delivery_card_binding(authorized)
+    source, dock_id = binding.source, binding.dock_id
     if expected_binding is not None and (source, dock_id) != expected_binding:
         raise CardAccessError("卡券关联来源已变更，已停止发货，请重新检查配置")
-    card = (await session.execute(select(Card).where(
-        Card.id == card_id, not_deleted(Card), Card.enabled.is_(True),
-    ).execution_options(populate_existing=True))).scalars().first()
+    await require_delivery_dock_codes(session, user_id, binding, item_id=item_id)
+    card_stmt = select(Card).where(
+        Card.id == card_id, not_deleted(Card), Card.enabled == 1,
+    ).execution_options(populate_existing=True)
+    if source in ("dock_l1", "dock_l2"):
+        # 前面的授权查询已锁住卡券；继续用当前读，不能从事务快照把活库存覆盖回旧值。
+        card_stmt = card_stmt.with_for_update()
+    card = (await session.execute(card_stmt)).scalars().first()
     if not card:
         raise CardAccessError("卡券已删除或停用，无法发货")
     if expected_mode is not None and delivery_card_mode(card) != expected_mode:
@@ -62,6 +71,47 @@ async def load_authorized_delivery_card(
         except CardApiConfigurationError as exc:
             raise CardAccessError(str(exc)) from exc
     return card, source, dock_id
+
+
+async def consume_authorized_dock_data(
+    session: AsyncSession, item_id: str, spec_name: str | None, spec_value: str | None, *,
+    user_id: int, card_id: int, expected_binding: tuple[str, int], expected_mode: tuple[str, bool],
+) -> str | None:
+    """在锁定逐级绑定的同一事务消费一条代销库存；无库存返回 None。"""
+    if session.get_bind().dialect.name == "sqlite":
+        # SQLite 不支持 SELECT FOR UPDATE；在新会话内先取得写事务，防止并发重复取卡。
+        await session.execute(text("BEGIN IMMEDIATE"))
+    card, source, _ = await load_authorized_delivery_card(
+        session, item_id, spec_name, spec_value, user_id=user_id, card_id=card_id,
+        expected_binding=expected_binding, expected_mode=expected_mode,
+    )
+    if source not in ("dock_l1", "dock_l2") or card.type != "data":
+        raise CardAccessError("卡券来源或类型已变更，已停止取卡")
+    content = await consume_batch_data(session, card_id)
+    if content is not None:
+        await session.commit()
+    return content
+
+
+async def record_no_logistics_confirmation(session: AsyncSession, order_no: str, account_id: str, owner_id: int) -> bool:
+    """仅同步已确认的真实订单，保留并发写入的卡券内容和发货中断记录。"""
+    try:
+        order = await session.scalar(select(XYOrder).where(
+            XYOrder.order_no == order_no, XYOrder.account_id == account_id, XYOrder.owner_id == owner_id,
+        ).order_by(XYOrder.id.desc()).limit(1).with_for_update())
+        if order is None:
+            return False
+        if order.status != "completed":
+            order.status = "shipped"
+        if not order.delivery_content and not order.card_only_delivered:
+            order.delivery_content = "无物流发货"
+            order.delivery_method = "manual"
+            order.delivery_fail_reason = None
+        await session.commit()
+        return True
+    except Exception:
+        logger.exception("保存无物流确认结果失败：订单={}，账号={}", order_no, account_id)
+        return False
 
 
 def delivery_failure_response(message: str, *, platform_shipping_confirmed: bool, code: int = 40003) -> dict:
@@ -86,6 +136,7 @@ def recorded_delivery_response(order_info: dict) -> dict | None:
     if not result or not (result["delivery_incomplete"] or result["delivery_configuration_changed"] or result.get("agent_settlement_failed")):
         return None
     message = result.pop("message", None) or "该订单此前发货已中断，请人工核实已保存内容后补发"
+    result.pop("dock_binding", None)  # 原始来源只用于服务端复查。
     result.update({
         "order_no": order_info.get("order_no") or order_info.get("order_id") or result.get("order_no"),
         "content": order_info.get("delivery_content") or "",
@@ -95,6 +146,6 @@ def recorded_delivery_response(order_info: dict) -> dict | None:
         result["already_card_only_delivered"] = True
     if str(order_info.get("status") or "").lower() in {"shipped", "completed"}:
         result["already_shipped"] = True
-    settlement_failed = bool(result.get("agent_settlement_failed"))
-    return {"success": not settlement_failed, "code": 40003 if settlement_failed else 200,
+    blocked = bool(result.get("agent_settlement_failed") or result.get("dock_binding_blocked"))
+    return {"success": not blocked, "code": 40003 if blocked else 200,
             "message": message, "data": result}

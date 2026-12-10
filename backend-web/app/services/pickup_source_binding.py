@@ -1,15 +1,14 @@
-"""校验分销提货所需的对接状态和逐级对接码绑定。"""
+"""代理提货的记录状态与上游检查。"""
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.pickup_resource_lock import lock_pickup_read
 from common.db.query_conditions import not_deleted
 from common.models.card import Card
-from common.models.dock_code_binding import DockCodeBinding
 from common.models.dock_record import DockRecord
-from common.models.user import User, UserStatus
 from common.services.dock_authorization import owner_disabled_dock_exists
+from common.services.dock_source_binding import get_dock_source_binding_error
 
 
 async def read_pickup_dock_parent(
@@ -70,9 +69,7 @@ async def get_pickup_binding_error(
     if await owner_disabled_dock_exists(session, record.user_id, record.card_id):
         return "该卡券对接已被上级禁用，无法通过重复对接提货"
     if record.level == 1:
-        required_bindings = {
-            (record.user_id, owner_user_id): "请先在货源管理绑定货主的对接码",
-        }
+        parent = None
     elif record.level == 2:
         if (parent is None or parent.id != record.parent_dock_id or parent.level != 1
                 or parent.card_id != record.card_id or parent.user_id != record.source_user_id):
@@ -81,37 +78,10 @@ async def get_pickup_binding_error(
             return "一级代理对接已停用或不允许下级对接"
         if await owner_disabled_dock_exists(session, parent.user_id, parent.card_id):
             return "一级代理卡券对接已被禁用，无法通过重复对接提货"
-        required_bindings = {
-            (record.user_id, parent.user_id): "请先在货源管理绑定一级代理的对接码",
-            (parent.user_id, owner_user_id): "请联系一级代理在货源管理绑定货主的对接码",
-        }
     else:
         return "对接记录的分销层级无效"
 
-    supplier_ids = {target_id for _, target_id in required_bindings}
-    user_ids = supplier_ids | {record.user_id}
-    users_stmt = select(User.id, User.status, User.secret_key).where(User.id.in_(user_ids)).order_by(User.id)
-    if lock:
-        users_stmt = lock_pickup_read(users_stmt, session)
-    users = {row.id: row for row in (await session.execute(users_stmt)).all()}
-    if secret_key is not None and (
-        record.user_id not in users or users[record.user_id].secret_key != secret_key
-    ):
-        return "秘钥无效"
-    statuses = {user_id: row.status for user_id, row in users.items()}
-    if any(statuses.get(user_id) != UserStatus.ACTIVE for user_id in user_ids):
-        return "代理或货主账号已停用或不存在"
-
-    stmt = (
-        select(DockCodeBinding.user_id, DockCodeBinding.target_user_id)
-        .join(User, User.id == DockCodeBinding.target_user_id)
-        .where(
-            tuple_(DockCodeBinding.user_id, DockCodeBinding.target_user_id).in_(list(required_bindings)),
-            DockCodeBinding.dock_code == User.dock_code,
-            User.status == UserStatus.ACTIVE,
-        )
+    return await get_dock_source_binding_error(
+        session, record.user_id, owner_user_id, parent_user_id=parent.user_id if parent else None,
+        lock=lock, secret_key=secret_key,
     )
-    if lock:
-        stmt = lock_pickup_read(stmt, session)
-    bound_pairs = set((await session.execute(stmt)).tuples().all())
-    return next((message for pair, message in required_bindings.items() if pair not in bound_pairs), None)

@@ -6,8 +6,9 @@ from sqlalchemy import text
 
 from common.db.idempotent_insert import insert_defaults
 from common.models.data_dictionary import XYDataDictionary
+from common.models.fund_flow import FUND_FLOW_TYPE_DICTIONARY
+from common.models.payment_order_dictionary import PAYMENT_ORDER_DICTIONARIES
 from common.models.recharge_order import (
-    PAYMENT_ORDER_UNBLOCK,
     SELF_UNBLOCK_RESULT_DICT,
     UNBLOCK_ALREADY_ACTIVE,
     UNBLOCK_ENABLED,
@@ -16,6 +17,7 @@ from common.models.recharge_order import (
 )
 from common.utils.time_utils import get_beijing_now_naive
 
+# 付款订单管理迁移：仅补齐查询字典，保留订单结构、历史名称、排序与启用状态。
 _PAYMENT_COLUMNS = (
     ("order_type", "VARCHAR(20) NOT NULL DEFAULT 'recharge' COMMENT '订单类型：recharge-余额充值，ad-广告申请付款，unblock-自助解封'"),
     ("channel", "VARCHAR(16) NOT NULL DEFAULT 'alipay' COMMENT '支付渠道：alipay-支付宝当面付，zzcode-码支付'"),
@@ -35,6 +37,31 @@ _PAYMENT_COLUMNS = (
     ("unblock_paid_amount", "VARCHAR(32) DEFAULT NULL COMMENT '早于下单响应的自助解封验签支付金额'"),
     ("unblock_zzcode_checkout_unknown", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '自助解封码支付下单结果是否未知：1-未知，0-未标记'"),
 )
+
+
+async def ensure_fund_flow_dictionary(conn) -> None:
+    """启动入口幂等补齐流水类型；接收初始化连接，保留已有中文名及启用状态。"""
+    now = get_beijing_now_naive()
+    for sort_order, (value, label) in enumerate((
+        ("income", "收入"), ("expense", "支出"), ("fee", "手续费"),
+    )):
+        await insert_defaults(conn, XYDataDictionary.__table__, {
+            "dict_type": FUND_FLOW_TYPE_DICTIONARY, "dict_value": value,
+            "dict_label": label, "sort_order": sort_order, "enabled": True,
+            "created_at": now, "updated_at": now,
+        }, ("dict_type", "dict_value"))
+
+
+async def ensure_payment_order_dictionaries(conn) -> None:
+    """统一启动入口幂等补齐付款订单字典；接收初始化连接，不覆盖历史值。"""
+    now = get_beijing_now_naive()
+    for dict_type, entries in PAYMENT_ORDER_DICTIONARIES.items():
+        for sort_order, (value, label) in enumerate(entries.items()):
+            await insert_defaults(conn, XYDataDictionary.__table__, {
+                "dict_type": dict_type, "dict_value": value, "dict_label": label,
+                "sort_order": sort_order, "enabled": True, "created_at": now, "updated_at": now,
+            }, ("dict_type", "dict_value"))
+    logger.info("付款订单查询字典自检完成，已有名称、排序及启用状态保持原样")
 
 
 async def _ensure_recharge_activation_pending(conn) -> None:
@@ -94,6 +121,8 @@ async def ensure_payment_schema(conn) -> None:
     elif nullable != "YES":
         raise RuntimeError("支付订单所属用户字段缺失，请联系管理员")
     await _ensure_recharge_activation_pending(conn)
+    await ensure_fund_flow_dictionary(conn)
+    await ensure_payment_order_dictionaries(conn)
     token_index = (await conn.execute(text(
         "SELECT NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS "
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'xy_recharge_orders' "
@@ -108,7 +137,6 @@ async def ensure_payment_schema(conn) -> None:
         raise RuntimeError("自助解封查询凭证唯一索引结构异常，请联系管理员")
     now = get_beijing_now_naive()
     for dict_type, entries in {
-        "payment_order_type": {"recharge": "余额充值", "ad": "广告付款", PAYMENT_ORDER_UNBLOCK: "自助解封"},
         SELF_UNBLOCK_RESULT_DICT: {
             UNBLOCK_ENABLED: "用户已解封",
             UNBLOCK_ALREADY_ACTIVE: "用户已经启用",

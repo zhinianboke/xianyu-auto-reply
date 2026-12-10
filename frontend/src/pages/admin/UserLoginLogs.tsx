@@ -3,123 +3,159 @@
  *
  * 功能：
  * 1. 展示系统用户登录本系统的每一次尝试（成功 / 失败都会有一条记录）
- * 2. 支持按关键字（登录账号）、客户端 IP、登录方式、时间区间筛选与后端分页
+ * 2. 支持按关键字（登录账号）、客户端 IP、登录方式、登录结果、时间区间筛选与后端分页
  * 3. 仅管理员可访问，可查看全部用户的登录记录（由后端按权限限制）
  */
-import { useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight, Loader2, LogIn, RefreshCw, RotateCcw, Search } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Loader2, LogIn, RefreshCw, RotateCcw, Search } from 'lucide-react'
 
-import { getUserLoginLogs, LOGIN_METHOD_LABELS, type UserLoginLog, type UserLoginLogQuery } from '@/api/userLoginLogs'
-import { Loading, PageLoading } from '@/components/common/Loading'
+import {
+  getUserLoginLogs,
+  LOGIN_METHOD_LABELS,
+  type UserLoginLog,
+  type UserLoginLogQuery,
+  type UserLoginResultOption,
+} from '@/api/userLoginLogs'
+import { Loading } from '@/components/common/Loading'
+import { Pager } from '@/components/common/Pager'
+import { useViewportContentHeight } from '@/components/common/useViewportContentHeight'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import { getBeijingTodayDateRange } from '@/utils/date'
 import { getApiErrorMessage } from '@/utils/request'
+import { UserAnomaliesModal } from './UserAnomaliesModal'
 
 // 登录方式下拉选项（中文名称统一来自 api 模块，避免页面硬编码）
 const LOGIN_METHOD_OPTIONS = Object.entries(LOGIN_METHOD_LABELS).map(([value, label]) => ({ value, label }))
 
 type LogFilters = Omit<UserLoginLogQuery, 'page' | 'pageSize'>
 
+/** 自动续期不改变管理员身份；失去权限或切换用户时丢弃本页状态。 */
+function getAdminUserId({ _hasHydrated, isAuthenticated, token, user }: ReturnType<typeof useAuthStore.getState>) {
+  return _hasHydrated && isAuthenticated && token && user?.is_admin ? user.user_id : null
+}
+
 export function UserLoginLogs() {
+  const adminId = useAuthStore(getAdminUserId)
+  return adminId === null ? null : <UserLoginLogsPage key={adminId} adminId={adminId} />
+}
+
+function UserLoginLogsPage({ adminId }: { adminId: number }) {
+  const { containerRef, height } = useViewportContentHeight<HTMLDivElement>()
   const { addToast } = useUIStore()
-  const { isAuthenticated, token, _hasHydrated } = useAuthStore()
 
   const [loading, setLoading] = useState(true)
-  const [logs, setLogs] = useState<UserLoginLog[]>([])
+  const [pageData, setPageData] = useState<{ logs: UserLoginLog[]; total: number } | null>(null)
+  const [errorMessage, setErrorMessage] = useState('')
+  const pendingRequest = useRef<symbol | null>(null)
+  const [showAnomalies, setShowAnomalies] = useState(false)
 
   // 查询条件
   const [keyword, setKeyword] = useState('')
   const [clientIp, setClientIp] = useState('')
   const [loginMethod, setLoginMethod] = useState('')
-  const [appliedFilters, setAppliedFilters] = useState<LogFilters>(getBeijingTodayDateRange)
-  const [startDate, setStartDate] = useState(appliedFilters.start_date ?? '')
-  const [endDate, setEndDate] = useState(appliedFilters.end_date ?? '')
+  const [loginResult, setLoginResult] = useState('')
+  const [resultOptions, setResultOptions] = useState<UserLoginResultOption[]>([])
+  // 首次查询和表单共用同一日期快照，跨北京时间零点时也保持一致。
+  const [initialFilters] = useState(getBeijingTodayDateRange)
+  const [appliedFilters, setAppliedFilters] = useState<LogFilters>(initialFilters)
+  const [startDate, setStartDate] = useState(initialFilters.start_date)
+  const [endDate, setEndDate] = useState(initialFilters.end_date)
 
   // 分页
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
-  const [total, setTotal] = useState(0)
 
-  const loadLogs = async (
-    nextPage: number = currentPage,
-    nextPageSize: number = pageSize,
-    // 翻页、切换每页条数和刷新沿用已提交条件，输入中的修改只在查询时生效。
-    filters: LogFilters = appliedFilters,
-  ) => {
-    if (!_hasHydrated || !isAuthenticated || !token) return
-    try {
-      setLoading(true)
-      const result = await getUserLoginLogs({
-        page: nextPage,
-        pageSize: nextPageSize,
-        ...filters,
-      })
-      if (result.success) {
-        setLogs(result.data || [])
-        setCurrentPage(nextPage)
-        setPageSize(nextPageSize)
-        setTotal(result.total || 0)
-      } else {
-        setLogs([])
-        setCurrentPage(nextPage)
-        setPageSize(nextPageSize)
-        setTotal(0)
-        addToast({ type: 'error', message: result.message || '加载用户登录日志失败' })
-      }
-    } catch (error) {
-      addToast({ type: 'error', message: getApiErrorMessage(error, '加载用户登录日志失败') })
-    } finally {
-      setLoading(false)
+  // 翻页、切换条数和刷新复用已提交条件；只接受当前页面、当前管理员的请求结果。
+  const loadLogs = useCallback((nextPage: number, nextPageSize: number, filters: LogFilters) => {
+    if (pendingRequest.current || getAdminUserId(useAuthStore.getState()) !== adminId) return
+    const requestId = Symbol()
+    pendingRequest.current = requestId
+    setLoading(true)
+    setErrorMessage('')
+    setPageData(null)
+    setAppliedFilters(filters)
+    setCurrentPage(nextPage)
+    setPageSize(nextPageSize)
+
+    const isCurrent = () => pendingRequest.current === requestId && getAdminUserId(useAuthStore.getState()) === adminId
+    const fail = (message: string) => {
+      if (!isCurrent()) return
+      setErrorMessage(message)
+      addToast({ type: 'error', message })
     }
-  }
+    const fetchPage = async (page: number): Promise<void> => {
+      const result = await getUserLoginLogs({ ...filters, page, pageSize: nextPageSize })
+      if (!isCurrent()) return
+      if (!result || typeof result !== 'object') return fail('用户登录日志响应不完整，请重新加载')
+      if (!result.success) return fail(result.message || '加载用户登录日志失败')
+
+      const { data, total, result_options: options } = result
+      if (!Array.isArray(data) || typeof total !== 'number' || !Number.isInteger(total) || total < 0
+        || data.some((log) => !log || !Number.isInteger(log.id) || typeof log.success !== 'boolean')) {
+        return fail('用户登录日志响应不完整，请重新加载')
+      }
+      if (!Array.isArray(options) || options.length !== 2
+        || !options.every((option) => option && typeof option.label === 'string' && option.label.trim()
+          && typeof option.enabled === 'boolean')
+        || !options.some((option) => option.value === 'success')
+        || !options.some((option) => option.value === 'failure')) {
+        return fail('登录结果字典响应不完整，请重新加载')
+      }
+      setResultOptions(options)
+      if (page > Math.max(1, Math.ceil(total / nextPageSize))) {
+        // 日志数量变化后原页可能消失；保留筛选条件，只回第一页补查一次。
+        setCurrentPage(1)
+        if (total > 0) return fetchPage(1)
+      }
+      if ((total === 0) !== (data.length === 0)) {
+        return fail('用户登录日志数量已变化，请刷新后重试')
+      }
+      setPageData({ logs: data, total })
+    }
+    void fetchPage(nextPage)
+      .catch((error: unknown) => fail(getApiErrorMessage(error, '加载用户登录日志失败')))
+      .finally(() => {
+        if (isCurrent()) {
+          pendingRequest.current = null
+          setLoading(false)
+        }
+      })
+  }, [addToast, adminId])
 
   useEffect(() => {
-    if (!_hasHydrated || !isAuthenticated || !token) return
-    loadLogs(1, pageSize)
-    // 仅在认证态变更时初始化加载
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [_hasHydrated, isAuthenticated, token])
+    loadLogs(1, 20, initialFilters)
+    return () => { pendingRequest.current = null }
+  }, [initialFilters, loadLogs])
 
   // 查询按钮
   const handleSearch = () => {
-    if (loading) return
+    if (pendingRequest.current) return
     const filters: LogFilters = {
       keyword: keyword.trim() || undefined,
       client_ip: clientIp.trim() || undefined,
       login_method: loginMethod || undefined,
+      login_result: loginResult || undefined,
       start_date: startDate || undefined,
       end_date: endDate || undefined,
     }
-    setAppliedFilters(filters)
     loadLogs(1, pageSize, filters)
   }
 
   // 重置按钮
   const handleReset = () => {
+    if (pendingRequest.current) return
     setKeyword('')
     setClientIp('')
     setLoginMethod('')
+    setLoginResult('')
     setStartDate('')
     setEndDate('')
-    setAppliedFilters({})
-    // 重置后按空条件重新查询（显式传空筛选，避免用到闭包里的旧状态）
     loadLogs(1, pageSize, {})
   }
 
-  // 分页计算
-  const totalPages = Math.ceil(total / pageSize)
-  const startIndex = total === 0 ? 0 : (currentPage - 1) * pageSize + 1
-  const endIndex = Math.min(currentPage * pageSize, total)
-
-  const handlePageChange = (nextPage: number) => {
-    if (nextPage < 1 || nextPage > totalPages) return
-    loadLogs(nextPage, pageSize)
-  }
-
-  const handlePageSizeChange = (nextPageSize: number) => {
-    loadLogs(1, nextPageSize)
-  }
+  const hasFilters = Object.values(appliedFilters).some(Boolean)
+  const logs = pageData?.logs ?? []
 
   const renderResult = (success: boolean) => (
     <span
@@ -129,20 +165,16 @@ export function UserLoginLogs() {
           : 'inline-block text-xs px-2 py-1 rounded whitespace-nowrap bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
       }
     >
-      {success ? '成功' : '失败'}
+      {resultOptions.find((option) => option.value === (success ? 'success' : 'failure'))?.label ?? '-'}
     </span>
   )
 
   const renderLoginMethod = (method: string) => LOGIN_METHOD_LABELS[method] || method || '-'
 
-  if (loading && logs.length === 0) {
-    return <PageLoading />
-  }
-
   return (
-    <div className="space-y-4">
+    <div ref={containerRef} style={{ height }} className="flex min-h-0 flex-col gap-4 overflow-hidden" aria-busy={loading}>
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="page-title">用户登录日志</h1>
           <p className="page-description">
@@ -150,7 +182,10 @@ export function UserLoginLogs() {
           </p>
         </div>
         <div className="flex gap-3 flex-wrap">
-          <button onClick={() => loadLogs()} disabled={loading} className="btn-ios-secondary">
+          <button type="button" onClick={() => setShowAnomalies(true)} className="btn-ios-primary">
+            <AlertTriangle className="w-4 h-4" />异常用户
+          </button>
+          <button type="button" onClick={() => loadLogs(currentPage, pageSize, appliedFilters)} disabled={loading} className="btn-ios-secondary">
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
             刷新
           </button>
@@ -158,7 +193,7 @@ export function UserLoginLogs() {
       </div>
 
       {/* 查询条件 */}
-      <div className="vben-card">
+      <div className="vben-card max-h-[42%] shrink-0 overflow-y-auto">
         <div className="vben-card-body">
           <form
             className="flex flex-wrap items-end gap-4"
@@ -167,7 +202,7 @@ export function UserLoginLogs() {
               handleSearch()
             }}
           >
-            <div className="input-group min-w-[200px]">
+            <div className="input-group min-w-0 basis-[calc(50%-0.5rem)] sm:min-w-[160px] sm:basis-auto">
               <label className="input-label">关键字</label>
               <input
                 type="text"
@@ -177,7 +212,7 @@ export function UserLoginLogs() {
                 className="input-ios"
               />
             </div>
-            <div className="input-group min-w-[200px]">
+            <div className="input-group min-w-0 basis-[calc(50%-0.5rem)] sm:min-w-[160px] sm:basis-auto">
               <label htmlFor="user-login-client-ip" className="input-label">客户端 IP</label>
               <input
                 id="user-login-client-ip"
@@ -188,7 +223,7 @@ export function UserLoginLogs() {
                 className="input-ios"
               />
             </div>
-            <div className="input-group">
+            <div className="input-group min-w-0 basis-[calc(50%-0.5rem)] sm:basis-auto">
               <label className="input-label">登录方式</label>
               <select
                 value={loginMethod}
@@ -203,7 +238,24 @@ export function UserLoginLogs() {
                 ))}
               </select>
             </div>
-            <div className="input-group">
+            <div className="input-group min-w-0 basis-[calc(50%-0.5rem)] sm:basis-auto">
+              <label htmlFor="user-login-result" className="input-label">登录结果</label>
+              <select
+                id="user-login-result"
+                value={loginResult}
+                onChange={(e) => setLoginResult(e.target.value)}
+                disabled={resultOptions.length === 0}
+                className="input-ios"
+              >
+                <option value="">全部结果</option>
+                {resultOptions.filter((option) => option.enabled || option.value === loginResult).map((option) => (
+                  <option key={option.value} value={option.value} disabled={!option.enabled}>
+                    {option.label}{!option.enabled && '（已停用）'}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="input-group min-w-0 basis-[calc(50%-0.5rem)] sm:basis-auto">
               <label className="input-label">开始日期</label>
               <input
                 type="date"
@@ -212,7 +264,7 @@ export function UserLoginLogs() {
                 className="input-ios"
               />
             </div>
-            <div className="input-group">
+            <div className="input-group min-w-0 basis-[calc(50%-0.5rem)] sm:basis-auto">
               <label className="input-label">结束日期</label>
               <input
                 type="date"
@@ -226,7 +278,7 @@ export function UserLoginLogs() {
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
                 查询
               </button>
-              {Object.values(appliedFilters).some(Boolean) && (
+              {hasFilters && (
                 <button type="button" onClick={handleReset} disabled={loading} className="btn-ios-secondary">
                   <RotateCcw className="w-4 h-4" />
                   重置
@@ -238,9 +290,9 @@ export function UserLoginLogs() {
       </div>
 
       {/* 日志列表 */}
-      <div className="vben-card relative flex flex-col" style={{ height: 'calc(100vh - 340px)', minHeight: '400px' }}>
+      <div className="vben-card relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {loading && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center rounded-lg bg-white/80 dark:bg-slate-900/80">
+          <div role="status" className="absolute inset-0 z-20 flex items-center justify-center rounded-lg bg-white/80 dark:bg-slate-900/80">
             <Loading text="加载中..." />
           </div>
         )}
@@ -249,7 +301,7 @@ export function UserLoginLogs() {
             <LogIn className="w-4 h-4 text-blue-500" />
             登录记录
           </h2>
-          <span className="badge-primary">{total} 条记录</span>
+          {pageData && <span className="badge-primary">{pageData.total} 条记录</span>}
         </div>
 
         {/* 表格容器：固定高度 + 内部滚动 + 表头吸顶 */}
@@ -267,12 +319,14 @@ export function UserLoginLogs() {
               </tr>
             </thead>
             <tbody>
-              {logs.length === 0 ? (
+              {!loading && logs.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="text-center py-8 text-slate-500 dark:text-slate-400">
                     <div className="flex flex-col items-center gap-2">
                       <LogIn className="w-8 h-8 text-slate-300 dark:text-slate-600" />
-                      <p>暂无用户登录日志</p>
+                      {errorMessage
+                        ? <p role="alert" className="text-red-700 dark:text-red-300">{errorMessage}</p>
+                        : <p>{hasFilters ? '未找到符合条件的用户登录日志' : '暂无用户登录日志'}</p>}
                     </div>
                   </td>
                 </tr>
@@ -300,48 +354,20 @@ export function UserLoginLogs() {
         </div>
 
         {/* 分页 */}
-        {total > 0 && (
-          <div className="flex-shrink-0 vben-card-footer flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 border-t border-slate-200 dark:border-slate-700">
-            <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-              <span>每页</span>
-              <select
-                value={pageSize}
-                disabled={loading}
-                onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-                className="px-2 py-1 border border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-              >
-                <option value={10}>10</option>
-                <option value={20}>20</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
-              <span>条</span>
-              <span className="ml-2">
-                显示 {startIndex}-{endIndex} 条，共 {total} 条
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => handlePageChange(currentPage - 1)}
-                disabled={loading || currentPage === 1}
-                className="p-2 rounded border border-slate-300 dark:border-slate-600 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span className="px-3 py-1 text-sm text-slate-600 dark:text-slate-400">
-                第 {currentPage} / {totalPages || 1} 页
-              </span>
-              <button
-                onClick={() => handlePageChange(currentPage + 1)}
-                disabled={loading || currentPage >= totalPages}
-                className="p-2 rounded border border-slate-300 dark:border-slate-600 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
+        {pageData && pageData.total > 0 && (
+          <div className="max-h-[65%] shrink-0 overflow-y-auto sm:max-h-[50%]">
+            <Pager
+              page={currentPage}
+              pageSize={pageSize}
+              total={pageData.total}
+              loading={loading}
+              onPageChange={(page) => loadLogs(page, pageSize, appliedFilters)}
+              onPageSizeChange={(size) => loadLogs(1, size, appliedFilters)}
+            />
           </div>
         )}
       </div>
+      {showAnomalies && <UserAnomaliesModal onClose={() => setShowAnomalies(false)} />}
     </div>
   )
 }

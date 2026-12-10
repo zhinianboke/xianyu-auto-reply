@@ -42,6 +42,7 @@ from app.services.xianyu.connection_errors import (
     is_network_connection_error, is_token_or_session_failure,
 )
 from app.services.xianyu.lwp_responses import LwpResponses
+from app.services.xianyu.order_dock_delivery import DockDeliveryBlocked
 from app.services.xianyu.token_manager import TokenManager
 
 # 配置常量
@@ -885,6 +886,11 @@ class XianyuAsync:
                                                     freeshipping_result = await self.auto_delivery_handler.auto_freeshipping(
                                                         order_no, order_item_id, order_buyer_id
                                                     )
+                                                    if (freeshipping_result or {}).get('dock_binding_blocked'):
+                                                        await self.auto_delivery_handler._update_delivery_fail_reason(
+                                                            order_no, freeshipping_result['error'],
+                                                        )
+                                                        return
                                                     if freeshipping_result and freeshipping_result.get('success'):
                                                         pre_check['platform_shipping_confirmed'] = True
                                                         success_msg = freeshipping_result.get('message', '')
@@ -1645,6 +1651,11 @@ class XianyuAsync:
                                 freeshipping_result = await self.auto_delivery_handler.auto_freeshipping(
                                     order_id, item_id, send_user_id
                                 )
+                                if (freeshipping_result or {}).get('dock_binding_blocked'):
+                                    await self.auto_delivery_handler._update_delivery_fail_reason(
+                                        order_id, freeshipping_result['error'],
+                                    )
+                                    return
 
                                 # 检查是否是"已发货成功"的响应
                                 if freeshipping_result and freeshipping_result.get('success'):
@@ -2615,7 +2626,9 @@ class XianyuAsync:
         
         return (None, None)
     
-    async def send_image_msg(self, websocket, chat_id: str, send_user_id: str, image_url: str, card_id: int = None, keyword: str = None, default_reply_item_id = None, image_index: int = None):
+    async def send_image_msg(self, websocket, chat_id: str, send_user_id: str, image_url: str, card_id: int = None,
+                             keyword: str = None, default_reply_item_id=None, image_index: int = None,
+                             *, before_send=None):
         """发送图片消息（参照旧框架实现）
         
         支持:
@@ -2634,6 +2647,7 @@ class XianyuAsync:
                 - "": 更新账号级别的默认回复图片
                 - 具体值: 更新指定商品的默认回复图片
             image_index: 多图片索引（可选，用于更新卡券多图片列表中指定索引的URL）
+            before_send: 可选代销发货授权回调，在图片处理后、写入 WebSocket 前执行。
         """
         if is_xianyu_official_robot_user(send_user_id):
             error_message = "禁止向闲鱼官方机器人发送消息"
@@ -2823,6 +2837,8 @@ class XianyuAsync:
             # 打印完整的发送消息用于调试
             logger.debug(f"【{self.cookie_id}】发送图片WebSocket消息: {json.dumps(msg, ensure_ascii=False)[:500]}...")
             
+            if before_send is not None:
+                await before_send()
             await websocket.send(json.dumps(msg))
             logger.info(f"【{self.cookie_id}】发送图片消息成功: {cdn_url}")
             return {
@@ -2831,6 +2847,8 @@ class XianyuAsync:
                 "image_url": cdn_url,
                 "original_image_url": image_url,
             }
+        except DockDeliveryBlocked:
+            raise
         except Exception as e:
             logger.error(f"【{self.cookie_id}】发送图片消息失败: {e}")
             return {

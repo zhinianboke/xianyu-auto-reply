@@ -619,7 +619,7 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
                   ]}
                 />
                 <p className="text-xs text-gray-500 mt-1">
-                  {formData.dockVisibility === 'public' ? '所有用户都可以在货源广场看到并对接此卡券' : '仅已对接过您卡券的分销商可以看到此卡券'}
+                  {formData.dockVisibility === 'public' ? '所有用户可查看，绑定您的对接码后才能对接' : '仅绑定了您对接码的分销商可见并可对接'}
                 </p>
               </div>
             )}

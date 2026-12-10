@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.distribution_ids import MAX_DISTRIBUTION_ID
 from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
 from app.services.pickup_source_binding import (
     get_pickup_binding_error,
@@ -80,6 +81,8 @@ class PickupService:
             # 1. 参数基础校验
             if not secret_key or not dock_record_id:
                 return PickupResult(False, "提货失败：参数不完整")
+            if not 1 <= dock_record_id <= MAX_DISTRIBUTION_ID:
+                return PickupResult(False, "提货失败：对接记录编号无效")
 
             if not await is_agent_pickup_enabled(self.session):
                 return PickupResult(False, AGENT_PICKUP_DISABLED_MESSAGE)

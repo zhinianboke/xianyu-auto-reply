@@ -10,10 +10,11 @@ import { getSupplyCards, deleteDockRecord } from '@/api/distribution'
 import type { SupplyCard } from '@/api/distribution'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
-import { PageLoading } from '@/components/common/Loading'
+import { Loading, PageLoading } from '@/components/common/Loading'
 import { DockModal } from './DockModal'
 import { SubSupplyTab } from './SubSupplyTab'
 import type { SubSupplyTabRef } from './SubSupplyTab'
+import { useDockAccess } from './useDockAccess'
 
 // 卡券类型标签
 const cardTypeLabels: Record<string, string> = {
@@ -46,6 +47,7 @@ export function SupplyManagement() {
   const [dockModalOpen, setDockModalOpen] = useState(false)
   const [selectedCard, setSelectedCard] = useState<SupplyCard | null>(null)
   const subSupplyRef = useRef<SubSupplyTabRef>(null)
+  const dockAccess = useDockAccess()
 
   // 取消对接
   const handleCancelDock = async (card: SupplyCard) => {
@@ -120,7 +122,7 @@ export function SupplyManagement() {
       <div className="page-header flex-between flex-wrap gap-4">
         <div>
           <h1 className="page-title">货源广场</h1>
-          <p className="page-description">浏览所有可对接的卡券货源</p>
+          <p className="page-description">浏览卡券与分销商货源，对接前请在货源管理绑定上级对接码</p>
         </div>
         <div className="flex items-center gap-2">
           {activeTab === 'card' && (
@@ -142,6 +144,7 @@ export function SupplyManagement() {
       <div className="flex border-b border-slate-200 dark:border-slate-700">
         <button
           onClick={() => setActiveTab('card')}
+          disabled={!!dockAccess.checking}
           className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
             activeTab === 'card'
               ? 'border-blue-500 text-blue-600 dark:text-blue-400'
@@ -152,6 +155,7 @@ export function SupplyManagement() {
         </button>
         <button
           onClick={() => setActiveTab('sub')}
+          disabled={!!dockAccess.checking}
           className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
             activeTab === 'sub'
               ? 'border-blue-500 text-blue-600 dark:text-blue-400'
@@ -163,7 +167,7 @@ export function SupplyManagement() {
       </div>
 
       {/* 二级分销货源Tab */}
-      {activeTab === 'sub' && <SubSupplyTab ref={subSupplyRef} />}
+      {activeTab === 'sub' && <SubSupplyTab ref={subSupplyRef} dockAccess={dockAccess} />}
 
       {/* 卡券货源Tab - 搜索和过滤 + 表格 + 分页合卡 */}
       {activeTab === 'card' && (<>
@@ -309,11 +313,18 @@ export function SupplyManagement() {
                           <span className="text-xs text-gray-400">自己的卡券</span>
                         ) : (
                           <button
-                            onClick={() => { setSelectedCard(card); setDockModalOpen(true) }}
+                            onClick={() => dockAccess.openIfAllowed({ card_id: card.id }, () => {
+                              setSelectedCard(card)
+                              setDockModalOpen(true)
+                            })}
+                            disabled={!!dockAccess.checking}
                             className="btn-ios-primary btn-sm"
                           >
-                            <Link className="w-3.5 h-3.5" />
-                            对接
+                            {dockAccess.checking?.card_id === card.id ? (
+                              <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> 校验中</>
+                            ) : (
+                              <><Link className="w-3.5 h-3.5" /> 对接</>
+                            )}
                           </button>
                         )}
                       </td>
@@ -372,6 +383,7 @@ export function SupplyManagement() {
         card={selectedCard}
       />
       </>)}
+      {dockAccess.checking && <Loading fullScreen text="正在校验对接码…" />}
     </div>
   )
 }

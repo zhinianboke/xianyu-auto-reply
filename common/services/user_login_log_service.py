@@ -4,7 +4,7 @@
 功能：
 1. 记录系统用户登录本系统的每一次尝试与结果（成功 / 失败都写入），供登录接口调用
 2. 用户登录日志分页查询（仅管理员使用，返回全部用户的登录记录）
-3. 支持按关键字、客户端 IP、登录方式、时间范围筛选
+3. 支持按关键字、客户端 IP、登录方式、登录结果、时间范围筛选
 
 说明：
 - 本服务只做追加与查询，不提供 UPDATE / DELETE
@@ -13,15 +13,21 @@
 from __future__ import annotations
 
 from loguru import logger
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.session import async_session_maker
 from common.db.session_recovery import rollback_session
+from common.db.user_login_log_dictionary import (
+    LOGIN_RESULT_FAILURE,
+    LOGIN_RESULT_SUCCESS,
+    USER_LOGIN_RESULT_DICTIONARY,
+)
+from common.models.data_dictionary import XYDataDictionary
 from common.models.user_login_log import XYUserLoginLog
+from common.utils.date_filters import date_range_conditions
 from common.utils.pagination import execute_paginated_with_filters
 from common.utils.time_utils import safe_isoformat
-from common.utils.date_filters import date_range_conditions
 
 # 登录方式枚举（前端据此展示中文）
 LOGIN_METHOD_USERNAME_PASSWORD = "username_password"  # 账号密码
@@ -107,6 +113,7 @@ class UserLoginLogService:
         keyword: str | None = None,
         client_ip: str | None = None,
         login_method: str | None = None,
+        login_result: str | None = None,
         start_date: str | None = None,
         end_date: str | None = None,
         limit: int = 20,
@@ -118,6 +125,7 @@ class UserLoginLogService:
             keyword: 关键字（匹配登录账号，或数字时匹配用户ID）
             client_ip: 客户端 IP 或地址片段（去除首尾空格后按字面包含匹配）
             login_method: 登录方式筛选
+            login_result: 登录结果，success / failure；空值表示不筛选
             start_date: 开始日期（YYYY-MM-DD，含当天 00:00:00）
             end_date: 结束日期（YYYY-MM-DD，含当天全部时间）
             limit: 每页数量
@@ -127,6 +135,11 @@ class UserLoginLogService:
             (日志列表[dict], 总数)
         """
         filters: list = []
+        result = (login_result or "").strip()
+        if result:
+            if result not in (LOGIN_RESULT_SUCCESS, LOGIN_RESULT_FAILURE):
+                raise ValueError("登录结果参数无效，只支持 success（成功）或 failure（失败）")
+            filters.append(XYUserLoginLog.success == int(result == LOGIN_RESULT_SUCCESS))
 
         # 关键字：匹配登录账号；纯数字时同时匹配用户ID
         if keyword:
@@ -171,4 +184,26 @@ class UserLoginLogService:
             for log in logs
         ]
         return items, total
+
+    async def get_result_options(self) -> list[dict]:
+        """读取登录结果中文字典；禁用项保留用于历史记录展示，不作为可选筛选项。
+
+        Returns:
+            包含 value、label、enabled 的有序选项；必需字典缺失时抛出中文错误。
+        """
+        result = await self.session.execute(
+            select(XYDataDictionary)
+            .where(
+                XYDataDictionary.dict_type == USER_LOGIN_RESULT_DICTIONARY,
+                XYDataDictionary.dict_value.in_((LOGIN_RESULT_SUCCESS, LOGIN_RESULT_FAILURE)),
+            )
+            .order_by(XYDataDictionary.sort_order.asc(), XYDataDictionary.id.asc())
+        )
+        options = [
+            {"value": item.dict_value, "label": item.dict_label, "enabled": bool(item.enabled)}
+            for item in result.scalars().all()
+        ]
+        if {item["value"] for item in options} != {LOGIN_RESULT_SUCCESS, LOGIN_RESULT_FAILURE}:
+            raise ValueError("登录结果字典缺失，请通过 Backend-Web 启动自检补齐")
+        return options
 

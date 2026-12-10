@@ -10,10 +10,10 @@ from common.services.dock_authorization import owner_disabled_dock_exists
 
 
 async def require_no_owner_disabled_dock(
-    session: AsyncSession, user_id: int, card_id: int,
+    session: AsyncSession, user_id: int, card_id: int, *, lock: bool = True,
 ) -> None:
-    """当前锁读同用户同卡券的禁用记录；换层级或上游不能规避货主的已有禁用。"""
-    if await owner_disabled_dock_exists(session, user_id, card_id):
+    """检查同用户同卡券的禁用记录；实际变更默认锁读已提交状态。"""
+    if await owner_disabled_dock_exists(session, user_id, card_id, lock=lock):
         raise ValueError("该卡券对接已被上级禁用，请联系上级恢复，禁止重新对接")
 
 

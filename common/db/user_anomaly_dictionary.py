@@ -1,0 +1,33 @@
+"""用户异常类型字典：仅由 Backend-Web 的统一启动自检插入缺失记录。"""
+from __future__ import annotations
+
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from common.db.idempotent_insert import insert_defaults
+from common.models.data_dictionary import XYDataDictionary
+from common.utils.time_utils import get_beijing_now_naive
+
+USER_ANOMALY_DICTIONARY = "user_anomaly_type"
+BALANCE_FLOW_MISMATCH = "balance_flow_mismatch"
+
+
+async def ensure_user_anomaly_dictionary(conn: AsyncConnection) -> None:
+    """在初始化事务中补齐异常类型，保留已有中文名称、排序和启用状态。
+
+    Args:
+        conn: Backend-Web 统一初始化入口提供的数据库连接。
+    Returns:
+        无返回值；不改写用户余额、流水或历史记录。
+    """
+    now = get_beijing_now_naive()
+    await insert_defaults(conn, XYDataDictionary.__table__, {
+        "dict_type": USER_ANOMALY_DICTIONARY,
+        "dict_value": BALANCE_FLOW_MISMATCH,
+        "dict_label": "余额与流水不匹配",
+        "sort_order": 10,
+        "enabled": True,
+        "created_at": now,
+        "updated_at": now,
+    }, ("dict_type", "dict_value"))
+    logger.info("用户异常类型字典自检完成")

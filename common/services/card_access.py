@@ -12,6 +12,7 @@ from common.models.dock_record import DockRecord
 from common.models.xy_catalog_item import XYCatalogItem
 from common.db.query_conditions import not_deleted
 from common.services.dock_authorization import has_owner_disabled_dock, owner_disabled_dock_exists
+from common.services.dock_source_binding import get_dock_source_binding_error
 
 
 class CardAccessError(ValueError):
@@ -150,8 +151,8 @@ class CardAccess:
             raise CardAccessError("对接关系已被其他操作更新，请刷新后重试")
         return docks, {dock_id: dock for dock_id, dock in roots.items() if dock_id in parent_ids}
 
-    async def validate_bindings(self, user_id: int, card_relations) -> list[dict[str, Any]]:
-        """校验全部来源、卡券及对接链，去重后返回规范化的关联负载。"""
+    async def validate_bindings(self, user_id: int, card_relations, *, require_dock_codes: bool = False) -> list[dict[str, Any]]:
+        """校验整组卡券关系；发货可在同一事务内锁读逐级对接码。"""
         normalized = []
         seen = set()
         for value in card_relations:
@@ -185,6 +186,7 @@ class CardAccess:
             if (dock is None or dock.card_id != card.id or dock.level != level
                     or not dock.status or dock.owner_disabled or not card.enabled or not card.is_dockable):
                 raise CardAccessError("对接记录不存在、已停用或无权使用该卡券")
+            parent = None
             if level == 2:
                 parent = parents.get(dock.parent_dock_id)
                 if parent is not None and await owner_disabled_dock_exists(self.session, parent.user_id, parent.card_id):
@@ -192,4 +194,11 @@ class CardAccess:
                 if (parent is None or parent.card_id != card.id or parent.user_id != dock.source_user_id
                         or parent.level != 1 or not parent.status or parent.owner_disabled or not parent.allow_sub_dock):
                     raise CardAccessError("上级对接已停用或不允许下级使用")
+            if require_dock_codes:
+                error = await get_dock_source_binding_error(
+                    self.session, user_id, card.user_id, parent_user_id=parent.user_id if parent else None,
+                    lock=True,
+                )
+                if error:
+                    raise CardAccessError(error)
         return normalized

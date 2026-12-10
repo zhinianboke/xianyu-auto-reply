@@ -11,16 +11,21 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import decode_access_token
-from app.services.login_session_service import load_login_session_user
+from app.services.login_session_service import (
+    invalid_login_credentials,
+    load_login_session_user,
+    require_active_login_user,
+    require_admin_login_role,
+)
 from common.db.session import async_session_maker
-from common.models import User, UserRole, UserStatus
+from common.models import User
 
 settings = get_settings()
 
@@ -38,24 +43,17 @@ async def get_current_user(
     session: AsyncSession = Depends(get_db_session),
 ) -> User:
     """获取当前用户"""
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
     try:
         payload = decode_access_token(token)
         user = await load_login_session_user(session, payload)
     except (JWTError, ValueError):
-        raise credentials_exception
+        raise invalid_login_credentials() from None
     return user
 
 
 async def get_current_active_user(current_user: User = Depends(get_current_user)) -> User:
     """获取当前活跃用户"""
-    if current_user.status != UserStatus.ACTIVE:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user")
-    return current_user
+    return require_active_login_user(current_user)
 
 
 async def get_browser_search_user_id(
@@ -70,9 +68,7 @@ async def get_browser_search_user_id(
 
 async def get_current_admin_user(current_user: User = Depends(get_current_active_user)) -> User:
     """获取当前管理员用户"""
-    if current_user.role != UserRole.ADMIN:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
-    return current_user
+    return require_admin_login_role(current_user)
 
 
 # ==================== Service 依赖注入 ====================

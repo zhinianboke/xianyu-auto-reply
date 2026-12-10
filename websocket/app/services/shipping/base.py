@@ -17,6 +17,7 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.xianyu.order_dock_delivery import DeliveryCardBinding, get_order_dock_delivery_error
 from common.models.xy_account import XYAccount
 from common.utils.text_utils import safe_str
 from common.models.xy_catalog_item import XYCatalogItem
@@ -72,6 +73,15 @@ class BaseShippingService:
             字符串表示
         """
         return safe_str(obj)
+
+    async def _check_dock_delivery(
+        self, order_id: str, item_id: str | None, binding: DeliveryCardBinding | None,
+    ) -> dict | None:
+        """每次请求平台（包括重试）前重新核对订单的实际代销链，返回明确拒绝结果。"""
+        error = await get_order_dock_delivery_error(order_id, self.account_id, self._account.owner_id, item_id, binding=binding)
+        if error:
+            return {"success": False, "dock_binding_blocked": True, "error": error, "order_id": order_id}
+        return None
 
     async def _load_account(self) -> bool:
         """加载账号信息

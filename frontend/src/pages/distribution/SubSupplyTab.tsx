@@ -4,18 +4,23 @@
  * 功能：展示一级分销商开放的可对接记录列表，供二级分销商对接
  */
 import { useState, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react'
-import { Search, PackageSearch, Link } from 'lucide-react'
+import { Search, PackageSearch, Link, RefreshCw } from 'lucide-react'
 import { getSubSupplyRecords } from '@/api/distribution'
 import type { SubSupplyRecord } from '@/api/distribution'
 import { useUIStore } from '@/store/uiStore'
 import { PageLoading } from '@/components/common/Loading'
 import { SubDockModal } from './SubDockModal'
+import type { useDockAccess } from './useDockAccess'
 
 export interface SubSupplyTabRef {
   refresh: () => void
 }
 
-export const SubSupplyTab = forwardRef<SubSupplyTabRef>(function SubSupplyTab(_props, ref) {
+interface SubSupplyTabProps {
+  dockAccess: ReturnType<typeof useDockAccess>
+}
+
+export const SubSupplyTab = forwardRef<SubSupplyTabRef, SubSupplyTabProps>(function SubSupplyTab({ dockAccess }, ref) {
   const { addToast } = useUIStore()
   const [loading, setLoading] = useState(true)
   const [records, setRecords] = useState<SubSupplyRecord[]>([])
@@ -169,11 +174,18 @@ export const SubSupplyTab = forwardRef<SubSupplyTabRef>(function SubSupplyTab(_p
                           </span>
                         ) : (
                           <button
-                            onClick={() => { setSelectedRecord(record); setDockModalOpen(true) }}
+                            onClick={() => dockAccess.openIfAllowed({ parent_dock_id: record.id }, () => {
+                              setSelectedRecord(record)
+                              setDockModalOpen(true)
+                            })}
+                            disabled={!!dockAccess.checking}
                             className="btn-ios-primary btn-sm"
                           >
-                            <Link className="w-3.5 h-3.5" />
-                            对接
+                            {dockAccess.checking?.parent_dock_id === record.id ? (
+                              <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> 校验中</>
+                            ) : (
+                              <><Link className="w-3.5 h-3.5" /> 对接</>
+                            )}
                           </button>
                         )}
                       </td>

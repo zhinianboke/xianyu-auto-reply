@@ -160,8 +160,9 @@ async def request_api_card_content(
     render_body: Callable[[CardApiBody], Awaitable[CardApiBody]] | None = None,
     attempts: int = 4,
     allow_redirects: bool = True,
+    before_request: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
-    """按配置请求真实卡券，使用可选的 POST 参数替换函数和指定的重试、跳转策略。
+    """按配置请求真实卡券；可选授权回调在参数替换后、每次发送请求前执行。
 
     Returns:
         非空卡券内容；请求失败或缺少内容时抛出 CardApiError。
@@ -175,6 +176,8 @@ async def request_api_card_content(
     kwargs = {"params": config.query} if method == "GET" else {"json": body}
     timeout = aiohttp.ClientTimeout(total=config.timeout)
     for attempt in range(1, attempts + 1):
+        if before_request is not None:
+            await before_request()
         request = {"method": method, "url": str(config.url), "query": config.query, "headers": config.headers, "body": body}
         result = {"status": None, "headers": None, "body": None}
         try:

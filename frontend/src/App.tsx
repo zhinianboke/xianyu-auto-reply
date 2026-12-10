@@ -40,6 +40,7 @@ const MessageFilters = React.lazy(() => import('@/pages/messageFilters/MessageFi
 const Feedback = React.lazy(() => import('@/pages/feedback/Feedback'))
 const Announcements = React.lazy(() => import('@/pages/announcements/Announcements').then(m => ({ default: m.Announcements })))
 const PopupAnnouncements = React.lazy(() => import('@/pages/announcements/PopupAnnouncements').then(m => ({ default: m.PopupAnnouncements })))
+const SiteMessages = React.lazy(() => import('@/pages/site_messages/SiteMessages').then(m => ({ default: m.SiteMessages })))
 const AdManage = React.lazy(() => import('@/pages/advertisements/AdManage'))
 const AdApply = React.lazy(() => import('@/pages/advertisements/AdApply'))
 const Tutorial = React.lazy(() => import('@/pages/tutorial/Tutorial').then(m => ({ default: m.Tutorial })))
@@ -82,6 +83,7 @@ const CollectFallbackAccount = React.lazy(() => import('@/pages/product-monitor/
 
 // 管理员页面懒加载
 const Users = React.lazy(() => import('@/pages/admin/Users').then(m => ({ default: m.Users })))
+const PaymentOrders = React.lazy(() => import('@/pages/admin/PaymentOrders').then(m => ({ default: m.PaymentOrders })))
 const Logs = React.lazy(() => import('@/pages/admin/Logs').then(m => ({ default: m.Logs })))
 const AutoReplyLogs = React.lazy(() => import('@/pages/autoReplyLogs/AutoReplyLogs').then(m => ({ default: m.AutoReplyLogs })))
 const RiskLogs = React.lazy(() => import('@/pages/admin/RiskLogs').then(m => ({ default: m.RiskLogs })))
@@ -404,6 +406,7 @@ function App() {
 
             {/* Admin routes */}
             <Route path="admin/users" element={<Users />} />
+            <Route path="admin/payment-orders" element={<PaymentOrders />} />
             <Route path="admin/logs" element={<Logs />} />
             <Route path="admin/account-login-logs" element={<AccountLoginLogs />} />
             <Route path="admin/user-login-logs" element={<UserLoginLogs />} />
@@ -436,6 +439,7 @@ function App() {
             <Route path="admin/announcements" element={<Announcements />} />
             <Route path="admin/ad-manage" element={<AdManage />} />
             <Route path="admin/popup-announcements" element={<PopupAnnouncements />} />
+            <Route path="admin/site-messages" element={<SiteMessages />} />
           </Route>
 
           {/* Catch all */}

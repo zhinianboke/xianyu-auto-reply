@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
 from app.core.config import get_settings
+from app.schemas.distribution_ids import DistributionId
 from common.models.dock_record import DockRecord
 from common.models.user import User, UserStatus
 from common.schemas.common import ApiResponse
@@ -24,6 +25,7 @@ from common.utils.auth_scope import resolve_owner_scope
 from common.utils.security import generate_secret_key as _generate_secret_key
 from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
 from app.services.card_service import CardService
+from app.services.dock_code_binding_service import bind_source_dock_code
 from app.services.dock_record_service import DockRecordService
 from app.services.dock_lock_guard import require_supplier_unbind_allowed
 from app.services.fund_flow_service import FundFlowService
@@ -54,7 +56,7 @@ async def get_fund_flow_service(session: AsyncSession = Depends(deps.get_db_sess
 
 class DockRecordCreate(BaseModel):
     """创建对接记录请求"""
-    card_id: int  # 来源卡券ID
+    card_id: DistributionId  # 来源卡券ID
     dock_name: str  # 对接名称
     markup_amount: Optional[str] = None  # 加价金额
     remark: Optional[str] = None  # 备注
@@ -71,7 +73,7 @@ class DockRecordUpdate(BaseModel):
 
 class SubDockRecordCreate(BaseModel):
     """创建二级对接记录请求"""
-    parent_dock_id: int  # 上级对接记录ID
+    parent_dock_id: DistributionId  # 上级对接记录ID
     dock_name: str  # 对接名称
     markup_amount: Optional[str] = None  # 加价金额
     remark: Optional[str] = None  # 备注
@@ -213,7 +215,7 @@ async def get_dock_records(
 
 @router.get("/dock-records/{record_id}/pickup-url", response_model=ApiResponse)
 async def get_pickup_url(
-    record_id: int,
+    record_id: DistributionId,
     request: Request,
     response: Response,
     current_user: User = Depends(deps.get_current_active_user),
@@ -256,7 +258,7 @@ async def get_pickup_url(
 
     binding_error = await get_pickup_link_binding_error(session, record)
     if binding_error:
-        return ApiResponse(success=False, message=binding_error)
+        return ApiResponse(success=False, code=40001, message=binding_error)
 
     # 获取或生成提货秘钥
     if not key_owner.secret_key:
@@ -417,7 +419,7 @@ async def create_sub_dock_record(
         remark=data.remark,
     )
     if not result["success"]:
-        return ApiResponse(success=False, message=result["message"])
+        return ApiResponse(success=False, code=40001, message=result["message"])
     return ApiResponse(success=True, message=result["message"], data={"id": result["id"]})
 
 
@@ -598,49 +600,12 @@ async def bind_dock_code(
     current_user: User = Depends(deps.get_current_active_user),
     session: AsyncSession = Depends(deps.get_db_session),
 ):
-    """通过对接码绑定货源供应商"""
-    from sqlalchemy import select
-    from sqlalchemy.exc import IntegrityError
-    from common.models.dock_code_binding import DockCodeBinding
-    from common.models.user import User as UserModel
-
-    code = data.dock_code.strip().upper()
-    if not code:
-        return ApiResponse(success=False, message="对接码不能为空")
-
-    # 查找对接码对应的用户
-    stmt = select(UserModel).where(UserModel.dock_code == code)
-    result = await session.execute(stmt)
-    target_user = result.scalar_one_or_none()
-    if not target_user:
-        return ApiResponse(success=False, message="对接码无效，未找到对应的供应商")
-
-    if target_user.id == current_user.id:
-        return ApiResponse(success=False, message="不能绑定自己的对接码")
-
-    # 检查是否已绑定
-    check_stmt = select(DockCodeBinding).where(
-        DockCodeBinding.user_id == current_user.id,
-        DockCodeBinding.target_user_id == target_user.id,
-    )
-    existing = await session.execute(check_stmt)
-    if existing.scalar_one_or_none():
-        return ApiResponse(success=False, message="已绑定该供应商的对接码")
-
-    # 创建绑定
-    binding = DockCodeBinding(
-        user_id=current_user.id,
-        dock_code=code,
-        target_user_id=target_user.id,
-    )
-    session.add(binding)
+    """通过当前对接码绑定供应商，或续绑已有失效的绑定。"""
     try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        return ApiResponse(success=False, message="绑定失败，可能已绑定该供应商")
-
-    return ApiResponse(success=True, message=f"已成功绑定供应商 {target_user.username}")
+        message = await bind_source_dock_code(session, current_user.id, data.dock_code)
+    except ValueError as exc:
+        return ApiResponse(success=False, code=40001, message=str(exc))
+    return ApiResponse(success=True, message=message)
 
 
 @router.delete("/source-bindings/{binding_id}", response_model=ApiResponse)

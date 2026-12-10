@@ -16,9 +16,13 @@ def has_owner_disabled_dock(user_id, card_id):
     )).correlate_except(blocked)
 
 
-async def owner_disabled_dock_exists(session: AsyncSession, user_id: int, card_id: int) -> bool:
-    """当前共享锁读禁用凭证，不沿用 MySQL 事务旧快照；调用方须先锁卡券。"""
+async def owner_disabled_dock_exists(
+    session: AsyncSession, user_id: int, card_id: int, *, lock: bool = True,
+) -> bool:
+    """查询用户卡券的禁用凭证；写入前共享锁读，预检使用普通只读查询。"""
     statement = select(DockRecord.id).where(
         DockRecord.user_id == user_id, DockRecord.card_id == card_id, DockRecord.owner_disabled == 1,
-    ).with_for_update(read=True).limit(1)
+    ).limit(1)
+    if lock:
+        statement = statement.with_for_update(read=True)
     return (await session.execute(statement)).scalar_one_or_none() is not None

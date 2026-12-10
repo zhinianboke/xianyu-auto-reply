@@ -15,7 +15,10 @@ from . import (
     admin_stats,
     scheduled_tasks,
     admin_users,
+    user_anomalies,
     admin_settlements,
+    admin_fund_flows,
+    admin_payment_orders,
     advertisements,
     ai,
     ai_listing,
@@ -29,6 +32,7 @@ from . import (
     card_dock,
     data_analysis,
     distribution,
+    distribution_dock_access,
     chat_new,
     chat_new_ws,
     chat_new_image,
@@ -37,6 +41,8 @@ from . import (
     payment,
     self_unblock,
     popup_announcements,
+    site_message_templates,
+    site_message_notifications,
     confirm_receipt_messages,
     api_cookie_renew_logs,
     cookie_refresh,
@@ -121,6 +127,7 @@ api_router.include_router(auth.router, prefix="/auth", tags=["认证"])
 
 # 用户管理
 api_router.include_router(users.router, prefix="/users", tags=["用户管理"])
+api_router.include_router(admin_fund_flows.personal_router, prefix="/users")
 api_router.include_router(user_settings.router, prefix="/user-settings", tags=["用户设置"])
 
 # 账号管理
@@ -151,6 +158,7 @@ api_router.include_router(keywords.router, prefix="/keywords-with-item-id", tags
 api_router.include_router(api_keywords.router)
 api_router.include_router(cards.router, prefix="/cards", tags=["卡券管理"])
 api_router.include_router(distribution.router, prefix="/distribution", tags=["分销管理"])
+api_router.include_router(distribution_dock_access.router, prefix="/distribution", tags=["分销管理"])
 api_router.include_router(card_dock.router, tags=["分销卡券"])  # 已定义prefix="/card-dock"
 api_router.include_router(payment.router, tags=["支付管理"])  # 已定义prefix="/payment"
 api_router.include_router(self_unblock.router)
@@ -177,6 +185,8 @@ api_router.include_router(system_settings.router, prefix="/system-settings", tag
 api_router.include_router(system_control.router, tags=["系统管理"])  # 已定义prefix="/system-control"
 api_router.include_router(announcements.router, prefix="/announcements", tags=["公告管理"])
 api_router.include_router(popup_announcements.router, prefix="/popup-announcements", tags=["弹窗公告"])
+api_router.include_router(site_message_templates.router)
+api_router.include_router(site_message_notifications.router)
 api_router.include_router(feedback.router, prefix="/feedbacks", tags=["反馈管理"])
 api_router.include_router(advertisements.router, prefix="/advertisements", tags=["广告管理"])
 api_router.include_router(auto_reply_logs.router, tags=["消息日志"])
@@ -194,7 +204,10 @@ api_router.include_router(admin_stats.router, prefix="/admin", tags=["管理员�
 api_router.include_router(order_trend.router, prefix="/cookies", tags=["账号管理"])
 api_router.include_router(scheduled_tasks.router, prefix="/admin", tags=["管理员功能"])
 api_router.include_router(admin_users.router, prefix="/admin", tags=["管理员功能"])
+api_router.include_router(user_anomalies.router, prefix="/admin", tags=["管理员功能"])
 api_router.include_router(admin_settlements.router, prefix="/admin", tags=["管理员功能"])
+api_router.include_router(admin_fund_flows.router, prefix="/admin", tags=["管理员功能"])
+api_router.include_router(admin_payment_orders.router, prefix="/admin", tags=["管理员功能"])
 api_router.include_router(cookies_refresh_logs.router, prefix="/admin", tags=["COOKIES刷新日志"])
 api_router.include_router(api_cookie_renew_logs.router, prefix="/admin", tags=["接口续期Cookies日志"])
 api_router.include_router(token_renewal_logs.router, prefix="/admin", tags=["Token续期日志"])
