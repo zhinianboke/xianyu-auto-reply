@@ -1,8 +1,12 @@
 """管理员用户管理路由：角色、用户名与余额组合查询、创建、编辑、余额调整和停用。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from traceback import format_tb
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from loguru import logger
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
@@ -13,11 +17,28 @@ from app.services.admin_user_query_service import (
 )
 from app.services.recharge_service import RechargeService
 from app.services.user_service import UserService
+from common.db.retry import is_db_lock_contention_error
+from common.db.session_recovery import rollback_session
 from common.models.user import User, UserRole, UserStatus
 from common.schemas.common import ApiResponse
 from common.schemas.user import AdminUserCreate, AdminUserUpdate
+from common.services.registration_log_service import database_error_code
 
 router = APIRouter(tags=["admin"])
+
+
+async def _user_write_failure(session: AsyncSession, operation: str, user_id: int, error: Exception) -> ApiResponse:
+    """回滚启停或编辑失败；记录异常栈，但不向客户端返回 SQL 或绑定参数。"""
+    driver_code = database_error_code(error) if isinstance(error, DBAPIError) else None
+    logger.error("{}异常：user_id={} error_type={} driver_code={}\n{}",
+                 operation, user_id, type(error).__name__, driver_code, "".join(format_tb(error.__traceback__)))
+    recovered = await rollback_session(session, operation=operation)
+    if recovered and isinstance(error, DBAPIError):
+        if driver_code == 3572 or is_db_lock_contention_error(error):
+            return ApiResponse(success=False, code=40901, message="账号权限或状态正在更新，请刷新用户列表后重试")
+        if driver_code == 1062:
+            return ApiResponse(success=False, code=40001, message="用户名或邮箱已存在，请刷新用户列表后核对")
+    return ApiResponse(success=False, code=50001, message=f"暂未确认{operation}结果，请刷新用户列表后核对")
 
 
 @router.get("/users")
@@ -115,10 +136,12 @@ async def update_user(
             return ApiResponse(success=False, message="邮箱已存在")
 
     try:
-        updated_user = await user_service.update_admin_user(user, payload)
+        updated_user = await user_service.update_admin_user(user, payload, actor=current_admin)
+    except HTTPException:
+        await rollback_session(session, operation="更新用户鉴权失败")
+        raise
     except Exception as exc:
-        await session.rollback()
-        return ApiResponse(success=False, message=f"更新用户失败: {str(exc)}")
+        return await _user_write_failure(session, "更新用户", user_id, exc)
 
     balances = await fetch_user_balances(session, [updated_user.id])
     return ApiResponse(success=True, message="用户更新成功", data={"user": build_admin_user_payload(updated_user, balances=balances)})
@@ -174,10 +197,12 @@ async def delete_user(
         return ApiResponse(success=False, message="用户不存在")
 
     try:
-        await user_service.deactivate_user(user_id)
+        await user_service.deactivate_user(user_id, actor=current_admin)
+    except HTTPException:
+        await rollback_session(session, operation="停用用户鉴权失败")
+        raise
     except Exception as exc:
-        await session.rollback()
-        return ApiResponse(success=False, message=f"停用用户失败: {str(exc)}")
+        return await _user_write_failure(session, "停用用户", user_id, exc)
 
     return ApiResponse(success=True, message="用户已停用")
 

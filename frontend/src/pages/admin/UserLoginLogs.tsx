@@ -7,7 +7,7 @@
  * 3. 仅管理员可访问，可查看全部用户的登录记录（由后端按权限限制）
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Loader2, LogIn, RefreshCw, RotateCcw, Search } from 'lucide-react'
+import { Loader2, LogIn, RefreshCw, RotateCcw, Search } from 'lucide-react'
 
 import {
   getUserLoginLogs,
@@ -19,24 +19,18 @@ import {
 import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { useViewportContentHeight } from '@/components/common/useViewportContentHeight'
-import { useAuthStore } from '@/store/authStore'
+import { selectAdminUserId, useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import { getBeijingTodayDateRange } from '@/utils/date'
 import { getApiErrorMessage } from '@/utils/request'
-import { UserAnomaliesModal } from './UserAnomaliesModal'
 
 // 登录方式下拉选项（中文名称统一来自 api 模块，避免页面硬编码）
 const LOGIN_METHOD_OPTIONS = Object.entries(LOGIN_METHOD_LABELS).map(([value, label]) => ({ value, label }))
 
 type LogFilters = Omit<UserLoginLogQuery, 'page' | 'pageSize'>
 
-/** 自动续期不改变管理员身份；失去权限或切换用户时丢弃本页状态。 */
-function getAdminUserId({ _hasHydrated, isAuthenticated, token, user }: ReturnType<typeof useAuthStore.getState>) {
-  return _hasHydrated && isAuthenticated && token && user?.is_admin ? user.user_id : null
-}
-
 export function UserLoginLogs() {
-  const adminId = useAuthStore(getAdminUserId)
+  const adminId = useAuthStore(selectAdminUserId)
   return adminId === null ? null : <UserLoginLogsPage key={adminId} adminId={adminId} />
 }
 
@@ -48,7 +42,6 @@ function UserLoginLogsPage({ adminId }: { adminId: number }) {
   const [pageData, setPageData] = useState<{ logs: UserLoginLog[]; total: number } | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const pendingRequest = useRef<symbol | null>(null)
-  const [showAnomalies, setShowAnomalies] = useState(false)
 
   // 查询条件
   const [keyword, setKeyword] = useState('')
@@ -68,7 +61,7 @@ function UserLoginLogsPage({ adminId }: { adminId: number }) {
 
   // 翻页、切换条数和刷新复用已提交条件；只接受当前页面、当前管理员的请求结果。
   const loadLogs = useCallback((nextPage: number, nextPageSize: number, filters: LogFilters) => {
-    if (pendingRequest.current || getAdminUserId(useAuthStore.getState()) !== adminId) return
+    if (pendingRequest.current || selectAdminUserId(useAuthStore.getState()) !== adminId) return
     const requestId = Symbol()
     pendingRequest.current = requestId
     setLoading(true)
@@ -78,7 +71,7 @@ function UserLoginLogsPage({ adminId }: { adminId: number }) {
     setCurrentPage(nextPage)
     setPageSize(nextPageSize)
 
-    const isCurrent = () => pendingRequest.current === requestId && getAdminUserId(useAuthStore.getState()) === adminId
+    const isCurrent = () => pendingRequest.current === requestId && selectAdminUserId(useAuthStore.getState()) === adminId
     const fail = (message: string) => {
       if (!isCurrent()) return
       setErrorMessage(message)
@@ -182,9 +175,6 @@ function UserLoginLogsPage({ adminId }: { adminId: number }) {
           </p>
         </div>
         <div className="flex gap-3 flex-wrap">
-          <button type="button" onClick={() => setShowAnomalies(true)} className="btn-ios-primary">
-            <AlertTriangle className="w-4 h-4" />异常用户
-          </button>
           <button type="button" onClick={() => loadLogs(currentPage, pageSize, appliedFilters)} disabled={loading} className="btn-ios-secondary">
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
             刷新
@@ -367,7 +357,6 @@ function UserLoginLogsPage({ adminId }: { adminId: number }) {
           </div>
         )}
       </div>
-      {showAnomalies && <UserAnomaliesModal onClose={() => setShowAnomalies(false)} />}
     </div>
   )
 }

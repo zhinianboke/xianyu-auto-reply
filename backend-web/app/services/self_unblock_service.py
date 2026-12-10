@@ -104,9 +104,14 @@ class SelfUnblockService(PaymentCheckoutService):
         return UnblockIdentity(username, email, user_id)
 
     async def create_order(self, username: str, email: str, pay_type: str | None) -> dict:
-        """复核输入并使用后端金额生成订单；客户端不能指定金额、目标ID或初始状态。"""
+        """以服务端识别出的用户绑定订单；单项输入的下单响应不暴露是否匹配。"""
         amount = await self.get_configured_amount()
         identity = await self.check_identity(username, email)
+        target_id = identity.user_id
+        if target_id is None:
+            # 单项标识也在下单时固定目标；未匹配的订单保持匿名，结算时不再补绑。
+            target = await find_unblock_user(self.session, identity.username, identity.email)
+            target_id = target.id if target is not None else None
         query_token = secrets.token_urlsafe(32)
         extra = {
             "order_type": PAYMENT_ORDER_UNBLOCK,
@@ -119,12 +124,12 @@ class SelfUnblockService(PaymentCheckoutService):
         order_no = AlipayService.generate_order_no()
         if await self.config.get_channel() == CHANNEL_ZZCODE:
             result = await self._create_zzcode_order(
-                identity.user_id, order_no, amount, pay_type, extra=extra, subject="自助解封",
+                target_id, order_no, amount, pay_type, extra=extra, subject="自助解封",
             )
         else:
             if pay_type is not None:
                 raise SelfUnblockRejected("支付方式已变更，请重新加载解封页面")
-            result = await self._create_alipay_order(identity.user_id, order_no, amount, extra=extra, subject="自助解封")
+            result = await self._create_alipay_order(target_id, order_no, amount, extra=extra, subject="自助解封")
         # 下单结果未知也保留已落库订单的查询凭证，避免引导用户重复支付。
         order = await self._read_order(order_no, extra["unblock_token_hash"])
         if order is not None:

@@ -1,26 +1,61 @@
 /** 异常用户弹窗：全用户余额与流水只读核对，异常类型来自后端字典。 */
+import { useRef, useState, type RefObject } from 'react'
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react'
 import { getUserAnomalies, type UserAnomalyPage } from '@/api/userAnomalies'
 import { Pager } from '@/components/common/Pager'
+import { SiteMessageDialog } from '@/components/common/SiteMessageDialog'
 import { useAdminQueryPage } from '@/components/common/useAdminQueryPage'
+import { selectAdminUserId, useAuthStore } from '@/store/authStore'
 import { formatBeijingDateTime } from '@/utils/date'
 
 const initialFilters = () => ({})
 const fetchAnomalies = (page: number, size: number) => getUserAnomalies(page, size)
 
+/** 用户管理页的检测入口；权限或管理员身份变化时卸载原弹窗。 */
+export function UserAnomalyCheckButton() {
+  const adminId = useAuthStore(selectAdminUserId)
+  return adminId === null ? null : <UserAnomalyCheckControl key={adminId} />
+}
+
+function UserAnomalyCheckControl() {
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="dialog"
+        className="btn-ios-secondary"
+        onClick={() => setOpen(true)}
+      >
+        <AlertTriangle className="w-4 h-4" aria-hidden="true" />异常用户检测
+      </button>
+      {open && <UserAnomaliesModal triggerRef={triggerRef} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
 /** 挂载即检查全部用户，加载遮罩覆盖结果，失败时不展示旧结果为本轮成功。 */
-export function UserAnomaliesModal({ onClose }: { onClose: () => void }) {
+function UserAnomaliesModal({ triggerRef, onClose }: { triggerRef: RefObject<HTMLButtonElement>; onClose: () => void }) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
   const { data, loading, error, load, page, pageSize } = useAdminQueryPage<UserAnomalyPage, Record<string, never>>(
     fetchAnomalies, initialFilters, '异常用户检查',
   )
   const result = error ? null : data
 
   return (
-    <div className="modal-overlay z-[200]">
-      <div role="dialog" aria-modal="true" aria-labelledby="user-anomalies-title" className="modal-content !max-w-6xl h-[85vh] !overflow-hidden">
+    <SiteMessageDialog
+      labelledBy="user-anomalies-title"
+      describedBy="user-anomalies-rules"
+      initialFocusRef={closeButtonRef}
+      returnFocusRef={triggerRef}
+      className="!m-auto h-[85dvh] !max-w-6xl !overflow-hidden"
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="modal-header gap-3">
           <h2 id="user-anomalies-title" className="modal-title">异常用户</h2>
-          <button type="button" className="btn-ios-secondary btn-sm shrink-0" onClick={onClose}>关闭</button>
+          <button ref={closeButtonRef} type="button" className="btn-ios-secondary btn-sm shrink-0" onClick={onClose}>关闭</button>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-5">
           <div className="flex flex-wrap items-center gap-3">
@@ -31,8 +66,8 @@ export function UserAnomaliesModal({ onClose }: { onClose: () => void }) {
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}重新检查
             </button>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            检查规则：当前余额与全部流水收入减支出、手续费的净额精确比较。每次翻页或重新检查均核对所有用户，不受登录日志查询条件影响。
+          <p id="user-anomalies-rules" className="text-xs text-slate-500 dark:text-slate-400">
+            检查规则：当前余额与全部流水收入减支出、手续费的净额精确比较。每次翻页或重新检查均核对所有用户，不受页面查询条件影响。
           </p>
           {result && <p className="text-xs text-slate-500 dark:text-slate-400">
             检查时间（北京时间）：{formatBeijingDateTime(result.checked_at)} · 异常类型：{result.types.map(type => type.label).join('、')}
@@ -69,6 +104,6 @@ export function UserAnomaliesModal({ onClose }: { onClose: () => void }) {
             onPageChange={next => load(next, pageSize, {})} onPageSizeChange={size => load(1, size, {})} />
         </div>
       </div>
-    </div>
+    </SiteMessageDialog>
   )
 }

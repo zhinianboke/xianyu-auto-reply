@@ -15,6 +15,11 @@ interface AuthState {
   updateTokens: (token: string, refreshToken: string) => void
 }
 
+/** 返回已登录管理员的用户 ID；续期不改变身份，退出或失去权限时返回空值。 */
+export function selectAdminUserId({ _hasHydrated, isAuthenticated, token, user }: AuthState): number | null {
+  return _hasHydrated && isAuthenticated && token && user?.is_admin ? user.user_id : null
+}
+
 export const useAuthStore = create<AuthState>()(
   persist(
     (set) => ({

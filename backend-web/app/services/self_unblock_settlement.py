@@ -50,25 +50,24 @@ async def find_unblock_user(
 
 
 async def settle_self_unblock(session: AsyncSession, order: RechargeOrder, trade_no: str) -> None:
-    """仅启用因充值注册而禁用的账号，并与支付结果在同一事务提交。"""
+    """仅启用下单时绑定且仍待充值的账号，未绑定订单只记录付款结果。"""
     if not (order.unblock_username or order.unblock_email):
         raise ValueError("解封订单缺少用户标识")
-    user = await find_unblock_user(
-        session, order.unblock_username, order.unblock_email, user_id=order.user_id, lock=True,
-    )
-    if user is None:
-        result = UNBLOCK_NOT_FOUND
-    elif user.status == UserStatus.ACTIVE:
-        result = UNBLOCK_ALREADY_ACTIVE
-        order.user_id = user.id
-    elif user.status == UserStatus.INACTIVE and user.recharge_activation_pending:
-        user.status = UserStatus.ACTIVE
-        user.recharge_activation_pending = False
-        order.user_id = user.id
-        result = UNBLOCK_ENABLED
-    else:
-        result = UNBLOCK_NOT_ALLOWED
-        order.user_id = user.id
+    # 历史未绑定订单不能按当前用户名或邮箱补绑，付款结果仍需留存供人工核查。
+    result = UNBLOCK_NOT_FOUND
+    if order.user_id is not None:
+        user = await find_unblock_user(
+            session, order.unblock_username, order.unblock_email, user_id=order.user_id, lock=True,
+        )
+        if user is not None:
+            if user.status == UserStatus.ACTIVE:
+                result = UNBLOCK_ALREADY_ACTIVE
+            elif user.status == UserStatus.INACTIVE and user.recharge_activation_pending:
+                user.status = UserStatus.ACTIVE
+                user.recharge_activation_pending = False
+                result = UNBLOCK_ENABLED
+            else:
+                result = UNBLOCK_NOT_ALLOWED
     order.unblock_result = result
     order.status = "paid"
     order.trade_no = trade_no

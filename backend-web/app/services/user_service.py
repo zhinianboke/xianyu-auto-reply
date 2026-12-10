@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 from app.core import security
+from app.services.login_session_service import AdminWriteAuthorization
 
 from common.models.system_setting import SystemSetting
 
@@ -281,15 +282,17 @@ class UserService:
             select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
         )).scalar_one()
 
-    async def deactivate_user(self, user_id: int) -> None:
-        """停用指定用户并撤销其待充值资格，不删除任何数据。"""
+    async def deactivate_user(self, user_id: int, *, actor: User) -> None:
+        """事务内确认管理员后停用指定用户并撤销其待充值资格。"""
+        await AdminWriteAuthorization(self.session, actor).lock_current()
         user = await self._lock_user_for_status_change(user_id)
         user.status = UserStatus.INACTIVE
         user.recharge_activation_pending = False
         await self.session.commit()
 
-    async def update_admin_user(self, user: User, payload: AdminUserUpdate) -> User:
-        """按管理员提供的资料更新用户；状态实际变化时取消待充值资格。"""
+    async def update_admin_user(self, user: User, payload: AdminUserUpdate, *, actor: User) -> User:
+        """事务内确认管理员后修改用户；状态实际变化时取消待充值资格。"""
+        await AdminWriteAuthorization(self.session, actor).lock_current()
 
         data = payload.model_dump(exclude_unset=True)
 

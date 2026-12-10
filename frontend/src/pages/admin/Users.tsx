@@ -7,6 +7,7 @@ import { useAuthStore } from '@/store/authStore'
 import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
+import { UserAnomalyCheckButton } from './UserAnomaliesModal'
 import { UserFormModal } from './UserFormModal'
 import { UserRechargeModal } from './UserRechargeModal'
 import { UserSettlementsModal } from './UserSettlementsModal'
@@ -166,11 +167,12 @@ export function Users() {
           <h1 className="page-title">用户管理</h1>
           <p className="page-description">管理系统用户账号</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button onClick={handleOpenCreate} className="btn-ios-primary">
             <Plus className="w-4 h-4" />
             添加用户
           </button>
+          <UserAnomalyCheckButton />
           <button onClick={loadUsers} disabled={loading} className="btn-ios-secondary">
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
