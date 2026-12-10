@@ -7,7 +7,7 @@
  * 3. 修改、删除广告
  * 4. 支持图片预览
  */
-import { useState, useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Megaphone,
@@ -40,6 +40,12 @@ const initialFilters: AdManageFilterValues = { status: '', type: '', userKeyword
 
 export default function AdManage() {
   const { containerRef, height } = useViewportContentHeight<HTMLDivElement>()
+  const compact = height > 0 && height < 420
+  // 先给表头和至少一行留空间，再把剩余高度分给可独立滚动的筛选区和分页区。
+  const reservedHeight = compact ? 104 + 8 + 2 : 120 + 64 + 16 + 2
+  const controlsHeight = Math.max(0, height - reservedHeight)
+  const pagerHeight = Math.min(compact ? 48 : 176, Math.floor(controlsHeight / 2))
+  const tableScrollRef = useRef<HTMLDivElement>(null)
   const { addToast } = useUIStore()
   const { adTypeOptions, typesLoading, typesError, reloadTypes } = useAdvertisementTypes()
   const { token, isAuthenticated, _hasHydrated } = useAuthStore()
@@ -84,6 +90,11 @@ export default function AdManage() {
 
   // 写操作完成后只触发刷新，由 effect 使用最新的筛选和页码。
   const refreshAds = () => setListRevision((revision) => revision + 1)
+
+  // 切换查询或页码时从首行开始；同页刷新保留滚动位置。
+  useLayoutEffect(() => {
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0
+  }, [activeFilters, page, pageSize])
 
   useEffect(() => {
     if (!_hasHydrated || !isAuthenticated || !token || adminUserId === null) return
@@ -238,9 +249,11 @@ export default function AdManage() {
   }
 
   return (
-    <div ref={containerRef} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden sm:gap-4"
+    <div ref={containerRef} className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${compact ? 'gap-2' : 'gap-4'}`}
       style={height ? { height } : undefined}>
-      <div className="max-h-[40%] shrink-0 space-y-3 overflow-y-auto sm:max-h-[48%]">
+      <div role="region" aria-label="广告查询条件"
+        className="shrink-0 space-y-3 overflow-y-auto"
+        style={height ? { maxHeight: controlsHeight - pagerHeight } : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="page-title">广告管理</h1>
@@ -267,7 +280,7 @@ export default function AdManage() {
       {/* 表格 */}
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
         className="vben-card flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="vben-card-header shrink-0">
+        <div className={`vben-card-header shrink-0${compact ? ' sr-only' : ''}`}>
           <h2 className="vben-card-title">
             <Megaphone className="w-4 h-4" />
             广告列表
@@ -276,8 +289,8 @@ export default function AdManage() {
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col" aria-busy={loading}>
           {loading && <div role="status" className="absolute inset-0 z-20 flex items-center justify-center bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm"><Loading text="加载中…" /></div>}
-          {ads.length > 0 ? <div className="table-scroll">
-            <table className="table-ios !min-w-[900px] text-sm">
+          {ads.length > 0 ? <div ref={tableScrollRef} className="table-scroll">
+            <table className={`table-ios !min-w-[900px] whitespace-nowrap text-sm${compact ? ' [&_td]:py-2 [&_th]:py-2' : ''}`}>
               <thead className="bg-slate-50 dark:bg-slate-800 sticky top-0">
                 <tr>
                   <th className="px-4 py-3 text-left font-medium">标题</th>
@@ -395,7 +408,9 @@ export default function AdManage() {
             </div>
           )}
         </div>
-        {!listError && <div className="max-h-[50%] shrink-0 overflow-y-auto">
+        {!listError && <div role="region" aria-label="广告列表分页"
+          className={`shrink-0 overflow-y-auto${compact ? ' [&>.vben-card-footer]:gap-1 [&>.vben-card-footer]:py-1' : ''}`}
+          style={height ? { maxHeight: pagerHeight } : undefined}>
           <Pager page={page} pageSize={pageSize} total={total} loading={loading}
             onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
         </div>}
