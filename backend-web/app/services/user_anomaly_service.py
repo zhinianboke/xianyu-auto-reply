@@ -10,6 +10,8 @@ from sqlalchemy.sql import Subquery
 from common.db.retry import with_db_retry
 from common.db.user_anomaly_dictionary import (
     BALANCE_FLOW_MISMATCH,
+    ONLY_DAY_FLOW_DATE,
+    ONLY_DAY_FLOW_NONZERO_BALANCE,
     PICKUP_ORDER_NONZERO_BALANCE,
     USER_ANOMALY_DICTIONARY,
     USER_ANOMALY_TYPES,
@@ -20,6 +22,7 @@ from common.models.fund_flow import FUND_FLOW_TYPES, FundFlow
 from common.models.user import User
 from common.models.user_setting import UserSetting
 from common.services.settlement_service import BALANCE_KEY
+from common.utils.date_filters import date_range_conditions
 from common.utils.time_utils import get_beijing_now_naive, safe_isoformat
 
 
@@ -100,6 +103,7 @@ class UserAnomalyService:
             raise UserAnomalyCheckError("用户异常类型字典未初始化，请更新并重启后端服务")
         check_flow = anomaly_type in (None, BALANCE_FLOW_MISMATCH)
         check_pickup = anomaly_type in (None, PICKUP_ORDER_NONZERO_BALANCE)
+        check_only_day_flow = anomaly_type in (None, ONLY_DAY_FLOW_NONZERO_BALANCE)
         started_at = get_beijing_now_naive()
         # 余额、流水和订单同一条 SELECT；关联的提货用户已去重，避免一单多流水造成重复累计。
         statement = select(
@@ -115,7 +119,13 @@ class UserAnomalyService:
             has_pickup_order = pickup_users.c.user_id.is_not(None)
         else:
             has_pickup_order = false()
-        statement = statement.add_columns(has_pickup_order.label("has_pickup_order")).order_by(User.id.desc())
+        # 标记而不筛掉其他日期的流水，保留完整的流水合计，并排除有跨日流水的用户。
+        is_target_day_flow = and_(*date_range_conditions(
+            FundFlow.created_at, ONLY_DAY_FLOW_DATE, ONLY_DAY_FLOW_DATE,
+        )) if check_only_day_flow else false()
+        statement = statement.add_columns(
+            has_pickup_order.label("has_pickup_order"), is_target_day_flow.label("is_target_day_flow"),
+        ).order_by(User.id.desc())
         result = await self.session.stream(statement.execution_options(yield_per=1000))
         checked = total = 0
         items = []
@@ -135,6 +145,11 @@ class UserAnomalyService:
                 matched_types.append(BALANCE_FLOW_MISMATCH)
             if check_pickup and current["has_pickup_order"] and current["actual"] != 0:
                 matched_types.append(PICKUP_ORDER_NONZERO_BALANCE)
+            if (
+                check_only_day_flow and current["count"] > 0
+                and current["target_day_count"] == current["count"] and current["actual"] != 0
+            ):
+                matched_types.append(ONLY_DAY_FLOW_NONZERO_BALANCE)
             if not matched_types:
                 return
             total += 1
@@ -161,7 +176,7 @@ class UserAnomalyService:
                         finish_user()
                         current = {
                             "id": row.user_id, "username": row.username, "email": row.email,
-                            "setting_id": row.setting_id, "count": 0,
+                            "setting_id": row.setting_id, "count": 0, "target_day_count": 0,
                             "has_pickup_order": row.has_pickup_order,
                             "actual": _amount(row.balance, row.username, "余额")
                             if row.setting_id is not None else Decimal(0),
@@ -174,6 +189,8 @@ class UserAnomalyService:
                             raise UserAnomalyCheckError(f"用户「{row.username}」存在未知流水类型，本次检查未完成")
                         current[row.flow_type] += _amount(row.amount, row.username, "流水金额")
                         current["count"] += 1
+                        if row.is_target_day_flow:
+                            current["target_day_count"] += 1
                 finish_user()
         except Inexact as exc:
             raise UserAnomalyCheckError("金额核对精度不足，本次检查未完成，请联系管理员") from exc

@@ -11,9 +11,12 @@ from common.utils.time_utils import get_beijing_now_naive
 USER_ANOMALY_DICTIONARY = "user_anomaly_type"
 BALANCE_FLOW_MISMATCH = "balance_flow_mismatch"
 PICKUP_ORDER_NONZERO_BALANCE = "pickup_order_nonzero_balance"
+ONLY_DAY_FLOW_DATE = "2026-12-08"
+ONLY_DAY_FLOW_NONZERO_BALANCE = "only_2026_12_08_flow_nonzero_balance"
 USER_ANOMALY_DICTIONARY_ITEMS = (
     (BALANCE_FLOW_MISMATCH, "余额与流水不匹配", 10),
     (PICKUP_ORDER_NONZERO_BALANCE, "提货链接代销用户余额不为 0", 20),
+    (ONLY_DAY_FLOW_NONZERO_BALANCE, f"仅 {ONLY_DAY_FLOW_DATE} 有流水且余额非零", 30),
 )
 USER_ANOMALY_TYPES = tuple(value for value, _, _ in USER_ANOMALY_DICTIONARY_ITEMS)
 

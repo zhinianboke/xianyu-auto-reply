@@ -75,8 +75,22 @@ const mapAdminUser = (user: AdminUserApiItem): User => ({
   last_login_at: user.last_login_at,
 })
 
-// 获取用户列表
-export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | ''; status?: UserStatus | ''; balanceNotZero?: boolean }): Promise<{ success: boolean; data?: User[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; statuses?: UserStatusOption[]; message?: string }> => {
+export interface AdminUserListParams {
+  page?: number
+  pageSize?: number
+  username?: string
+  email?: string
+  role?: UserRole | ''
+  status?: UserStatus | ''
+  balanceNotZero?: boolean
+}
+
+type AdminUserListResult =
+  | { success: true; data: User[]; total: number; total_balance?: string; roles?: UserRoleOption[]; statuses?: UserStatusOption[]; message?: string }
+  | { success: false; message?: string }
+
+/** 查询用户列表，可在筛选切换或页面关闭时取消旧请求。 */
+export const getUsers = async (params?: AdminUserListParams, signal?: AbortSignal): Promise<AdminUserListResult> => {
   const query = new URLSearchParams()
   const page = params?.page || 1
   const pageSize = params?.pageSize || 20
@@ -88,6 +102,10 @@ export const getUsers = async (params?: { page?: number; pageSize?: number; user
   if (username) {
     query.set('username', username)
   }
+  const email = params?.email?.trim()
+  if (email) {
+    query.set('email', email)
+  }
   if (params?.role) {
     query.set('role', params.role)
   }
@@ -98,11 +116,13 @@ export const getUsers = async (params?: { page?: number; pageSize?: number; user
     query.set('balance_not_zero', 'true')
   }
 
-  const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; statuses?: UserStatusOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`)
-  if (!result.success) {
-    return { success: false, data: [], total: result.total, message: result.message }
+  const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; statuses?: UserStatusOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`, { signal })
+  if (result?.success === false) return { success: false, message: result.message }
+  if (result?.success !== true || !Array.isArray(result.users) || typeof result.total !== 'number'
+    || !Number.isSafeInteger(result.total) || result.total < 0) {
+    return { success: false, message: '用户列表响应不完整，请刷新重试' }
   }
-  const users: User[] = (result.users || []).map(mapAdminUser)
+  const users = result.users.map(mapAdminUser)
   return { success: true, data: users, total: result.total, total_balance: result.total_balance, roles: result.roles, statuses: result.statuses, message: result.message }
 }
 

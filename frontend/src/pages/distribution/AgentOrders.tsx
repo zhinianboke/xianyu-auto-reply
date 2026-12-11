@@ -5,12 +5,14 @@
  * 1. 我的代理订单 - 我作为分销商，使用对接卡券发货产生的订单
  * 2. 代理我的订单 - 别人使用我的卡券发货产生的订单
  */
-import { useState, useEffect, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import { RefreshCw, ShoppingCart, Eye } from 'lucide-react'
-import { getMyAgentOrders, getUpstreamAgentOrders } from '@/api/distribution'
-import type { AgentOrder } from '@/api/distribution'
+import { getMyAgentOrders, getUpstreamAgentOrders, normalizeAgentOrderNo, type AgentOrderListResponse } from '@/api/agentOrders'
+import { Loading } from '@/components/common/Loading'
+import { Pager } from '@/components/common/Pager'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { AgentOrderDetailModal } from './AgentOrderDetailModal'
 
 /** 状态中文映射 */
@@ -49,84 +51,85 @@ const SOURCE_MAP: Record<string, { label: string; className: string }> = {
 
 type TabKey = 'my' | 'upstream'
 
-export function AgentOrders() {
-  const { addToast } = useUIStore()
-  const { user } = useAuthStore()
-  const isAdmin = Boolean(user?.is_admin)
-  const [activeTab, setActiveTab] = useState<TabKey>('my')
-  const [loading, setLoading] = useState(true)
-  const [orders, setOrders] = useState<AgentOrder[]>([])
-  const [total, setTotal] = useState(0)
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
-  const [totalPages, setTotalPages] = useState(0)
-  const [statusFilter, setStatusFilter] = useState('')
-  const [detailOrderId, setDetailOrderId] = useState<number | null>(null)
+interface OrderFilters { status: string; orderNo: string }
+interface OrderQuery { tab: TabKey; page: number; pageSize: number; filters: OrderFilters }
+type LoadResult =
+  | { query: OrderQuery; data: AgentOrderListResponse }
+  | { query: OrderQuery; error: string }
 
-  // 加载数据
-  const loadData = useCallback(async (
-    tab: TabKey = activeTab,
-    p: number = page,
-    ps: number = pageSize,
-    status: string = statusFilter,
-  ) => {
-    setLoading(true)
-    try {
-      const fetcher = tab === 'my' ? getMyAgentOrders : getUpstreamAgentOrders
-      const result = await fetcher(p, ps, status)
-      if (result.success && result.data) {
-        setOrders(result.data.list)
-        setTotal(result.data.total)
-        setPage(result.data.page)
-        setPageSize(result.data.page_size)
-        setTotalPages(result.data.total_pages)
-      }
-    } catch {
-      addToast({ type: 'error', message: '加载代理订单失败' })
-    } finally {
-      setLoading(false)
-    }
-  }, [activeTab, page, pageSize, statusFilter, addToast])
+const EMPTY_FILTERS: OrderFilters = { status: '', orderNo: '' }
+
+export function AgentOrders() {
+  const { user, authRevision } = useAuthStore()
+  const isAdmin = Boolean(user?.is_admin)
+  return <AgentOrdersList key={`${authRevision}:${user?.user_id}:${isAdmin}`} isAdmin={isAdmin} />
+}
+
+function AgentOrdersList({ isAdmin }: { isAdmin: boolean }) {
+  const addToast = useUIStore(state => state.addToast)
+  const [draft, setDraft] = useState(EMPTY_FILTERS)
+  const [query, setQuery] = useState<OrderQuery>({ tab: 'my', page: 1, pageSize: 20, filters: EMPTY_FILTERS })
+  const [result, setResult] = useState<LoadResult | null>(null)
+  const [detailOrderId, setDetailOrderId] = useState<number | null>(null)
+  const { tab: activeTab, page, pageSize, filters } = query
+  const current = result?.query === query ? result : null
+  const loading = current === null
+  const data = current && 'data' in current ? current.data : null
+  const error = current && 'error' in current ? current.error : ''
+  const hasFilters = Boolean(filters.status || filters.orderNo)
 
   useEffect(() => {
-    loadData(activeTab, 1, pageSize, statusFilter)
-  }, [])
+    const controller = new AbortController()
+    const fetchOrders = query.tab === 'my' ? getMyAgentOrders : getUpstreamAgentOrders
+    const reportFailure = (message: string) => {
+      if (controller.signal.aborted) return
+      setResult({ query, error: message })
+      addToast({ type: 'error', message })
+    }
+    void fetchOrders(query.page, query.pageSize, query.filters.status, query.filters.orderNo, controller.signal).then(
+      (response) => {
+        if (controller.signal.aborted) return
+        if (!response?.success) {
+          reportFailure(response?.message || '加载代理订单失败')
+          return
+        }
+        const pageData = response.data
+        if (!pageData || !Array.isArray(pageData.list)
+          || !Number.isSafeInteger(pageData.total) || pageData.total < 0
+          || pageData.page !== query.page || pageData.page_size !== query.pageSize
+          || pageData.total_pages !== Math.ceil(pageData.total / query.pageSize)) {
+          reportFailure('代理订单列表响应不完整或分页信息无效，请刷新重试')
+          return
+        }
+        if (query.filters.orderNo && pageData.order_no !== query.filters.orderNo) {
+          reportFailure('结果未按订单号筛选，请更新后端服务后重试')
+          return
+        }
+        const lastPage = Math.max(1, pageData.total_pages)
+        if (query.page > lastPage) {
+          // 订单变化后旧页码可能已失效；用已生效的条件重新查询有效页。
+          setQuery(active => active === query ? { ...active, page: lastPage } : active)
+          return
+        }
+        setResult({ query, data: pageData })
+      },
+      (reason: unknown) => reportFailure(getApiErrorMessage(reason, '加载代理订单失败')),
+    )
+    // 切换页签、查询或登录身份时，旧请求不得覆盖当前列表。
+    return () => controller.abort()
+  }, [query, addToast])
 
-  // 切换TAB
   const handleTabChange = (tab: TabKey) => {
-    setActiveTab(tab)
-    setPage(1)
-    setStatusFilter('')
-    loadData(tab, 1, pageSize, '')
+    if (tab === activeTab) return
+    setDraft(EMPTY_FILTERS)
+    setDetailOrderId(null)
+    setQuery({ tab, page: 1, pageSize, filters: EMPTY_FILTERS })
   }
 
-  // 状态筛选：仅更新草稿，不立即查询（点「查询」按钮后才生效）
-  const handleStatusChange = (status: string) => {
-    setStatusFilter(status)
-  }
-
-  // 点击查询：带当前状态草稿回到第1页
-  const handleSearch = () => {
-    loadData(activeTab, 1, pageSize, statusFilter)
-  }
-
-  // 重置筛选：清空状态并以空值查询
   const handleReset = () => {
-    setStatusFilter('')
-    loadData(activeTab, 1, pageSize, '')
+    setDraft(EMPTY_FILTERS)
+    setQuery({ ...query, page: 1, filters: EMPTY_FILTERS })
   }
-
-  // 分页
-  const handlePageChange = (newPage: number) => {
-    if (newPage < 1 || newPage > totalPages) return
-    loadData(activeTab, newPage, pageSize, statusFilter)
-  }
-
-  const handlePageSizeChange = (newSize: number) => {
-    setPageSize(newSize)
-    loadData(activeTab, 1, newSize, statusFilter)
-  }
-
 
   // 利润颜色
   const profitColor = (profit: string) => {
@@ -144,7 +147,7 @@ export function AgentOrders() {
           <h1 className="page-title">代理订单</h1>
           <p className="page-description">查看通过对接卡券发货产生的订单记录</p>
         </div>
-        <button onClick={() => loadData(activeTab, page, pageSize, statusFilter)} className="btn-ios-secondary">
+        <button type="button" onClick={() => setQuery({ ...query })} disabled={loading} className="btn-ios-secondary">
           <RefreshCw className="w-4 h-4" />
           刷新
         </button>
@@ -155,7 +158,7 @@ export function AgentOrders() {
         className="vben-card flex flex-col"
         style={{ height: 'calc(100vh - 220px)', minHeight: '420px' }}
       >
-        {/* 卡片头：左侧 TAB 切换 + 总数；右侧状态筛选 */}
+        {/* 订单关系页签与查询结果总数 */}
         <div className="vben-card-header flex-shrink-0 flex-wrap gap-3">
           <div className="flex items-center gap-4 flex-wrap">
             <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-700/60">
@@ -180,43 +183,48 @@ export function AgentOrders() {
                 代理我的订单
               </button>
             </div>
-            <span className="badge-primary">{total} 条记录</span>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap justify-end">
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-slate-600 dark:text-slate-300">状态</span>
-              <select
-                value={statusFilter}
-                onChange={(e) => handleStatusChange(e.target.value)}
-                className="input-ios w-auto py-1.5 px-3 text-sm"
-              >
-                <option value="">全部</option>
-                <option value="delivered">已发货</option>
-                <option value="settled">已结算</option>
-                <option value="failed">失败</option>
-              </select>
-            </div>
-            {/* 查询/重置按钮组，右对齐 */}
-            <div className="flex items-center gap-2 ml-auto">
-              <button onClick={handleSearch} className="btn-ios-primary btn-sm">
-                查询
-              </button>
-              {statusFilter && (
-                <button onClick={handleReset} className="btn-ios-secondary btn-sm text-red-500">
-                  重置
-                </button>
-              )}
-            </div>
+            <span className="badge-primary">{data ? data.total + ' 条记录' : '-'}</span>
           </div>
         </div>
 
-        {/* 表格主体：横向 + 纵向滚动，粘性表头 */}
-        <div className="flex-1 overflow-x-auto overflow-y-auto scrollbar-visible">
-          {loading ? (
-            <div className="flex justify-center py-8">
-              <RefreshCw className="w-6 h-6 animate-spin text-blue-500" />
-            </div>
-          ) : (
+        <form className="vben-card-body flex shrink-0 flex-wrap items-end gap-4" onSubmit={(event) => {
+          event.preventDefault()
+          if (!loading) setQuery({ ...query, page: 1, filters: { ...draft, orderNo: normalizeAgentOrderNo(draft.orderNo) } })
+        }}>
+          <div className="input-group w-full sm:w-64">
+            <label htmlFor="agent-order-no" className="input-label">订单号</label>
+            <input id="agent-order-no" type="text" autoComplete="off"
+              className="input-ios" placeholder="请输入完整订单号" value={draft.orderNo}
+              onChange={(event) => {
+                const orderNo = event.target.value
+                setDraft(currentDraft => ({ ...currentDraft, orderNo }))
+              }} />
+          </div>
+          <div className="input-group w-full sm:w-40">
+            <label htmlFor="agent-order-status" className="input-label">状态</label>
+            <select id="agent-order-status" className="input-ios" value={draft.status}
+              onChange={(event) => {
+                const status = event.target.value
+                setDraft(currentDraft => ({ ...currentDraft, status }))
+              }}
+            >
+              <option value="">全部</option>
+              {Object.entries(STATUS_MAP).map(([value, { label }]) =>
+                <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <button type="submit" disabled={loading} className="btn-ios-primary btn-sm">查询</button>
+            {hasFilters && (
+              <button type="button" disabled={loading} onClick={handleReset} className="btn-ios-secondary btn-sm">
+                重置
+              </button>
+            )}
+          </div>
+        </form>
+
+        <div className="relative flex min-h-0 flex-1" aria-busy={loading}>
+          <div className="table-scroll">
             <table className="table-ios min-w-[1600px]">
               <thead className="sticky top-0 bg-slate-50 dark:bg-slate-700/50 z-10">
                 <tr>
@@ -240,19 +248,19 @@ export function AgentOrders() {
                 </tr>
               </thead>
               <tbody>
-                {orders.length === 0 ? (
+                {data && (data.list.length === 0 ? (
                   <tr>
                     <td colSpan={99}>
                       <div className="empty-state py-12">
                         <ShoppingCart className="empty-state-icon" />
                         <p className="text-slate-500 dark:text-slate-400">
-                          {activeTab === 'my' ? '暂无代理订单' : '暂无被代理订单'}
+                          {hasFilters ? '未找到符合条件的订单' : activeTab === 'my' ? '暂无代理订单' : '暂无被代理订单'}
                         </p>
                       </div>
                     </td>
                   </tr>
                 ) : (
-                  orders.map(order => (
+                  data.list.map(order => (
                     <tr key={order.id}>
                       <td className="whitespace-nowrap text-sm text-slate-500 dark:text-slate-400">{order.id}</td>
                       {isAdmin && (
@@ -332,50 +340,26 @@ export function AgentOrders() {
                       </td>
                     </tr>
                   ))
-                )}
+                ))}
               </tbody>
             </table>
+          </div>
+          {loading && (
+            <div role="status" className="absolute inset-0 z-30 flex items-center justify-center bg-white/80 dark:bg-slate-800/80">
+              <Loading text="正在加载代理订单…" />
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="absolute inset-0 z-30 flex items-center justify-center p-4 text-center text-sm text-red-700 dark:text-red-300">
+              {error}
+            </div>
           )}
         </div>
 
-        {/* 分页控件：固定底部 */}
-        {total > 0 && (
-          <div className="flex-shrink-0 flex flex-col sm:flex-row items-center justify-between px-4 py-3 border-t border-slate-200 dark:border-slate-700 gap-3">
-            <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-              <span>每页</span>
-              <select
-                value={pageSize}
-                onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-                className="input-ios w-auto py-1 px-2 text-sm"
-              >
-                <option value={10}>10</option>
-                <option value={20}>20</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
-              <span>条，共 {total} 条</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-slate-500 dark:text-slate-400">
-                第 {page} / {totalPages || 1} 页
-              </span>
-              <button
-                onClick={() => handlePageChange(page - 1)}
-                disabled={page <= 1 || loading}
-                className="btn-ios-secondary btn-sm"
-              >
-                上一页
-              </button>
-              <button
-                onClick={() => handlePageChange(page + 1)}
-                disabled={page >= totalPages || loading}
-                className="btn-ios-secondary btn-sm"
-              >
-                下一页
-              </button>
-            </div>
-          </div>
-        )}
+        <Pager page={data?.page ?? page} pageSize={data?.page_size ?? pageSize} total={data?.total ?? 0}
+          totalPages={data?.total_pages} loading={loading || Boolean(error)}
+          onPageChange={(next) => setQuery({ ...query, page: next })}
+          onPageSizeChange={(size) => setQuery({ ...query, page: 1, pageSize: size })} />
       </div>
       {/* 明细弹窗 */}
       {detailOrderId !== null && (

@@ -76,14 +76,15 @@ class AdminUserQueryService:
 
     async def list(
         self, *, limit: int, offset: int, username: str | None, role: UserRole | None,
-        balance_not_zero: bool = False, status: UserStatus | None = None,
+        balance_not_zero: bool = False, status: UserStatus | None = None, email: str | None = None,
     ) -> dict:
-        """按用户名、角色、状态和余额查询用户，按余额降序分页并返回字典。
+        """按用户名、邮箱、角色、状态和余额查询用户，按余额降序分页并返回字典。
 
         Args:
             limit: 当前页最大条数。
             offset: 分页偏移量。
             username: 可选用户名关键字，去除首尾空格后模糊匹配。
+            email: 已去除首尾空格的可选邮箱片段，空值不筛选，忽略大小写按字面匹配。
             role: 已校验的角色枚举或空值。
             status: 已校验的用户状态枚举或空值，空值不限制状态。
             balance_not_zero: 为真时筛选正、负非零余额，未保存余额的用户不匹配。
@@ -94,6 +95,8 @@ class AdminUserQueryService:
         username_keyword = username.strip() if username else ""
         if username_keyword:
             conditions.append(User.username.ilike(f"%{username_keyword}%"))
+        if email:
+            conditions.append(User.email.icontains(email, autoescape=True))
         if role is not None:
             conditions.append(User.role == role)
         if status is not None:

@@ -78,14 +78,15 @@ function UserAnomaliesModal({ triggerRef, onClose }: { triggerRef: RefObject<HTM
             </button>
           </div>
           <p id="user-anomalies-rules" className="text-xs text-slate-500 dark:text-slate-400">
-            检查规则：当前余额与流水净额不符；或用户是提货链接代销订单的发起人或卡券货主，且该用户的当前余额不为 0。
+            检查规则：余额与流水净额不符；提货链接代销订单的发起人或卡券货主余额不为 0；
+            仅在异常类型所列日期有流水（北京时间）且余额不为 0。
             同一用户命中多个类型只计一次。
           </p>
           <form className="flex shrink-0 flex-wrap items-end gap-4" onSubmit={(event) => {
             event.preventDefault()
             load(1, pageSize, { anomalyType: draftType })
           }}>
-            <div className="input-group w-full sm:w-64">
+            <div className="input-group w-full sm:w-72">
               <label htmlFor="user-anomaly-type" className="input-label">异常类型</label>
               <select id="user-anomaly-type" className="input-ios" value={draftType}
                 disabled={loading || types.length === 0} onChange={event => setDraftType(event.target.value)}>

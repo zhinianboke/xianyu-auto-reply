@@ -155,6 +155,7 @@ export function FundFlows() {
                     <th className="whitespace-nowrap">发生前余额</th>
                     <th className="whitespace-nowrap">发生后余额</th>
                     <th className="whitespace-nowrap">关联订单</th>
+                    <th className="whitespace-nowrap">上游交易号</th>
                     <th className="whitespace-nowrap">关联对接记录</th>
                     <th className="whitespace-nowrap">描述</th>
                     <th className="whitespace-nowrap">发生时间</th>
@@ -163,7 +164,7 @@ export function FundFlows() {
                 <tbody>
                   {!loading && data && flows.length === 0 ? (
                     <tr>
-                      <td colSpan={11}>
+                      <td colSpan={12}>
                         <div className="empty-state py-8">
                           <Wallet className="empty-state-icon" />
                           <p className="text-gray-500">{hasAppliedFilters ? '未找到符合查询条件的流水' : '暂无资金流水记录'}</p>
@@ -203,6 +204,7 @@ export function FundFlows() {
                         <td className="text-sm text-gray-500">
                           {flow.order_id || '-'}
                         </td>
+                        <td className="max-w-[240px] break-all">{flow.trade_no}</td>
                         <td className="text-sm text-gray-500">
                           {flow.dock_record_id || '-'}
                         </td>

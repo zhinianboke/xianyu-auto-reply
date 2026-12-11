@@ -183,6 +183,7 @@ export function FundFlowModal({ visible, onClose, user }: Props) {
                   <th className="whitespace-nowrap">发生额</th>
                   <th className="whitespace-nowrap">发生前余额</th>
                   <th className="whitespace-nowrap">发生后余额</th>
+                  <th className="whitespace-nowrap">上游交易号</th>
                   <th className="whitespace-nowrap">描述</th>
                   <th className="whitespace-nowrap">发生时间（北京时间）</th>
                 </tr>
@@ -190,7 +191,7 @@ export function FundFlowModal({ visible, onClose, user }: Props) {
               <tbody>
                 {!loading && data && flows.length === 0 ? (
                   <tr>
-                    <td colSpan={7}>
+                    <td colSpan={8}>
                       <div className="empty-state py-8">
                         <Wallet className="empty-state-icon" />
                         <p className="text-gray-500">{appliedFilters.scene || appliedFilters.flowType || appliedFilters.description ? '未找到符合查询条件的流水' : '暂无资金流水记录'}</p>
@@ -219,6 +220,7 @@ export function FundFlowModal({ visible, onClose, user }: Props) {
                       </td>
                       <td className="text-sm text-gray-600 dark:text-gray-400">¥{flow.balance_before}</td>
                       <td className="text-sm text-gray-600 dark:text-gray-400">¥{flow.balance_after}</td>
+                      <td className="max-w-[240px] break-all">{flow.trade_no}</td>
                       <td className="max-w-[200px]" title={flow.description || ''}>
                         <span className="text-sm text-gray-500 whitespace-pre-wrap break-words block">{flow.description || '-'}</span>
                       </td>
