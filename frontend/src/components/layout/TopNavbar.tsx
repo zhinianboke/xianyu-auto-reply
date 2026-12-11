@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Sun, Moon, LogOut, ChevronDown, Megaphone, X, Eye, UserCog } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
+import { useLogout } from '@/utils/useLogout'
+import { Loading } from '@/components/common/Loading'
 import { cn } from '@/utils/cn'
 import { initializeThemeMode, toggleThemeMode } from '@/utils/theme'
 import { getPublicAnnouncements } from '@/api/announcements'
@@ -14,7 +16,8 @@ interface TopNavbarProps {
 
 export function TopNavbar({ systemName = '闲鱼管理系统' }: TopNavbarProps) {
   const navigate = useNavigate()
-  const { user, clearAuth, isAuthenticated, token, _hasHydrated } = useAuthStore()
+  const { user, isAuthenticated, token, _hasHydrated } = useAuthStore()
+  const { loggingOut, handleLogout } = useLogout()
   const [isDark, setIsDark] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
@@ -56,15 +59,11 @@ export function TopNavbar({ systemName = '闲鱼管理系统' }: TopNavbarProps)
     setIsDark(toggleThemeMode() === 'dark')
   }
 
-  const handleLogout = () => {
-    clearAuth()
-    navigate('/login')
-  }
-
   const currentAnnouncement = announcements[currentIndex]
 
   return (
     <div className="top-navbar">
+      {loggingOut && <Loading fullScreen text="正在退出登录..." />}
       {/* 左侧 - 标题和公告 */}
       <div className="flex items-center gap-3 ml-12 sm:ml-0 flex-1 min-w-0">
         <span className="text-sm text-slate-500 dark:text-slate-400 hidden sm:inline max-w-[320px] truncate">
@@ -169,6 +168,7 @@ export function TopNavbar({ systemName = '闲鱼管理系统' }: TopNavbarProps)
                 </button>
                 <button
                   onClick={handleLogout}
+                  disabled={loggingOut}
                   className={cn(
                     'w-full flex items-center gap-2 px-4 py-2 text-sm',
                     'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20',
@@ -176,7 +176,7 @@ export function TopNavbar({ systemName = '闲鱼管理系统' }: TopNavbarProps)
                   )}
                 >
                   <LogOut className="w-4 h-4" />
-                  退出登录
+                  {loggingOut ? '正在退出...' : '退出登录'}
                 </button>
               </div>
             </>

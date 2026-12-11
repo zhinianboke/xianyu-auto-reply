@@ -46,9 +46,20 @@ export const verifyToken = (): Promise<{ authenticated: boolean; user_id?: numbe
   return get(`${AUTH_PREFIX}/verify`)
 }
 
-// 用户登出
-export const logout = (): Promise<ApiResponse> => {
-  return post(`${AUTH_PREFIX}/logout`)
+// 优先访问令牌，仅在明确的 401 拒绝后使用另一凭证；网络/提交故障不重试副作用。
+export const logout = async (): Promise<ApiResponse> => {
+  const tokens = [...new Set([localStorage.getItem('auth_token'), localStorage.getItem('refresh_token')]
+    .filter((token): token is string => Boolean(token)))]
+  const revoke = (token?: string) => post<ApiResponse>(`${AUTH_PREFIX}/logout`, undefined, {
+    skipAuthRefresh: true,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!tokens.length) return revoke()
+  for (const token of tokens) {
+    const result = await revoke(token)
+    if (result.success || result.code !== 401 || token === tokens[tokens.length - 1]) return result
+  }
+  throw new Error('退出登录凭证检查失败，请重新登录')
 }
 
 // 获取注册状态 - 从系统设置获取

@@ -1,7 +1,12 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/store/authStore'
 
-type RetriableRequestConfig = InternalAxiosRequestConfig & { _retry?: boolean }
+export type ApiRequestConfig = AxiosRequestConfig & { skipAuthRefresh?: boolean }
+type RetriableRequestConfig = InternalAxiosRequestConfig & {
+  _retry?: boolean
+  _authRevision?: number
+  skipAuthRefresh?: boolean
+}
 
 interface StandardApiErrorResponse {
   success?: boolean
@@ -20,13 +25,8 @@ const request: AxiosInstance = axios.create({
   },
 })
 
-// 是否正在刷新Token
-let isRefreshing = false
-// 等待刷新完成的请求队列
-let refreshSubscribers: Array<{
-  resolve: (token: string) => void
-  reject: (error: Error) => void
-}> = []
+// 同一会话的并发请求共享刷新；换账号后不等待或误接收旧会话的刷新结果。
+const refreshTasks = new Map<number, { refreshToken: string; promise: Promise<string> }>()
 
 /** 判断后端统一响应体是否表示认证失败。 */
 const isUnauthorizedBusinessResponse = (data: unknown): boolean => {
@@ -60,26 +60,10 @@ const createAuthenticationError = (data?: unknown): Error => {
   return new Error('登录状态已失效，请重新登录')
 }
 
-/** 将请求加入当前刷新令牌任务的等待队列。 */
-const waitForTokenRefresh = () => new Promise<string>((resolve, reject) => {
-  refreshSubscribers.push({ resolve, reject })
-})
-
-/** 通知所有等待请求使用新令牌重试。 */
-const onRefreshed = (token: string) => {
-  refreshSubscribers.forEach(({ resolve }) => resolve(token))
-  refreshSubscribers = []
-}
-
-/** 通知所有等待请求刷新失败，避免请求永久卡住。 */
-const onRefreshFailed = (error: Error) => {
-  refreshSubscribers.forEach(({ reject }) => reject(error))
-  refreshSubscribers = []
-}
-
 /** 用刷新令牌获取新的访问令牌；并发请求共用同一次刷新。 */
 const refreshAccessToken = async (): Promise<string> => {
-  if (isRefreshing) return waitForTokenRefresh()
+  const initialAuth = useAuthStore.getState()
+  if (initialAuth.isLoggingOut) throw new Error('正在退出登录，请稍候')
 
   const refreshToken = localStorage.getItem('refresh_token')
   if (!refreshToken) {
@@ -88,40 +72,54 @@ const refreshAccessToken = async (): Promise<string> => {
     throw error
   }
 
-  isRefreshing = true
-  try {
-    // 刷新接口使用独立 axios 调用，避免再次进入本实例的鉴权拦截器。
-    const response = await axios.post('/api/v1/auth/refresh', {}, {
-      timeout: REQUEST_TIMEOUT,
-      headers: { Authorization: `Bearer ${refreshToken}` },
-    })
-    const data = response.data
-    if (!data?.success || !data.token || !data.refresh_token) {
-      throw createAuthenticationError(data)
-    }
+  const existing = refreshTasks.get(initialAuth.authRevision)
+  if (existing?.refreshToken === refreshToken) return existing.promise
 
-    const authStore = useAuthStore.getState()
-    authStore.updateTokens(data.token, data.refresh_token)
-    if (data.user_id && data.username !== undefined && data.is_admin !== undefined) {
-      authStore.updateUser({
-        user_id: data.user_id,
-        username: data.username,
-        is_admin: data.is_admin,
-        account_limit: data.account_limit,
+  const runRefresh = async (): Promise<string> => {
+    try {
+      // 刷新接口使用独立 axios 调用，避免再次进入本实例的鉴权拦截器。
+      const response = await axios.post('/api/v1/auth/refresh', {}, {
+        timeout: REQUEST_TIMEOUT,
+        headers: { Authorization: `Bearer ${refreshToken}` },
       })
+      const data = response.data
+      if (!data?.success || !data.token || !data.refresh_token) {
+        throw createAuthenticationError(data)
+      }
+
+      const authStore = useAuthStore.getState()
+      if (authStore.authRevision !== initialAuth.authRevision || authStore.isLoggingOut
+        || !authStore.isAuthenticated
+        || localStorage.getItem('refresh_token') !== refreshToken) {
+        throw new Error('登录状态已变更，请重新登录')
+      }
+      authStore.updateTokens(data.token, data.refresh_token)
+      if (data.user_id && data.username !== undefined && data.is_admin !== undefined) {
+        authStore.updateUser({
+          user_id: data.user_id,
+          username: data.username,
+          is_admin: data.is_admin,
+          account_limit: data.account_limit,
+        })
+      }
+      return data.token
+    } catch (reason) {
+      const error = reason instanceof Error
+        ? reason
+        : new Error('登录已过期，请重新登录')
+      const current = useAuthStore.getState()
+      if (current.authRevision === initialAuth.authRevision && !current.isLoggingOut) current.clearAuth()
+      throw error
     }
-    onRefreshed(data.token)
-    return data.token
-  } catch (reason) {
-    const error = reason instanceof Error
-      ? reason
-      : new Error('登录已过期，请重新登录')
-    useAuthStore.getState().clearAuth()
-    onRefreshFailed(error)
-    throw error
-  } finally {
-    isRefreshing = false
   }
+
+  const promise = runRefresh().finally(() => {
+    if (refreshTasks.get(initialAuth.authRevision)?.promise === promise) {
+      refreshTasks.delete(initialAuth.authRevision)
+    }
+  })
+  refreshTasks.set(initialAuth.authRevision, { refreshToken, promise })
+  return promise
 }
 
 /** 统一处理 HTTP 401 与项目统一响应体中的 code=401。 */
@@ -129,6 +127,11 @@ const retryAfterTokenRefresh = async (
   originalRequest: RetriableRequestConfig,
   failureData?: unknown,
 ): Promise<AxiosResponse> => {
+  const current = useAuthStore.getState()
+  if (current.isLoggingOut || (originalRequest._authRevision !== undefined
+    && originalRequest._authRevision !== current.authRevision)) {
+    throw new Error('登录状态已变更，请重新登录')
+  }
   if (originalRequest._retry || originalRequest.url?.includes('/auth/refresh')) {
     const error = createAuthenticationError(failureData)
     useAuthStore.getState().clearAuth()
@@ -137,6 +140,11 @@ const retryAfterTokenRefresh = async (
 
   originalRequest._retry = true
   const token = await refreshAccessToken()
+  const refreshedAuth = useAuthStore.getState()
+  if (refreshedAuth.isLoggingOut || refreshedAuth.authRevision !== current.authRevision
+    || localStorage.getItem('auth_token') !== token) {
+    throw new Error('登录状态已变更，请重新登录')
+  }
   if (originalRequest.headers) {
     originalRequest.headers.Authorization = `Bearer ${token}`
   }
@@ -146,8 +154,17 @@ const retryAfterTokenRefresh = async (
 // 请求拦截器
 request.interceptors.request.use(
   (config) => {
+    const original = config as RetriableRequestConfig
+    original._authRevision ??= useAuthStore.getState().authRevision
+    if (!original.skipAuthRefresh && original._authRevision !== useAuthStore.getState().authRevision) {
+      throw new Error('登录状态已变更，请重新登录')
+    }
+    if (original._retry && (useAuthStore.getState().isLoggingOut
+      || config.headers.get('Authorization') !== `Bearer ${localStorage.getItem('auth_token')}`)) {
+      throw new Error('登录状态已变更，请重新登录')
+    }
     const token = localStorage.getItem('auth_token')
-    if (token) {
+    if (token && !config.headers.get('Authorization')) {
       config.headers.Authorization = `Bearer ${token}`
     }
     // FormData 需要让浏览器自动设置 multipart/form-data + boundary，不能强制指定 JSON
@@ -166,14 +183,14 @@ request.interceptors.response.use(
   async (response: AxiosResponse) => {
     // 后端按项目规范将鉴权异常也包装为 HTTP 200，因此需同时检查响应体 code。
     const businessData = await getBusinessResponseData(response)
-    if (isUnauthorizedBusinessResponse(businessData)) {
+    if (!(response.config as RetriableRequestConfig).skipAuthRefresh && isUnauthorizedBusinessResponse(businessData)) {
       return retryAfterTokenRefresh(response.config as RetriableRequestConfig, businessData)
     }
     return response
   },
   async (error: AxiosError) => {
     const originalRequest = error.config as RetriableRequestConfig | undefined
-    if (error.response?.status === 401 && originalRequest) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest.skipAuthRefresh) {
       return retryAfterTokenRefresh(originalRequest, error.response.data)
     }
     return Promise.reject(error)
@@ -193,7 +210,7 @@ export const get = async <T = unknown>(
 export const post = async <T = unknown>(
   url: string,
   data?: unknown,
-  config?: AxiosRequestConfig
+  config?: ApiRequestConfig
 ): Promise<T> => {
   const response = await request.post<T>(url, data, config)
   return response.data

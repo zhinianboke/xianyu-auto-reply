@@ -15,9 +15,10 @@ interface DisclaimerModalProps {
   settings: DisclaimerSettings
   onAgree: () => void
   onDisagree: () => void
+  busy?: boolean
 }
 
-export function DisclaimerModal({ isOpen, settings, onAgree, onDisagree }: DisclaimerModalProps) {
+export function DisclaimerModal({ isOpen, settings, onAgree, onDisagree, busy = false }: DisclaimerModalProps) {
   const [checked, setChecked] = useState(false)
 
   return (
@@ -75,17 +76,18 @@ export function DisclaimerModal({ isOpen, settings, onAgree, onDisagree }: Discl
               <div className="flex gap-3">
                 <button
                   onClick={onDisagree}
+                  disabled={busy}
                   className={cn(
                     'flex-1 px-4 py-2.5 rounded-lg font-medium transition-colors',
                     'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300',
                     'hover:bg-slate-200 dark:hover:bg-slate-600'
                   )}
                 >
-                  {settings['disclaimer.disagree_button_text']}
+                  {busy ? '正在退出...' : settings['disclaimer.disagree_button_text']}
                 </button>
                 <button
                   onClick={onAgree}
-                  disabled={!checked}
+                  disabled={!checked || busy}
                   className={cn(
                     'flex-1 px-4 py-2.5 rounded-lg font-medium transition-colors',
                     checked

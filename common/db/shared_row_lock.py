@@ -54,8 +54,10 @@ def lock_shared_read(statement: Select, session: AsyncSession) -> Select:
     return statement.with_for_update(read=True, nowait=True)
 
 
-def lock_exclusive_read(statement: Select, session: AsyncSession) -> Select:
-    """为查询添加独占行锁；按实际版本选择 NOWAIT，锁一直持有至事务结束。"""
+def lock_exclusive_read(statement: Select, session: AsyncSession, *, nowait: bool = True) -> Select:
+    """为查询添加独占行锁；可选择等待，或在支持的数据库上立即返回锁冲突。"""
+    if not nowait:
+        return statement.with_for_update()
     dialect = session.get_bind().dialect
     if dialect.name in {"mysql", "mariadb"}:
         return statement.suffix_with(_MySQLExclusiveLock(), dialect=dialect.name)

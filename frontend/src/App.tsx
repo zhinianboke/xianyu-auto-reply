@@ -1,6 +1,8 @@
-import React, { Suspense, useEffect, useState, useRef } from 'react'
+import React, { Suspense, useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
+import { useLogout } from '@/utils/useLogout'
+import { Loading } from '@/components/common/Loading'
 import { MainLayout } from '@/components/layout/MainLayout'
 import { Toast } from '@/components/common/Toast'
 import { DisclaimerModal } from '@/components/common/DisclaimerModal'
@@ -128,7 +130,9 @@ const DISCLAIMER_AGREED_KEY = 'disclaimer_agreed'
 
 // Protected route wrapper
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, isAuthenticated, setAuth, clearAuth, token: storeToken, _hasHydrated } = useAuthStore()
+  const { user, isAuthenticated, setAuth, clearAuth, token: storeToken, _hasHydrated,
+    authRevision, isLoggingOut } = useAuthStore()
+  const { loggingOut: disclaimerLoggingOut, handleLogout } = useLogout()
   const { hiddenMenuKeys, isExeMode, setHiddenMenuKeys, setIsExeMode } = useMenuVisibilityStore()
   const location = useLocation()
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking')
@@ -136,48 +140,50 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const [menuState, setMenuState] = useState<'checking' | 'ready'>('checking')
   const [showDisclaimer, setShowDisclaimer] = useState(false)
   const [disclaimerSettings, setDisclaimerSettings] = useState<DisclaimerSettings>(() => normalizeDisclaimerSettings())
-  const checkingRef = useRef(false)
 
   useEffect(() => {
     // 等待 zustand persist 完成 hydration
-    if (!_hasHydrated) {
+    if (!_hasHydrated || isLoggingOut) {
       return
     }
-    
-    // 防止并发检查
-    if (checkingRef.current) {
-      return
+    // 身份变化或卸载后忽略旧检查，避免全局布尔锁跳过新会话的验证。
+    let active = true
+    const isCurrent = () => {
+      const current = useAuthStore.getState()
+      return active && current.authRevision === authRevision && !current.isLoggingOut
+        && (!current.token || localStorage.getItem('auth_token') === current.token)
     }
     
     const checkAuth = async () => {
-      checkingRef.current = true
-      
       // 优先使用 store 中的 token，其次是 localStorage
       const token = storeToken || localStorage.getItem('auth_token')
       
       if (!token) {
         setAuthState('unauthenticated')
         setMenuState('ready')
-        checkingRef.current = false
         return
       }
 
       // 验证 token 有效性（不再单纯相信本地 isAuthenticated 状态）
       try {
         const result = await verifyToken()
+        const currentAuth = useAuthStore.getState()
+        if (!isCurrent()) return
         if (result.authenticated && result.user_id) {
           const refreshToken = localStorage.getItem('refresh_token') || ''
-          setAuth(token, refreshToken, {
+          const accepted = setAuth(currentAuth.token || token, refreshToken, {
             user_id: result.user_id,
             username: result.username || '',
             is_admin: result.is_admin || false,
             account_limit: result.account_limit,
-          })
+          }, authRevision)
+          if (!accepted) return
           setAuthState('authenticated')
           
           // 检查免责声明同意状态
           try {
             const settingResult = await getUserSetting(DISCLAIMER_AGREED_KEY)
+            if (!isCurrent()) return
             if (settingResult.success && settingResult.value === 'true') {
               setDisclaimerState('agreed')
             } else {
@@ -185,6 +191,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
               setShowDisclaimer(true)
             }
           } catch {
+            if (!isCurrent()) return
             // 设置不存在，需要显示免责声明
             setDisclaimerState('pending')
             setShowDisclaimer(true)
@@ -192,6 +199,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
           try {
             const settingsResult = await getSystemSettings()
+            if (!isCurrent()) return
             if (settingsResult.success && settingsResult.data) {
               applyThemeSettings(settingsResult.data)
               setDisclaimerSettings(normalizeDisclaimerSettings(settingsResult.data))
@@ -203,11 +211,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
               setHiddenMenuKeys([])
             }
           } catch {
+            if (!isCurrent()) return
             setDisclaimerSettings(normalizeDisclaimerSettings())
             setIsExeMode(false)
             setHiddenMenuKeys([])
           } finally {
-            setMenuState('ready')
+            if (isCurrent()) setMenuState('ready')
           }
         } else {
           clearAuth()
@@ -215,16 +224,18 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
           setMenuState('ready')
         }
       } catch {
-        clearAuth()
-        setAuthState('unauthenticated')
-        setMenuState('ready')
-      } finally {
-        checkingRef.current = false
+        if (isCurrent()) {
+          clearAuth()
+          setAuthState('unauthenticated')
+          setMenuState('ready')
+        }
       }
     }
 
-    checkAuth()
-  }, [_hasHydrated, isAuthenticated, storeToken, setAuth, clearAuth, setHiddenMenuKeys, setIsExeMode])
+    void checkAuth()
+    return () => { active = false }
+  }, [_hasHydrated, isAuthenticated, storeToken, authRevision, isLoggingOut,
+    setAuth, clearAuth, setHiddenMenuKeys, setIsExeMode])
 
   // 同意免责声明
   const handleAgreeDisclaimer = async () => {
@@ -239,13 +250,6 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // 不同意免责声明
-  const handleDisagreeDisclaimer = () => {
-    clearAuth()
-    setAuthState('unauthenticated')
-    setShowDisclaimer(false)
-  }
-
   // 等待 hydration 或检查完成
   if (!_hasHydrated || authState === 'checking' || menuState === 'checking') {
     return (
@@ -255,7 +259,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     )
   }
 
-  if (authState === 'unauthenticated') {
+  if (authState === 'unauthenticated' || !isAuthenticated || !storeToken) {
     return <Navigate to="/login" replace />
   }
 
@@ -267,8 +271,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
           isOpen={showDisclaimer}
           settings={disclaimerSettings}
           onAgree={handleAgreeDisclaimer}
-          onDisagree={handleDisagreeDisclaimer}
+          onDisagree={handleLogout}
+          busy={disclaimerLoggingOut}
         />
+        {disclaimerLoggingOut && <div className="fixed inset-0 z-[250]">
+          <Loading fullScreen text="正在退出登录..." />
+        </div>}
         <div className="min-h-screen bg-slate-50 dark:bg-slate-900" />
       </>
     )

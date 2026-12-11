@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { verifyToken, getLoginInfoStatus, getLoginCaptchaStatus, getLoginBrandingSettings, getAuthFooterAdSettings } from '@/api/auth'
 import { getDefaultAuthFooterAdSettings, getDefaultLoginBrandingSettings } from '@/api/settings'
+import { useAuthStore } from '@/store/authStore'
 
 export function useLoginPageSettings(isAuthenticated: boolean) {
   const navigate = useNavigate()
@@ -20,15 +21,21 @@ export function useLoginPageSettings(isAuthenticated: boolean) {
 
     const token = localStorage.getItem('auth_token')
     if (token) {
+      let active = true
+      const revision = useAuthStore.getState().authRevision
+      const isCurrent = () => active && useAuthStore.getState().authRevision === revision
+        && !useAuthStore.getState().isLoggingOut && localStorage.getItem('auth_token') === token
       verifyToken()
         .then((result) => {
+          if (!isCurrent()) return
           if (result.authenticated) {
             navigate('/dashboard')
           }
         })
         .catch(() => {
-          localStorage.removeItem('auth_token')
+          if (isCurrent()) useAuthStore.getState().clearAuth()
         })
+      return () => { active = false }
     }
   }, [isAuthenticated, navigate])
 

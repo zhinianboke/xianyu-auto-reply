@@ -12,10 +12,11 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
+from app.api.logout_route import LogoutAwareAuthRoute
 from app.core.security import decode_access_token, decode_token
 from app.services.auth import AuthService, get_self_unblock_message
 from app.services.login_flow_service import perform_login
-from app.services.login_session_service import load_login_session_user
+from app.services.login_session_service import load_login_session_user, revoke_login_sessions
 from app.services.registration_flow_service import perform_registration
 from app.services.system_setting_service import SystemSettingService
 from app.services.user_login_log_service import UserLoginLogService
@@ -25,11 +26,10 @@ from common.models.user import User, UserRole, UserStatus
 from common.schemas.auth import LoginRequest, LoginResponse, VerifyResponse
 from common.schemas.common import ApiResponse
 from common.schemas.user import UserCreate
-from common.services.auth_request_validation import AuthenticationAPIRoute
 from common.services.email_verification_code_service import check_email_code
 from common.utils.http_utils import get_client_ip
 
-router = APIRouter(tags=["auth"], route_class=AuthenticationAPIRoute)
+router = APIRouter(tags=["auth"], route_class=LogoutAwareAuthRoute)
 
 class ResetPasswordRequest(BaseModel):
     """重置密码请求"""
@@ -80,7 +80,12 @@ async def verify_token(
 
 
 @router.post("/logout", response_model=ApiResponse)
-async def logout_user() -> ApiResponse:
+async def logout_user(
+    token: str = Depends(deps.oauth2_scheme),
+    session: AsyncSession = Depends(deps.get_db_session),
+) -> ApiResponse:
+    """撤销已认证账号的全部主系统旧 Token；不能通过客户端参数指定其他账号。"""
+    await revoke_login_sessions(session, token)
     return ApiResponse(success=True, message="已退出登录")
 
 
