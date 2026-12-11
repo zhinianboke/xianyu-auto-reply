@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import deps
 from app.core.config import get_settings
 from app.schemas.distribution_ids import DistributionId
+from common.models.agent_order import AGENT_PICKUP_ORDER_PREFIX
 from common.models.dock_record import DockRecord
 from common.models.user import User, UserStatus
 from common.schemas.common import ApiResponse
@@ -830,7 +831,7 @@ def _resolve_agent_order_source(order_no: str | None) -> str:
     Returns:
         'pickup'-提货，'order'-闲鱼订单
     """
-    if order_no and str(order_no).startswith('PICKUP'):
+    if order_no and str(order_no).startswith(AGENT_PICKUP_ORDER_PREFIX):
         return 'pickup'
     return 'order'
 

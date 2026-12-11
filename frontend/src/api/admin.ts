@@ -30,6 +30,12 @@ export interface UserRoleOption {
   label: string
 }
 
+export interface UserStatusOption {
+  value: UserStatus
+  label: string
+  enabled: boolean
+}
+
 export interface CreateAdminUserPayload {
   username: string
   email: string
@@ -70,7 +76,7 @@ const mapAdminUser = (user: AdminUserApiItem): User => ({
 })
 
 // 获取用户列表
-export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | ''; balanceNotZero?: boolean }): Promise<{ success: boolean; data?: User[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; message?: string }> => {
+export const getUsers = async (params?: { page?: number; pageSize?: number; username?: string; role?: UserRole | ''; status?: UserStatus | ''; balanceNotZero?: boolean }): Promise<{ success: boolean; data?: User[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; statuses?: UserStatusOption[]; message?: string }> => {
   const query = new URLSearchParams()
   const page = params?.page || 1
   const pageSize = params?.pageSize || 20
@@ -85,16 +91,19 @@ export const getUsers = async (params?: { page?: number; pageSize?: number; user
   if (params?.role) {
     query.set('role', params.role)
   }
+  if (params?.status) {
+    query.set('status', params.status)
+  }
   if (params?.balanceNotZero) {
     query.set('balance_not_zero', 'true')
   }
 
-  const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; total_balance?: string; roles?: UserRoleOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`)
+  const result = await get<{ success: boolean; message?: string; users?: AdminUserApiItem[]; total?: number; total_balance?: string; roles?: UserRoleOption[]; statuses?: UserStatusOption[] }>(`${ADMIN_PREFIX}/users?${query.toString()}`)
   if (!result.success) {
     return { success: false, data: [], total: result.total, message: result.message }
   }
   const users: User[] = (result.users || []).map(mapAdminUser)
-  return { success: true, data: users, total: result.total, total_balance: result.total_balance, roles: result.roles, message: result.message }
+  return { success: true, data: users, total: result.total, total_balance: result.total_balance, roles: result.roles, statuses: result.statuses, message: result.message }
 }
 
 export const addUser = (payload: CreateAdminUserPayload): Promise<ApiResponse<{ user: AdminUserApiItem }>> => {

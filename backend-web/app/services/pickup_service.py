@@ -33,7 +33,7 @@ from app.services.pickup_source_binding import (
 )
 from common.db.redis_client import get_redis_client, DistributedLock
 from common.db.retry import is_db_lock_contention_error
-from common.models.agent_order import AgentOrder
+from common.models.agent_order import AGENT_PICKUP_ORDER_PREFIX, AgentOrder
 from common.models.card import Card
 from common.models.system_setting import SystemSetting
 from common.models.user import User, UserStatus
@@ -466,7 +466,7 @@ class PickupService:
     @staticmethod
     def _generate_order_no(dock_record_id: int) -> str:
         """生成提货虚拟订单号"""
-        return f"PICKUP{dock_record_id}_{uuid.uuid4().hex[:16]}"
+        return f"{AGENT_PICKUP_ORDER_PREFIX}{dock_record_id}_{uuid.uuid4().hex[:16]}"
 
     @staticmethod
     def _format_for_plain_text(content: str) -> str:

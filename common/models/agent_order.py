@@ -16,6 +16,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from common.db.base_class import Base
 
+# 提货链接产生的代理订单沿用此虚拟订单号前缀。
+AGENT_PICKUP_ORDER_PREFIX = "PICKUP"
+
 
 class AgentOrder(Base):
     """代理订单表 - 记录对接卡券发货产生的订单"""

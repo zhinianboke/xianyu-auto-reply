@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import Numeric, case, cast, func, select, true
+from sqlalchemy import Numeric, and_, case, cast, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from common.db.user_role_dictionary import USER_ROLE_DICTIONARY
+from common.db.user_status_dictionary import USER_STATUS_DICTIONARY
 from common.models.data_dictionary import XYDataDictionary
-from common.models.user import User, UserRole
+from common.models.user import User, UserRole, UserStatus
 from common.models.user_setting import UserSetting
 from common.models.xy_account import XYAccount
 from common.services.settlement_service import BALANCE_KEY
@@ -75,18 +76,19 @@ class AdminUserQueryService:
 
     async def list(
         self, *, limit: int, offset: int, username: str | None, role: UserRole | None,
-        balance_not_zero: bool = False,
+        balance_not_zero: bool = False, status: UserStatus | None = None,
     ) -> dict:
-        """按用户名、角色和余额查询用户，按余额降序分页，并返回总数与角色字典。
+        """按用户名、角色、状态和余额查询用户，按余额降序分页并返回字典。
 
         Args:
             limit: 当前页最大条数。
             offset: 分页偏移量。
             username: 可选用户名关键字，去除首尾空格后模糊匹配。
             role: 已校验的角色枚举或空值。
+            status: 已校验的用户状态枚举或空值，空值不限制状态。
             balance_not_zero: 为真时筛选正、负非零余额，未保存余额的用户不匹配。
         Returns:
-            用户列表、总条数、分页信息及数据库中的有效角色选项。
+            用户列表、总条数、分页信息及数据库中的角色和状态选项。
         """
         conditions = []
         username_keyword = username.strip() if username else ""
@@ -94,6 +96,8 @@ class AdminUserQueryService:
             conditions.append(User.username.ilike(f"%{username_keyword}%"))
         if role is not None:
             conditions.append(User.role == role)
+        if status is not None:
+            conditions.append(User.status == status)
         # 每个用户最多关联一条余额；若存在历史重复记录，使用 ID 最大的一条。
         balance_source = aliased(UserSetting)
         balance_setting_id = (
@@ -146,17 +150,26 @@ class AdminUserQueryService:
         cookie_counts_stmt = select(XYAccount.owner_id, func.count()).group_by(XYAccount.owner_id)
         cookie_counts = dict((await self.session.execute(cookie_counts_stmt)).all())
 
-        roles_stmt = select(XYDataDictionary.dict_value, XYDataDictionary.dict_label).where(
-            XYDataDictionary.dict_type == USER_ROLE_DICTIONARY,
-            XYDataDictionary.enabled == 1,
-            XYDataDictionary.dict_value.in_([item.value for item in UserRole]),
-        ).order_by(XYDataDictionary.sort_order, XYDataDictionary.id)
-        roles = (await self.session.execute(roles_stmt)).all()
+        # 同次读取角色与状态字典；停用的状态项仍提供中文名称，但不可选。
+        options_stmt = select(
+            XYDataDictionary.dict_type, XYDataDictionary.dict_value,
+            XYDataDictionary.dict_label, XYDataDictionary.enabled,
+        ).where(or_(
+            and_(XYDataDictionary.dict_type == USER_ROLE_DICTIONARY,
+                 XYDataDictionary.enabled == 1,
+                 XYDataDictionary.dict_value.in_([item.value for item in UserRole])),
+            and_(XYDataDictionary.dict_type == USER_STATUS_DICTIONARY,
+                 XYDataDictionary.dict_value.in_([item.value for item in UserStatus])),
+        )).order_by(XYDataDictionary.dict_type, XYDataDictionary.sort_order, XYDataDictionary.id)
+        options = (await self.session.execute(options_stmt)).all()
         return {
             "users": [build_admin_user_payload(user, cookie_counts, balances) for user, _ in user_rows],
             "total": total,
             "total_balance": f"{total_balance if total_balance is not None else Decimal(0):.2f}",
             "limit": limit,
             "offset": offset,
-            "roles": [{"value": value, "label": label} for value, label in roles],
+            "roles": [{"value": value, "label": label} for kind, value, label, _ in options
+                      if kind == USER_ROLE_DICTIONARY],
+            "statuses": [{"value": value, "label": label, "enabled": bool(enabled)}
+                         for kind, value, label, enabled in options if kind == USER_STATUS_DICTIONARY],
         }

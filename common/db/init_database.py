@@ -37,6 +37,7 @@ from common.db.login_session_schema import ensure_login_session_schema
 from common.db.item_query_indexes import ensure_item_query_indexes
 from common.db.api_keyword_schema import ensure_api_keyword_schema
 from common.db.user_role_dictionary import ensure_user_role_dictionary
+from common.db.user_status_dictionary import ensure_user_status_dictionary
 from common.db.user_login_log_dictionary import ensure_user_login_result_dictionary
 from common.db.user_anomaly_dictionary import ensure_user_anomaly_dictionary
 from common.db.notification_schema import ensure_notification_schema
@@ -2520,6 +2521,7 @@ class DatabaseInitializer:
         )
         async with ddl_connection() as conn:
             await ensure_user_role_dictionary(conn)
+            await ensure_user_status_dictionary(conn)
             await ensure_user_login_result_dictionary(conn)
             await ensure_user_anomaly_dictionary(conn)
             for dict_type, dict_value, dict_label, sort_order in items:

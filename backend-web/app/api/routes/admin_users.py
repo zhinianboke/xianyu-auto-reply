@@ -1,4 +1,4 @@
-"""管理员用户管理路由：角色、用户名与余额组合查询、创建、编辑、余额调整和停用。"""
+"""管理员用户管理路由：角色、状态、用户名与余额组合查询及用户管理操作。"""
 from __future__ import annotations
 
 from traceback import format_tb
@@ -47,17 +47,19 @@ async def list_users(
     offset: int = Query(0, ge=0),
     username: str | None = Query(default=None, description="用户名筛选（模糊匹配，忽略大小写）"),
     role: str | None = Query(default=None, description="用户角色筛选（精确匹配）"),
+    status: str | None = Query(default=None, description="用户状态筛选（精确匹配，空值不限制）"),
     balance_not_zero: bool = Query(default=False, description="仅查询余额不为0的用户"),
     _: User = Depends(deps.get_current_admin_user),
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> dict:
-    """按用户名、角色与余额分页查询用户，返回统一响应并兼容旧客户端顶层列表字段。
+    """按用户名、角色、状态与余额分页查询用户，兼容旧客户端顶层列表字段。
 
     Args:
         limit: 每页条数，范围为 1 至 100。
         offset: 分页偏移量。
         username: 可选用户名关键字。
         role: 可选角色枚举值，空值表示全部角色。
+        status: 可选状态枚举值，空值表示全部状态。
         balance_not_zero: 为真时仅查询余额不为0的用户，默认不限制余额。
         _: 已校验权限的管理员。
         session: 当前请求的数据库会话。
@@ -67,9 +69,13 @@ async def list_users(
     role_value = role.strip() if role else ""
     if role_value and role_value not in {item.value for item in UserRole}:
         return ApiResponse(success=False, code=40001, message="用户角色无效，请选择有效的用户角色").model_dump()
+    status_value = status.strip() if status else ""
+    if status_value and status_value not in {item.value for item in UserStatus}:
+        return ApiResponse(success=False, code=40001, message="用户状态无效，请选择有效的用户状态").model_dump()
     data = await AdminUserQueryService(session).list(
         limit=limit, offset=offset, username=username,
         role=UserRole(role_value) if role_value else None,
+        status=UserStatus(status_value) if status_value else None,
         balance_not_zero=balance_not_zero,
     )
     return {**ApiResponse(success=True, code=200, message="查询成功", data=data).model_dump(), **data}

@@ -1,7 +1,7 @@
 /** 用户管理：用户查询与编辑，宽表使用公共容器在内部横向滚动。 */
 import { useEffect, useState } from 'react'
 import { Users as UsersIcon, RefreshCw, Plus, Loader2, Pencil, Power, PowerOff, Wallet, Search, X } from 'lucide-react'
-import { getUsers, deleteUser, updateUser, type UserRoleOption } from '@/api/admin'
+import { getUsers, deleteUser, updateUser, type UserRoleOption, type UserStatusOption } from '@/api/admin'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
 import { Loading } from '@/components/common/Loading'
@@ -14,14 +14,7 @@ import { UserSettlementsModal } from './UserSettlementsModal'
 import { FundFlowModal } from '../personalSettings/FundFlowModal'
 import { getApiErrorMessage } from '@/utils/request'
 import { formatBeijingDateTime } from '@/utils/date'
-import type { User, UserRole } from '@/types'
-
-const statusLabelMap: Record<string, string> = {
-  ACTIVE: '正常',
-  INACTIVE: '停用',
-  SUSPENDED: '封禁',
-  DELETED: '已删除',
-}
+import type { User, UserRole, UserStatus } from '@/types'
 
 const statusClassMap: Record<string, string> = {
   ACTIVE: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
@@ -57,9 +50,11 @@ export function Users() {
   // 编辑条件与已生效条件分离，下拉选择不会发起查询，翻页保留已生效条件。
   const [searchUsername, setSearchUsername] = useState('')
   const [searchRole, setSearchRole] = useState<UserRole | ''>('')
+  const [searchStatus, setSearchStatus] = useState<UserStatus | ''>('')
   const [searchBalanceNotZero, setSearchBalanceNotZero] = useState(false)
-  const [appliedFilters, setAppliedFilters] = useState<{ username: string; role: UserRole | ''; balanceNotZero: boolean }>({ username: '', role: '', balanceNotZero: false })
+  const [appliedFilters, setAppliedFilters] = useState<{ username: string; role: UserRole | ''; status: UserStatus | ''; balanceNotZero: boolean }>({ username: '', role: '', status: '', balanceNotZero: false })
   const [roleOptions, setRoleOptions] = useState<UserRoleOption[]>([])
+  const [statusOptions, setStatusOptions] = useState<UserStatusOption[]>([])
 
   const [statusConfirm, setStatusConfirm] = useState<{ open: boolean; user: User | null; action: 'enable' | 'disable' }>({ open: false, user: null, action: 'disable' })
   const [statusSubmitting, setStatusSubmitting] = useState(false)
@@ -85,6 +80,10 @@ export function Users() {
       setTotal(result.total || 0)
       setTotalBalance(result.total_balance ?? null)
       setRoleOptions(result.roles || [])
+      setStatusOptions(result.statuses || [])
+      if (!result.statuses?.length) {
+        addToast({ type: 'warning', message: '用户状态选项未加载，请更新并重启后端服务' })
+      }
     } catch (error) {
       addToast({ type: 'error', message: getApiErrorMessage(error, '加载用户列表失败') })
     } finally {
@@ -97,9 +96,9 @@ export function Users() {
     loadUsers()
   }, [_hasHydrated, isAuthenticated, token, currentPage, pageSize, appliedFilters])
 
-  // 查询时一次性应用用户名、角色和余额条件，并回到第一页。
+  // 查询时一次性应用用户名、角色、状态和余额条件，并回到第一页。
   const handleSearch = () => {
-    setAppliedFilters({ username: searchUsername.trim(), role: searchRole, balanceNotZero: searchBalanceNotZero })
+    setAppliedFilters({ username: searchUsername.trim(), role: searchRole, status: searchStatus, balanceNotZero: searchBalanceNotZero })
     setCurrentPage(1)
   }
 
@@ -107,8 +106,9 @@ export function Users() {
   const handleResetSearch = () => {
     setSearchUsername('')
     setSearchRole('')
+    setSearchStatus('')
     setSearchBalanceNotZero(false)
-    setAppliedFilters({ username: '', role: '', balanceNotZero: false })
+    setAppliedFilters({ username: '', role: '', status: '', balanceNotZero: false })
     setCurrentPage(1)
   }
 
@@ -160,8 +160,9 @@ export function Users() {
   }
 
   const isEnableAction = statusConfirm.action === 'enable'
-  const hasAppliedFilters = Boolean(appliedFilters.username || appliedFilters.role || appliedFilters.balanceNotZero)
+  const hasAppliedFilters = Boolean(appliedFilters.username || appliedFilters.role || appliedFilters.status || appliedFilters.balanceNotZero)
   const roleLabelMap = Object.fromEntries(roleOptions.map((option) => [option.value, option.label]))
+  const statusLabelMap = Object.fromEntries(statusOptions.map((option) => [option.value, option.label]))
 
   return (
     <div className="min-w-0 space-y-4">
@@ -218,6 +219,20 @@ export function Users() {
                 <option value="">全部角色</option>
                 {roleOptions.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="input-group w-full sm:w-44">
+              <label htmlFor="user-search-status" className="input-label">用户状态</label>
+              <select
+                id="user-search-status"
+                value={searchStatus}
+                onChange={(event) => setSearchStatus(event.target.value as UserStatus | '')}
+                className="input-ios"
+              >
+                <option value="">全部状态</option>
+                {statusOptions.map((option) => (
+                  <option key={option.value} value={option.value} disabled={!option.enabled}>{option.label}</option>
                 ))}
               </select>
             </div>
@@ -319,7 +334,7 @@ export function Users() {
                     </td>
                     <td>
                       <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${statusClassMap[user.status || 'ACTIVE'] || statusClassMap.ACTIVE}`}>
-                        {statusLabelMap[user.status || 'ACTIVE'] || '正常'}
+                        {statusLabelMap[user.status || ''] || '-'}
                       </span>
                     </td>
                     <td>

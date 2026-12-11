@@ -9,8 +9,9 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
-from app.services.user_anomaly_service import UserAnomalyService
+from app.services.user_anomaly_service import UserAnomalyCheckError, UserAnomalyService
 from common.core.request_meta import format_request_origin
+from common.db.error_messages import get_public_database_error_message
 from common.models.user import User
 from common.schemas.common import ApiResponse
 
@@ -33,8 +34,10 @@ class UserAnomalyRoute(APIRoute):
                     message = {401: "请先登录", 403: "仅管理员可检查异常用户"}.get(code, "异常用户请求失败")
                 elif isinstance(exc, RequestValidationError):
                     code, message = 40001, "异常用户检查参数不正确，请检查页码及每页条数"
-                elif isinstance(exc, ValueError):
+                elif isinstance(exc, UserAnomalyCheckError):
                     code, message = 40001, str(exc)
+                else:
+                    message = get_public_database_error_message(exc) or message
                 response = JSONResponse(status_code=200, content=ApiResponse(
                     success=False, code=code, message=message, data=None,
                 ).model_dump())
@@ -56,11 +59,13 @@ router = APIRouter(tags=["异常用户检查"], route_class=UserAnomalyRoute)
 async def check_user_anomalies(
     page: int = Query(1, ge=1, description="异常结果页码"),
     page_size: int = Query(20, ge=1, le=100, description="每页条数"),
+    anomaly_type: str | None = Query(None, description="异常类型字典值，空值查询全部"),
     _: User = Depends(deps.get_current_admin_user),
     session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
-    """管理员检查所有用户的余额与流水净额，返回分页异常结果，无任何修复副作用。"""
-    data = await UserAnomalyService(session).scan(page, page_size)
-    logger.info("异常用户检查完成：checked_users={} anomalies={} page={} page_size={}",
-                data["checked_users"], data["total"], page, page_size)
+    """仅管理员可按异常类型分页核对全体用户的余额、流水和提货链接代销订单。"""
+    selected_type = anomaly_type.strip() if anomaly_type else None
+    data = await UserAnomalyService(session).scan(page, page_size, selected_type or None)
+    logger.info("异常用户检查完成：checked_users={} anomalies={} page={} page_size={} anomaly_type={}",
+                data["checked_users"], data["total"], page, page_size, selected_type or "全部")
     return ApiResponse(success=True, code=200, message="异常用户检查完成", data=data)
