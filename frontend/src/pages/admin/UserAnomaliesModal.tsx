@@ -78,8 +78,7 @@ function UserAnomaliesModal({ triggerRef, onClose }: { triggerRef: RefObject<HTM
             </button>
           </div>
           <p id="user-anomalies-rules" className="text-xs text-slate-500 dark:text-slate-400">
-            检查规则：余额与流水净额不符；提货链接代销订单的发起人或卡券货主余额不为 0；
-            仅在异常类型所列日期有流水（北京时间）且余额不为 0。
+            检查规则：当前余额不为 0 且与流水净额不符；提货链接代销订单的发起人或卡券货主余额不为 0。
             同一用户命中多个类型只计一次。
           </p>
           <form className="flex shrink-0 flex-wrap items-end gap-4" onSubmit={(event) => {

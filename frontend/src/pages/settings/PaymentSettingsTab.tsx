@@ -157,6 +157,10 @@ function WithdrawCard({ settings, update, saving, onSave }: CardProps) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="提现通知邮箱"><input type="email" value={String(settings?.['withdraw.notify_email'] || '')} onChange={(e) => update('withdraw.notify_email', e.target.value)} className="input-ios" /></Field>
             <Field label="最低提现金额（元）"><input type="number" min="0" step="0.01" value={String(settings?.['withdraw.min_amount'] || '')} onChange={(e) => update('withdraw.min_amount', e.target.value)} className="input-ios" /></Field>
+            <Field label="提现手续费（%）">
+              <input aria-label="提现手续费（%）" type="number" min="0" max="100" step="0.01" value={settings?.['withdraw.fee_rate'] ?? ''} onChange={(event) => update('withdraw.fee_rate', event.target.value)} className="input-ios" placeholder="留空表示未配置" />
+              <Hint>按百分比填写，范围 0–100，最多两位小数，如 1.25 表示 1.25%。</Hint>
+            </Field>
           </div>
           <SaveButton saving={saving} onClick={onSave} label="保存提现配置" />
         </fieldset>

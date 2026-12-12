@@ -3,26 +3,21 @@ from __future__ import annotations
 
 from decimal import Decimal, Inexact, InvalidOperation, localcontext
 
-from sqlalchemy import and_, false, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Subquery
 
+from app.services.user_anomaly_queries import user_anomaly_snapshot
+from app.services.user_anomaly_upstreams import mismatched_upstreams
 from common.db.retry import with_db_retry
 from common.db.user_anomaly_dictionary import (
     BALANCE_FLOW_MISMATCH,
-    ONLY_DAY_FLOW_DATE,
-    ONLY_DAY_FLOW_NONZERO_BALANCE,
     PICKUP_ORDER_NONZERO_BALANCE,
+    PICKUP_UPSTREAM_BALANCE_MISMATCH,
     USER_ANOMALY_DICTIONARY,
     USER_ANOMALY_TYPES,
 )
-from common.models.agent_order import AGENT_PICKUP_ORDER_PREFIX, AgentOrder
 from common.models.data_dictionary import XYDataDictionary
-from common.models.fund_flow import FUND_FLOW_TYPES, FundFlow
-from common.models.user import User
-from common.models.user_setting import UserSetting
-from common.services.settlement_service import BALANCE_KEY
-from common.utils.date_filters import date_range_conditions
+from common.models.fund_flow import FUND_FLOW_TYPES
 from common.utils.time_utils import get_beijing_now_naive, safe_isoformat
 
 
@@ -49,22 +44,8 @@ def _money(value: Decimal) -> str:
     return f"{integer}.{fraction.rstrip('0').ljust(2, '0')}"
 
 
-def _pickup_order_users() -> Subquery:
-    """返回提货链接代销订单的发起人与卡券货主，每个用户最多一行。"""
-    prefix = AGENT_PICKUP_ORDER_PREFIX
-    pickup_order = and_(
-        AgentOrder.order_no.like(f"{prefix}%"),
-        # 常用 MySQL 排序规则默认不区分大小写；按字节校验，与代销订单页面来源一致。
-        func.hex(func.substr(AgentOrder.order_no, 1, len(prefix))) == prefix.encode("ascii").hex().upper(),
-    )
-    requesters = select(AgentOrder.user_id.label("user_id")).where(pickup_order)
-    # 二级订单的上级可能只是中间分销商，以订单保存的实际货主为准。
-    owners = select(AgentOrder.owner_user_id.label("user_id")).where(pickup_order, AgentOrder.owner_user_id.is_not(None))
-    return requesters.union(owners).subquery("pickup_order_users")
-
-
 class UserAnomalyService:
-    """使用请求会话扫描全部用户，流式处理历史流水，仅保存当前页异常结果。"""
+    """流式核对历史流水；上级链检测保存资金汇总，最终仅返回当前页异常用户。"""
 
     def __init__(self, session: AsyncSession):
         """接收统一依赖提供的请求会话，不新建引擎、连接池或后台任务。"""
@@ -103,67 +84,61 @@ class UserAnomalyService:
             raise UserAnomalyCheckError("用户异常类型字典未初始化，请更新并重启后端服务")
         check_flow = anomaly_type in (None, BALANCE_FLOW_MISMATCH)
         check_pickup = anomaly_type in (None, PICKUP_ORDER_NONZERO_BALANCE)
-        check_only_day_flow = anomaly_type in (None, ONLY_DAY_FLOW_NONZERO_BALANCE)
+        check_upstream = anomaly_type in (None, PICKUP_UPSTREAM_BALANCE_MISMATCH)
         started_at = get_beijing_now_naive()
-        # 余额、流水和订单同一条 SELECT；关联的提货用户已去重，避免一单多流水造成重复累计。
-        statement = select(
-            User.id.label("user_id"), User.username, User.email,
-            UserSetting.id.label("setting_id"), UserSetting.value.label("balance"),
-            FundFlow.id.label("flow_id"), FundFlow.type.label("flow_type"), FundFlow.amount,
-        ).select_from(User).outerjoin(UserSetting, and_(
-            UserSetting.user_id == User.id, UserSetting.key == BALANCE_KEY,
-        )).outerjoin(FundFlow, FundFlow.user_id == User.id)
-        if check_pickup:
-            pickup_users = _pickup_order_users()
-            statement = statement.outerjoin(pickup_users, pickup_users.c.user_id == User.id)
-            has_pickup_order = pickup_users.c.user_id.is_not(None)
-        else:
-            has_pickup_order = false()
-        # 标记而不筛掉其他日期的流水，保留完整的流水合计，并排除有跨日流水的用户。
-        is_target_day_flow = and_(*date_range_conditions(
-            FundFlow.created_at, ONLY_DAY_FLOW_DATE, ONLY_DAY_FLOW_DATE,
-        )) if check_only_day_flow else false()
-        statement = statement.add_columns(
-            has_pickup_order.label("has_pickup_order"), is_target_day_flow.label("is_target_day_flow"),
-        ).order_by(User.id.desc())
+        statement = user_anomaly_snapshot(check_pickup, check_upstream)
         result = await self.session.stream(statement.execution_options(yield_per=1000))
         checked = total = 0
         items = []
         current = None
+        users = {}
+        relationships = {}
         offset = (page - 1) * page_size
 
         def finish_user() -> None:
-            """结束当前用户核对，累计真实人数及异常总数，仅收集当前结果页。"""
-            nonlocal checked, total
+            """结束资金累计；上级检测先保存快照汇总，其余类型直接统计分页。"""
+            nonlocal checked
             if current is None:
                 return
             checked += 1
-            computed = current["income"] - current["expense"] - current["fee"]
-            difference = current["actual"] - computed
+            current["computed"] = current["income"] - current["expense"] - current["fee"]
+            current["difference"] = current["actual"] - current["computed"]
+            if check_upstream:
+                users[current["id"]] = current
+            else:
+                collect_user(current, [])
+
+        def collect_user(user: dict, upstreams: list) -> None:
+            """按命中类型去重统计，仅序列化当前页及对应不一致的上级。"""
+            nonlocal total
             matched_types = []
-            if check_flow and difference != 0:
+            if check_flow and user["actual"] != 0 and user["difference"] != 0:
                 matched_types.append(BALANCE_FLOW_MISMATCH)
-            if check_pickup and current["has_pickup_order"] and current["actual"] != 0:
+            if check_pickup and user["has_pickup_order"] and user["actual"] != 0:
                 matched_types.append(PICKUP_ORDER_NONZERO_BALANCE)
-            if (
-                check_only_day_flow and current["count"] > 0
-                and current["target_day_count"] == current["count"] and current["actual"] != 0
-            ):
-                matched_types.append(ONLY_DAY_FLOW_NONZERO_BALANCE)
+            if upstreams:
+                matched_types.append(PICKUP_UPSTREAM_BALANCE_MISMATCH)
             if not matched_types:
                 return
             total += 1
             if offset < total <= offset + page_size:
                 anomaly_types = [{"value": value, "label": labels[value]} for value in matched_types]
                 items.append({
-                    "user_id": current["id"], "username": current["username"],
-                    "email": current["email"], "anomaly_type": anomaly_types[0]["value"],
+                    "user_id": user["id"], "username": user["username"],
+                    "email": user["email"], "anomaly_type": anomaly_types[0]["value"],
                     "anomaly_type_label": anomaly_types[0]["label"], "anomaly_types": anomaly_types,
-                    "balance": _money(current["actual"]),
-                    "flow_balance": _money(computed), "difference": _money(difference),
-                    "total_income": _money(current["income"]),
-                    "total_expense": _money(current["expense"]),
-                    "total_fee": _money(current["fee"]), "flow_count": current["count"],
+                    "balance": _money(user["actual"]),
+                    "flow_balance": _money(user["computed"]), "difference": _money(user["difference"]),
+                    "total_income": _money(user["income"]),
+                    "total_expense": _money(user["expense"]),
+                    "total_fee": _money(user["fee"]), "flow_count": user["count"],
+                    "upstream_anomalies": [{
+                        "level": entry["level"], "user_id": entry["user"]["id"],
+                        "username": entry["user"]["username"], "email": entry["user"]["email"],
+                        "balance": _money(entry["user"]["actual"]),
+                        "flow_balance": _money(entry["user"]["computed"]),
+                        "difference": _money(entry["user"]["difference"]),
+                    } for entry in upstreams],
                 })
 
         try:
@@ -172,11 +147,19 @@ class UserAnomalyService:
                 context.prec = 256
                 context.traps[Inexact] = True
                 async for row in result.mappings():
+                    if check_upstream and row.row_kind == 1:
+                        if current is not None:
+                            finish_user()
+                            current = None
+                        relationships.setdefault(row.user_id, set()).add((
+                            row.upstream_user_id, row.grandparent_user_id,
+                        ))
+                        continue
                     if current is None or row.user_id != current["id"]:
                         finish_user()
                         current = {
                             "id": row.user_id, "username": row.username, "email": row.email,
-                            "setting_id": row.setting_id, "count": 0, "target_day_count": 0,
+                            "setting_id": row.setting_id, "count": 0,
                             "has_pickup_order": row.has_pickup_order,
                             "actual": _amount(row.balance, row.username, "余额")
                             if row.setting_id is not None else Decimal(0),
@@ -189,9 +172,14 @@ class UserAnomalyService:
                             raise UserAnomalyCheckError(f"用户「{row.username}」存在未知流水类型，本次检查未完成")
                         current[row.flow_type] += _amount(row.amount, row.username, "流水金额")
                         current["count"] += 1
-                        if row.is_target_day_flow:
-                            current["target_day_count"] += 1
                 finish_user()
+                if check_upstream:
+                    for user in users.values():
+                        try:
+                            upstreams = mismatched_upstreams(user, users, relationships)
+                        except ValueError as exc:
+                            raise UserAnomalyCheckError(str(exc)) from exc
+                        collect_user(user, upstreams)
         except Inexact as exc:
             raise UserAnomalyCheckError("金额核对精度不足，本次检查未完成，请联系管理员") from exc
         finally:

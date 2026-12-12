@@ -36,6 +36,8 @@ from common.services.remote_token_api import (
     validate_remote_token_settings,
 )
 from common.services.system_setting_validation import (
+    WITHDRAW_FEE_RATE_KEY,
+    normalize_withdraw_fee_rate,
     parse_boolean_setting,
     parse_log_retention_days,
     validate_business_setting,
@@ -109,6 +111,11 @@ def _normalize_email_setting(key: str, value: str) -> tuple[str, str | None]:
 def _normalize_setting_value(key: str, raw_value: str) -> tuple[str, str | None]:
     """规范化并校验单个设置值，不处理需要完整目标状态的跨字段约束。"""
     value = str(raw_value or "")
+    if key == WITHDRAW_FEE_RATE_KEY:
+        try:
+            return normalize_withdraw_fee_rate(value), None
+        except ValueError as exc:
+            return value, str(exc)
     if key in AUTH_SECURITY_DEFAULTS:
         try:
             return normalize_security_setting(key, value), None

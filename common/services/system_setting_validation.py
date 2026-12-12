@@ -13,10 +13,10 @@ from decimal import Decimal, InvalidOperation
 
 from common.utils.email_utils import normalize_email_address
 
-
 _TRUE_SETTING_VALUES = {"true", "1", "yes", "on"}
 RECHARGE_REGISTRATION_ENABLED_KEY = "user.recharge_registration_enabled"
 RECHARGE_REGISTRATION_AMOUNT_KEY = "user.recharge_registration_amount"
+WITHDRAW_FEE_RATE_KEY = "withdraw.fee_rate"
 
 
 class RechargeRegistrationSettingError(ValueError):
@@ -91,6 +91,24 @@ def validate_business_setting(key: str, raw_value: str) -> str | None:
     if key == "user.register_default_days" and value and (not value.isdigit() or int(value) <= 0):
         return "注册默认天数必须为正整数，留空表示不设置到期日"
     return None
+
+
+def normalize_withdraw_fee_rate(raw_value: str) -> str:
+    """校验并去除提现手续费百分比的首尾空格，不换算、不舍入。
+
+    Args:
+        raw_value: 设置字符串，空字符串表示未配置。
+    Returns:
+        0 到 100 之间、最多两位小数的百分比字符串；非法值抛出 ValueError。
+    """
+    value = raw_value.strip()
+    if not value:
+        return ""
+    if (validate_decimal_setting(value, field_name="提现手续费")
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,2})?", value)
+            or Decimal(value) > 100):
+        raise ValueError("提现手续费必须为0到100之间的百分比，且最多保留两位小数")
+    return value
 
 
 def normalize_recharge_registration_settings(enabled_value: str, amount_value: str) -> dict[str, str]:

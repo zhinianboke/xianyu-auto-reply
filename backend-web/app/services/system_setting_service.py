@@ -27,17 +27,23 @@ from common.services.auth_security_policy import (
     AUTH_SECURITY_GROUP,
     normalize_security_updates,
 )
-from common.services.security_config_service import load_security_values_locked, lock_security_task, save_security_values
 from common.services.registration_policy import REGISTRATION_ENABLED_KEY
 from common.services.remote_token_api import (
     TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
     TOKEN_REMOTE_URL_SETTING_KEY,
 )
+from common.services.security_config_service import (
+    load_security_values_locked,
+    lock_security_task,
+    save_security_values,
+)
 from common.services.system_setting_validation import (
     RECHARGE_REGISTRATION_AMOUNT_KEY,
     RECHARGE_REGISTRATION_ENABLED_KEY,
+    WITHDRAW_FEE_RATE_KEY,
     RechargeRegistrationSettingError,
     normalize_recharge_registration_settings,
+    normalize_withdraw_fee_rate,
     parse_boolean_setting,
 )
 from common.services.token_api_mode import (
@@ -84,6 +90,7 @@ DEFAULT_SYSTEM_SETTINGS: dict[str, tuple[str, str | None]] = {
     **PAYMENT_SETTING_DEFAULTS,
     **RECHARGE_REGISTRATION_DEFAULTS,
     WITHDRAW_DISABLED_KEY: ("true", "是否禁止提交新的提现申请"),
+    WITHDRAW_FEE_RATE_KEY: ("", "提现手续费百分比（%），最多两位小数，留空表示未配置"),
     AGENT_PICKUP_ENABLED_KEY: ("false", "是否开启代理提货链接（仅适用于 Backend-Web）"),
     "disclaimer.title": ("免责声明", "系统免责声明标题"),
     "disclaimer.content": (DEFAULT_DISCLAIMER_CONTENT, "系统免责声明正文"),
@@ -175,6 +182,7 @@ NO_ESCAPE_KEYS = {
     "withdraw.notify_email",
     "withdraw.min_amount",
     WITHDRAW_DISABLED_KEY,
+    WITHDRAW_FEE_RATE_KEY,
     "log.retention_days",
     "account.face_verify_timeout_disable",
     # 用户到期/续期设置：均为数字字符串，无需 XSS 转义
@@ -321,6 +329,8 @@ class SystemSettingService:
     async def set_setting(self, key: str, value: str, description: str | None = None) -> None:
         if key in SENSITIVE_KEYS:
             raise ValueError("敏感设置不能通过通用接口修改")
+        if key == WITHDRAW_FEE_RATE_KEY:
+            value = normalize_withdraw_fee_rate(value)
         if key in AD_PRICE_DEFAULTS:
             parse_ad_price(value)
         if key in AUTH_SECURITY_DEFAULTS or key in RECHARGE_REGISTRATION_DEFAULTS:
@@ -378,6 +388,8 @@ class SystemSettingService:
             current = await load_security_values_locked(self.session)
             security_updates = normalize_security_updates(current, security_updates)
         for key, (value, description) in settings.items():
+            if key == WITHDRAW_FEE_RATE_KEY:
+                value = normalize_withdraw_fee_rate(value)
             if key in AD_PRICE_DEFAULTS:
                 parse_ad_price(value)
             if key in AUTH_SECURITY_DEFAULTS:

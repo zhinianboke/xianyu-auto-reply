@@ -148,11 +148,17 @@ export function useSettingsActions(getSettings: SettingsGetter) {
       addToast({ type: 'error', message: '最低提现金额必须为非负数字（最多两位小数）' })
       return
     }
+    const feeRate = String(settings['withdraw.fee_rate'] ?? '').trim()
+    if (feeRate && (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(feeRate) || Number(feeRate) > 100)) {
+      addToast({ type: 'error', message: '提现手续费必须为0到100之间的百分比，且最多保留两位小数' })
+      return
+    }
     await run('withdraw', async () => {
       await persist({
         'withdraw.disabled': settings['withdraw.disabled'],
         'withdraw.notify_email': notifyEmail,
         'withdraw.min_amount': minAmount,
+        'withdraw.fee_rate': feeRate,
       }, '提现配置保存成功', '提现配置保存失败')
     })
   }, [addToast, getSettings, persist, run])

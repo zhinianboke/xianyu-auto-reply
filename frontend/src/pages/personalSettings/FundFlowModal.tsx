@@ -12,6 +12,7 @@ import type { User } from '@/types'
 import { EMPTY_FUND_FLOW_FILTERS, submitFundFlowSearchOnEnter, useFundFlows, type FundFlowFilters } from './useFundFlows'
 
 const EMPTY_FILTERS = EMPTY_FUND_FLOW_FILTERS
+const MONEY_CELL = 'text-right !whitespace-normal [overflow-wrap:anywhere]'
 
 interface Props {
   visible: boolean
@@ -96,14 +97,16 @@ export function FundFlowModal({ visible, onClose, user }: Props) {
       aria-modal="true"
       aria-labelledby="fund-flow-modal-title"
       onCancel={event => event.preventDefault()}
-      className="fixed inset-0 m-auto h-[85vh] max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-5xl overflow-hidden rounded-lg bg-white p-0 text-inherit shadow-2xl backdrop:bg-black/50 dark:bg-slate-900 sm:w-[calc(100%-2rem)]"
+      className="fixed inset-0 m-auto h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] max-w-[88rem] overflow-hidden rounded-lg bg-white p-0 text-inherit shadow-2xl backdrop:bg-black/50 dark:bg-slate-900 sm:h-[calc(100dvh-2rem)] sm:w-[calc(100%-2rem)] lg:h-[85dvh]"
     >
-      <div className="flex h-full min-w-0 flex-col overflow-hidden p-3 sm:p-6">
+      <div className="flex h-full min-w-0 flex-col overflow-y-auto overflow-x-hidden p-3 sm:p-4">
         {/* 弹窗头部 */}
         <div className="mb-4 flex shrink-0 items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <h3 id="fund-flow-modal-title" title={title} className="truncate text-lg font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">查看资金变动明细记录</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              查看资金变动明细<span className="xl:hidden">，窄屏可横向滚动查看全部列</span>
+            </p>
           </div>
           <div className="shrink-0">
             <button
@@ -123,7 +126,7 @@ export function FundFlowModal({ visible, onClose, user }: Props) {
         </div>
 
         {/* 筛选 */}
-        <div className="mb-4 flex flex-wrap items-end gap-4">
+        <div className="mb-4 flex shrink-0 flex-wrap items-end gap-4">
           <label className="flex flex-col gap-1 text-sm text-slate-600 dark:text-slate-400">
             流水类型
             <select value={scene} onChange={event => setScene(event.target.value)} className="input-ios w-auto py-1.5 px-3 text-sm">
@@ -173,67 +176,68 @@ export function FundFlowModal({ visible, onClose, user }: Props) {
 
         {error && <p role="alert" className="mb-3 rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">{error}</p>}
         {/* 表格 */}
-        <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
-          <div ref={tableScrollRef} className="table-scroll h-full">
-            <table className="table-ios">
-              <thead>
+        <div className="relative min-h-32 flex-1 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+          <div
+            ref={tableScrollRef}
+            className="table-scroll scrollbar-visible h-full focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[rgb(var(--color-primary))]"
+            role="region"
+            aria-label="资金流水明细"
+            tabIndex={0}
+          >
+            <table className="table-ios table-fixed !min-w-[66rem] tabular-nums xl:!min-w-[75rem] [&_td]:align-top">
+              {/* 固定关键列宽，描述使用剩余空间；长文本不能挤压相邻列。 */}
+              <colgroup>
+                <col className="w-28 xl:w-36" />
+                <col className="w-[5.5rem] xl:w-24" />
+                <col className="w-28 xl:w-32" />
+                <col className="w-28 xl:w-32" />
+                <col className="w-28 xl:w-32" />
+                <col className="w-52 xl:w-60" />
+                <col />
+                <col className="w-44 xl:w-48" />
+              </colgroup>
+              <thead className="dark:!bg-slate-800">
                 <tr>
-                  <th className="whitespace-nowrap">流水类型</th>
-                  <th className="whitespace-nowrap">类型</th>
-                  <th className="whitespace-nowrap">发生额</th>
-                  <th className="whitespace-nowrap">发生前余额</th>
-                  <th className="whitespace-nowrap">发生后余额</th>
-                  <th className="whitespace-nowrap">上游交易号</th>
-                  <th className="whitespace-nowrap">描述</th>
-                  <th className="whitespace-nowrap">发生时间（北京时间）</th>
+                  <th scope="col">流水类型</th>
+                  <th scope="col">收支类型</th>
+                  <th scope="col" className="!text-right">发生额</th>
+                  <th scope="col" className="!text-right">发生前余额</th>
+                  <th scope="col" className="!text-right">发生后余额</th>
+                  <th scope="col">上游交易号</th>
+                  <th scope="col">描述</th>
+                  <th scope="col">发生时间（北京时间）</th>
                 </tr>
               </thead>
               <tbody>
-                {!loading && data && flows.length === 0 ? (
-                  <tr>
-                    <td colSpan={8}>
-                      <div className="empty-state py-8">
-                        <Wallet className="empty-state-icon" />
-                        <p className="text-gray-500">{appliedFilters.scene || appliedFilters.flowType || appliedFilters.description ? '未找到符合查询条件的流水' : '暂无资金流水记录'}</p>
-                      </div>
-                    </td>
-                  </tr>
-                ) : (
-                  flows.map(flow => (
+                {flows.map(flow => {
+                  const isIncome = flow.type === 'income'
+                  const isFee = flow.type === 'fee'
+                  const badge = isIncome ? 'badge-success' : isFee ? 'badge-warning' : 'badge-danger'
+                  const amountColor = isIncome ? 'text-green-700 dark:text-green-400' : isFee
+                    ? 'text-amber-700 dark:text-amber-400' : 'text-red-700 dark:text-red-400'
+                  return (
                     <tr key={flow.id}>
-                      <td className="whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">{flow.scene_label}</td>
-                      <td>
-                        <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${
-                          flow.type === 'income'
-                            ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                            : flow.type === 'fee'
-                            ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
-                            : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
-                        }`}>
-                          {flow.type_label}
-                        </span>
-                      </td>
-                      <td className="text-sm font-medium">
-                        <span className={flow.type === 'income' ? 'text-green-600' : flow.type === 'fee' ? 'text-orange-600' : 'text-red-600'}>
-                          {flow.type === 'income' ? '+' : '-'}{flow.amount}
-                        </span>
-                      </td>
-                      <td className="text-sm text-gray-600 dark:text-gray-400">¥{flow.balance_before}</td>
-                      <td className="text-sm text-gray-600 dark:text-gray-400">¥{flow.balance_after}</td>
-                      <td className="max-w-[240px] break-all">{flow.trade_no}</td>
-                      <td className="max-w-[200px]" title={flow.description || ''}>
-                        <span className="text-sm text-gray-500 whitespace-pre-wrap break-words block">{flow.description || '-'}</span>
-                      </td>
-                      <td className="text-sm text-gray-500 whitespace-nowrap">
-                        {formatBeijingDateTime(flow.created_at)}
-                      </td>
+                      <td className="!whitespace-normal [overflow-wrap:anywhere] font-medium">{flow.scene_label}</td>
+                      <td><span className={`${badge} max-w-full whitespace-normal [overflow-wrap:anywhere]`}>{flow.type_label}</span></td>
+                      <td className={MONEY_CELL}><span className={`font-semibold ${amountColor}`}>{isIncome ? '+' : '-'}{flow.amount}</span></td>
+                      <td className={MONEY_CELL}>¥{flow.balance_before}</td>
+                      <td className={MONEY_CELL}>¥{flow.balance_after}</td>
+                      <td className="!whitespace-normal [overflow-wrap:anywhere] text-xs">{flow.trade_no || '-'}</td>
+                      <td className="!whitespace-pre-wrap [overflow-wrap:anywhere]">{flow.description || '-'}</td>
+                      <td className="whitespace-nowrap">{formatBeijingDateTime(flow.created_at)}</td>
                     </tr>
-                  ))
-                )}
+                  )
+                })}
               </tbody>
             </table>
+            {!loading && data && flows.length === 0 && (
+              <div className="empty-state sticky left-0 px-3 !py-8">
+                <Wallet className="empty-state-icon !h-12 !w-12 dark:!text-slate-600" aria-hidden="true" />
+                <p className="text-slate-500 dark:text-slate-400">{appliedFilters.scene || appliedFilters.flowType || appliedFilters.description ? '未找到符合查询条件的流水' : '暂无资金流水记录'}</p>
+              </div>
+            )}
           </div>
-          {loading && <div role="status" className="absolute inset-0 flex items-center justify-center gap-2 bg-white/80 dark:bg-slate-900/80">
+          {loading && <div role="status" className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-white/80 dark:bg-slate-900/80">
             <Loader2 className="h-6 w-6 animate-spin text-[rgb(var(--color-primary))]" /><span className="text-sm text-slate-600 dark:text-slate-300">加载中...</span>
           </div>}
         </div>

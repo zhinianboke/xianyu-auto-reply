@@ -334,6 +334,7 @@ export interface SystemSettings {
   'withdraw.disabled'?: boolean
   'withdraw.notify_email'?: string
   'withdraw.min_amount'?: string
+  'withdraw.fee_rate'?: string
   // 日志配置
   'log.retention_days'?: string
   // 账号安全设置
