@@ -95,6 +95,29 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
         self.myid = myid
 
     async def connect(self) -> bool:
+        """连接 IM；注册时 Token 被拒绝则作废该缓存并重试一次。"""
+        for attempt in range(2):
+            try:
+                return await self._connect_once()
+            except ImRequestRejected as e:
+                if attempt == 0 and str(e.code) == "401":
+                    logger.warning(
+                        f"【{self.account_id}】IM注册被拒(code=401)，"
+                        "作废当前Token缓存并重试一次"
+                    )
+                    try:
+                        await self._mark_cached_token_expired()
+                    except Exception as cache_error:
+                        logger.error(
+                            f"【{self.account_id}】作废Token缓存失败，停止重试: {cache_error}"
+                        )
+                        return False
+                    continue
+                logger.error(f"【{self.account_id}】IM注册失败: {e}")
+                return False
+        return False
+
+    async def _connect_once(self) -> bool:
         """
         建立连接：获取Token -> 连接WebSocket -> 注册
 
@@ -163,6 +186,9 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
             return True
 
         except asyncio.CancelledError:
+            await self.disconnect()
+            raise
+        except ImRequestRejected:
             await self.disconnect()
             raise
         except Exception as e:

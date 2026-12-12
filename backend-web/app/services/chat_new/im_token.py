@@ -130,6 +130,8 @@ class ImTokenMixin:
         """标记已失效的聊天 Token 缓存，保留历史数据并避免覆盖并发更新。"""
         invalidation = await mark_token_cache_expired(
             token_user_id=self._cache_user_id,
+            expected_token=self.token or None,
+            expected_device_id=self.device_id or None,
         )
         if invalidation.success:
             logger.info(
