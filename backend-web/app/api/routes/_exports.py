@@ -80,6 +80,7 @@ from . import (
     external_accounts,
     external_category,
     external_message_logs,
+    external_delivery,
     external_orders,
     external_publish,
     proxy,
@@ -152,6 +153,7 @@ api_router.include_router(external_cookie.router, tags=["外部Cookie同步"])  
 api_router.include_router(external_accounts.router, tags=["公开账号查询"])  # 已定义prefix="/external/enabled-accounts"
 api_router.include_router(external_category.router, tags=["公开分类推荐"])  # 已定义prefix="/external/category"
 api_router.include_router(external_message_logs.router, tags=["公开消息日志"])  # 已定义prefix="/external/message-logs"
+api_router.include_router(external_delivery.router, tags=["公开发货消息"])  # 已定义prefix="/external/delivery"
 api_router.include_router(external_orders.router, tags=["公开订单查询"])  # 已定义prefix="/external/orders"
 api_router.include_router(external_publish.router, tags=["公开商品发布"])  # 已定义prefix="/external/publish"
 api_router.include_router(keywords.router, prefix="/keywords-with-item-id", tags=["关键词管理"])
