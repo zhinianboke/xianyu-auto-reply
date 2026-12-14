@@ -165,7 +165,7 @@ def _decode_message(model: dict, myid: str) -> dict | None:
         "type": kind,
         "text": text,
         "images": images,
-        "time": message.get("createTime") or model.get("createTime") or 0,
+        "time": message.get("createAt") or message.get("time") or model.get("createAt") or 0,
     }
 
 
