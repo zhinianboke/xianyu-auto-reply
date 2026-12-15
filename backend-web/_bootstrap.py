@@ -31,6 +31,7 @@ from app.core.config import get_settings
 from app.core.public_error_response import PublicDatabaseErrorMiddleware
 from app.core.qrcode_files import STATIC_ROOT, QrcodeStaticFiles
 from app.services.db_backup_log_service import DbBackupLogService
+from app.services.order_full_sync_service import start_order_full_sync_jobs, stop_order_full_sync_jobs
 from app.services.system_setting_service import SystemSettingService
 from common.core.request_origin_log import RequestOriginLoggingMiddleware
 from common.db.error_messages import get_public_database_error_message
@@ -170,11 +171,13 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("已禁用自动启动Goofish定时采集任务（AUTO_START_CRAWL_JOBS=false）")
     
+    start_order_full_sync_jobs()
     try:
         yield
     finally:
         try:
             logger.info(f"{settings.project_name} 关闭中...")
+            await complete_before_cancellation(stop_order_full_sync_jobs(), operation="停止网页全量订单同步")
 
             # 停止所有在线聊天IM会话
             try:

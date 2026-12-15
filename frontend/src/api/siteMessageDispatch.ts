@@ -33,6 +33,9 @@ export const MAX_SITE_MESSAGE_DELIVERIES = 10000
 const PREFIX = '/api/v1/admin/site-message-notifications'
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
+const isRecipient = (item: unknown): item is SiteMessageRecipient =>
+  isRecord(item) && typeof item.id === 'string' && /^[1-9][0-9]{0,18}$/.test(item.id)
+  && typeof item.username === 'string' && (item.email === null || typeof item.email === 'string')
 
 /** 发送弹窗使用的模板分页，沿用管理员模板接口及响应校验。 */
 export function findDispatchTemplates(page: number, pageSize: number, keyword: string) {
@@ -47,13 +50,26 @@ export function findDispatchRecipients(page: number, pageSize: number, keyword: 
     const data = response?.data
     if (!isApiResponse(response) || (response.success && (!isRecord(data) || !Array.isArray(data.items)
       || !Number.isSafeInteger(data.total) || data.total < data.items.length || data.items.length > pageSize
-      || data.page !== page || data.page_size !== pageSize || !data.items.every((item) => isRecord(item)
-        && typeof item.id === 'string' && /^[1-9][0-9]{0,18}$/.test(item.id)
-        && typeof item.username === 'string' && (item.email === null || typeof item.email === 'string'))))) {
+      || data.page !== page || data.page_size !== pageSize || !data.items.every(isRecipient)))) {
       throw new Error('接收用户响应不完整，请重新查询')
     }
     return response
   })
+}
+
+/** 一次读取全部可接收用户；完整成功后才替换勾选，不因本页或关键字截断。 */
+export function findAllDispatchRecipients(signal: AbortSignal) {
+  return get<ApiResponse<{ items: SiteMessageRecipient[]; total: number }>>(`${PREFIX}/recipients/all`, { signal })
+    .then(response => {
+      const data = response?.data
+      if (!isApiResponse(response) || (response.success && (!isRecord(data) || !Array.isArray(data.items)
+        || !Number.isSafeInteger(data.total) || data.total !== data.items.length
+        || data.total > MAX_SITE_MESSAGE_DELIVERIES || !data.items.every(isRecipient)
+        || new Set(data.items.map(item => item.id)).size !== data.items.length))) {
+        throw new Error('全部接收用户响应不完整，请重新选择')
+      }
+      return response
+    })
 }
 
 /** 发送一次；网络结果不明确时由用户使用同一请求标识手动重试。 */

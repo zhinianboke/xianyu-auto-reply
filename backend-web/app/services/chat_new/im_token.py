@@ -91,7 +91,6 @@ class ImTokenMixin:
                             f"【{self.account_id}】Token缓存已过期: "
                             f"user_id={self.myid}, 过期时间={expire_at}"
                         )
-                        await self._mark_cached_token_expired()
                 else:
                     logger.info(
                         f"【{self.account_id}】Token缓存未命中: "
@@ -126,11 +125,11 @@ class ImTokenMixin:
             f"TTL={cache_write.ttl_hours:.1f}小时)"
         )
 
-    async def _mark_cached_token_expired(self):
-        """标记已失效的聊天 Token 缓存，保留历史数据并避免覆盖并发更新。"""
+    async def _mark_cached_token_expired(self, *, token: str | None = None) -> bool:
+        """标记聊天 Token 过期；数据库失败返回 False，并发替换或无匹配行返回 True。"""
         invalidation = await mark_token_cache_expired(
             token_user_id=self._cache_user_id,
-            expected_token=self.token or None,
+            expected_token=token or self.token or None,
             expected_device_id=self.device_id or None,
         )
         if invalidation.success:
@@ -140,10 +139,11 @@ class ImTokenMixin:
             )
         else:
             logger.warning(f"【{self.account_id}】{invalidation.message}")
+        return invalidation.success
 
     # ==================== 内部方法 ====================
 
-    async def _get_im_token(self) -> str:
+    async def _get_im_token(self, rejected_credentials: frozenset[tuple[str, str | None]]) -> str:
         """在账号级 Redis 锁内获取 IM Token。
 
         Returns:
@@ -152,22 +152,26 @@ class ImTokenMixin:
         account_identifier = self.myid or self.account_id
         try:
             async with token_request_lock(account_identifier):
-                return await self._get_im_token_with_lock()
+                return await self._get_im_token_with_lock(rejected_credentials)
         except TokenRequestLockError as exc:
             logger.error(f"【{self.account_id}】{exc}")
             return ""
 
-    async def _get_im_token_with_lock(self) -> str:
+    async def _get_im_token_with_lock(self, rejected_credentials: frozenset[tuple[str, str | None]]) -> str:
         """持锁后复查数据库缓存，未命中时调用 Token 接口并写回。"""
         # 1. 先从数据库缓存获取
         cached = await self._get_cached_token()
         if cached:
             # 恢复缓存中的device_id，保持一致
             self.device_id = cached["device_id"]
+            token = cached["token"]
+            if (token, self.device_id) in rejected_credentials:
+                await self._mark_cached_token_expired(token=token)
+                return ""
             logger.info(
                 f"【{self.account_id}】使用数据库缓存的Token和Device ID"
             )
-            return cached["token"]
+            return token
         if not self._last_token_cache_lookup_succeeded:
             logger.error(
                 f"【{self.account_id}】Token缓存复查失败，本次未调用Token接口"
@@ -177,10 +181,15 @@ class ImTokenMixin:
         # 2. 缓存未命中，调API获取
         token = await self._fetch_im_token_from_api()
         if token:
-            if self._captcha_token_cache_saved:
-                # 滑块服务端已写入同一聊天缓存，避免重复刷新到期时间。
-                self._captcha_token_cache_saved = False
-            else:
+            cache_saved = self._captcha_token_cache_saved
+            self._captcha_token_cache_saved = False
+            if (token, self.device_id) in rejected_credentials:
+                logger.warning("【{}】仍获取到已被拒绝的IM Token及设备组合，停止注册", self.account_id)
+                if cache_saved:
+                    await self._mark_cached_token_expired(token=token)
+                return ""
+            # 服务端已缓存时不重复刷新到期时间。
+            if not cache_saved:
                 await self._set_cached_token(token, self.device_id)
         return token
 

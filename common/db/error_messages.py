@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy.exc import DBAPIError, DisconnectionError
+from sqlalchemy.exc import DBAPIError, DisconnectionError, StatementError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 DATABASE_UNAVAILABLE_MESSAGE = "服务暂时不可用，请稍后重试"
@@ -126,7 +126,8 @@ def get_public_database_error_message(exc: BaseException | str) -> str | None:
             return DATABASE_UNAVAILABLE_MESSAGE
         if driver_error and _CONNECTION_DETAIL.search(text) and not _DATABASE_DETAIL.search(text):
             return DATABASE_UNAVAILABLE_MESSAGE
-        database_error = (database_error or driver_error or bool(_DATABASE_DETAIL.search(text))
+        database_error = (database_error or driver_error or isinstance(error, StatementError)
+                          or bool(_DATABASE_DETAIL.search(text))
                           or bool(_DATABASE_DIAGNOSTIC.search(text)))
     return DATABASE_OPERATION_ERROR_MESSAGE if database_error else None
 

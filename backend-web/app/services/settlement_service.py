@@ -7,28 +7,41 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
 from decimal import Decimal
 from typing import Any, Dict
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.services.payment_config_service import WITHDRAW_DISABLED_KEY, is_withdraw_disabled
+from common.db.idempotent_insert import insert_defaults
+from common.db.shared_row_lock import lock_exclusive_read, lock_shared_read
 from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.settlement_record import SettlementRecord
-from common.models.user_setting import UserSetting
-from common.models.user import User
 from common.models.system_setting import SystemSetting
-from common.services.email_log_service import EMAIL_OPERATION_WITHDRAW_NOTIFICATION, record_email_log
+from common.models.user import User
+from common.models.user_setting import UserSetting
+from common.models.withdrawal_request import WithdrawalRequestReceipt
+from common.services.email_log_service import (
+    EMAIL_OPERATION_WITHDRAW_NOTIFICATION,
+    record_email_log,
+)
+from common.services.system_setting_validation import (
+    WITHDRAW_FEE_RATE_KEY,
+    normalize_withdraw_fee_rate,
+)
+from common.services.withdrawal_amounts import build_withdrawal_amounts
 from common.utils.pagination import (
     build_pagination_response,
     execute_paginated_with_filters,
 )
-from common.utils.time_utils import safe_isoformat
+from common.utils.time_utils import get_beijing_now_naive, safe_isoformat
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +88,81 @@ class SettlementService:
             return rejection
         return {"success": True, "message": "查询成功", "data": {"min_amount": await self._get_withdraw_min_amount()}}
 
-    async def create_withdraw_record(self, user_id: int, amount: str) -> Dict[str, Any]:
-        """创建提现记录，状态默认为待审核，并同步扣减余额与写入流水"""
+    async def get_withdraw_preview(self, amount: str) -> dict[str, Any]:
+        """按当前系统费率返回确认提示金额，只读预览不扣款、不创建记录、不发邮件。"""
+        rejection = await self._get_withdraw_rejection()
+        if rejection is not None:
+            return rejection
+        try:
+            rate = await self._get_withdraw_fee_rate()
+            preview = build_withdrawal_amounts(amount, rate)
+        except ValueError as exc:
+            return {"success": False, "code": 40001, "message": str(exc), "data": None}
+        return {"success": True, "message": "提现金额提示已生成", "data": preview}
+
+    async def _get_withdraw_fee_rate(self, *, lock: bool = False) -> str:
+        """读取并校验真实手续费配置；提交时锁住同一费率，保证邮件使用确认时的快照。"""
+        stmt = select(SystemSetting.value).where(SystemSetting.key == WITHDRAW_FEE_RATE_KEY)
+        if lock:
+            stmt = lock_shared_read(stmt, self.session)
+        return normalize_withdraw_fee_rate(await self.session.scalar(stmt) or "")
+
+    async def create_withdraw_record(
+        self, user_id: int, amount: str, expected_fee_rate: str | None = None,
+        *, request_id: str | None = None,
+    ) -> Dict[str, Any]:
+        """同用户同编号只提交一次；业务拒绝或异常回滚本次事务。"""
+        try:
+            receipt = None
+            if request_id is not None:
+                if expected_fee_rate is None:
+                    return {'success': False, 'code': 40001, 'message': '请先确认提现手续费', 'data': None}
+                try:
+                    confirmed = build_withdrawal_amounts(amount, expected_fee_rate)
+                except ValueError as exc:
+                    return {'success': False, 'code': 40001, 'message': str(exc), 'data': None}
+                rate = Decimal(confirmed['fee_rate'] or '0').normalize()
+                digest = hashlib.sha256(f"{confirmed['amount']}:{rate}".encode()).hexdigest()
+                receipt = await self._lock_withdrawal_receipt(user_id, request_id, digest)
+                if receipt.request_digest != digest:
+                    await self.session.rollback()
+                    return {'success': False, 'code': 40901, 'message': '此请求编号已用于另一笔提现', 'data': None}
+                if receipt.response_data is not None:
+                    prior_data = {**receipt.response_data, 'replayed': True}
+                    balance = await self._lock_balance(user_id)
+                    prior_data['balance'] = balance.value if balance is not None else None
+                    await self.session.rollback()
+                    return {'success': True, 'message': '此笔提现申请已提交', 'data': prior_data}
+            result = await self._create_withdraw_record(user_id, amount, expected_fee_rate, receipt)
+            if not result['success']:
+                await self.session.rollback()
+            return result
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def _lock_withdrawal_receipt(self, user_id: int, request_id: str, digest: str) -> WithdrawalRequestReceipt:
+        """以唯一主键串行处理重试，并读取事务内最新的已提交回执。"""
+        receipt_id = str(uuid5(NAMESPACE_URL, f'xianyu:withdrawal:{user_id}:{request_id}'))
+        await insert_defaults(self.session, WithdrawalRequestReceipt.__table__, dict(
+            id=receipt_id, owner_id=user_id, request_digest=digest, created_at=get_beijing_now_naive(),
+        ), ('id',))
+        stmt = select(WithdrawalRequestReceipt).where(
+            WithdrawalRequestReceipt.id == receipt_id, WithdrawalRequestReceipt.owner_id == user_id,
+        )
+        result = await self.session.execute(lock_exclusive_read(stmt, self.session, nowait=False))
+        return result.scalar_one()
+
+    async def _lock_balance(self, user_id: int) -> UserSetting | None:
+        """读取当前余额并锁定该行，避免重复扣款或返回旧事务快照。"""
+        stmt = select(UserSetting).where(UserSetting.user_id == user_id, UserSetting.key == BALANCE_KEY)
+        stmt = stmt.execution_options(populate_existing=True)
+        return await self.session.scalar(lock_exclusive_read(stmt, self.session, nowait=False))
+
+    async def _create_withdraw_record(
+        self, user_id: int, amount: str, expected_fee_rate: str | None, receipt: WithdrawalRequestReceipt | None,
+    ) -> Dict[str, Any]:
+        """在同一事务创建申请、扣减余额并保存流水及回执。"""
         rejection = await self._get_withdraw_rejection(lock=True)
         if rejection is not None:
             return rejection
@@ -85,21 +171,19 @@ class SettlementService:
         notify_email = await self._get_withdraw_notify_email()
         if not notify_email:
             return {'success': False, 'message': '系统未配置提现通知邮箱，暂时无法提现，请联系管理员'}
-        
         try:
-            withdraw_amount = Decimal((amount or '').strip())
-        except Exception:
-            return {'success': False, 'message': '提现金额格式不正确'}
+            fee_rate = await self._get_withdraw_fee_rate(lock=True)
+            preview = build_withdrawal_amounts(amount, fee_rate)
+            if expected_fee_rate is not None and Decimal(fee_rate or '0') != Decimal(
+                normalize_withdraw_fee_rate(expected_fee_rate) or '0'
+            ):
+                return {'success': False, 'code': 40001, 'data': None,
+                        'message': '提现手续费已变更，请重新确认提现金额与实际到账金额'}
+        except ValueError as exc:
+            return {'success': False, 'code': 40001, 'message': str(exc), 'data': None}
 
-        if withdraw_amount <= Decimal('0'):
-            return {'success': False, 'message': '提现金额必须大于0'}
-
-        lock_stmt = select(UserSetting).where(
-            UserSetting.user_id == user_id,
-            UserSetting.key == BALANCE_KEY,
-        ).with_for_update()
-        balance_result = await self.session.execute(lock_stmt)
-        balance_setting = balance_result.scalar_one_or_none()
+        withdraw_amount = Decimal(amount.strip())
+        balance_setting = await self._lock_balance(user_id)
 
         # 查询收款码和收款方式
         qrcode_stmt = select(UserSetting).where(
@@ -134,9 +218,6 @@ class SettlementService:
             balance_before = Decimal((balance_setting.value if balance_setting else '0').strip() or '0')
         except Exception:
             return {'success': False, 'message': '当前余额数据异常，请联系管理员处理'}
-
-        if withdraw_amount > Decimal('10000'):
-            return {'success': False, 'message': '单次提现金额不能超过10000元'}
 
         # 校验最低提现金额
         min_amount_str = await self._get_withdraw_min_amount()
@@ -187,17 +268,24 @@ class SettlementService:
         )
         self.session.add(flow)
 
-        await self.session.commit()
+        # 先取数据库生成的时间和 ID，再提交可直接重放的响应；重试不会再发邮件。
         await self.session.refresh(record)
+        response_data = {
+            'id': record.id, 'amount': record.amount, 'status': record.status, 'alipay_id': record.alipay_id,
+            'balance': str(balance_after), 'actual_amount': preview['actual_amount'],
+            'fee_rate': preview['fee_rate'], 'created_at': safe_isoformat(record.created_at),
+        }
+        if receipt is not None:
+            receipt.response_data = response_data
+        await self.session.commit()
 
         logger.info(
             f"提现申请创建成功: 用户={user_id}, 金额={withdraw_amount}, "
-            f"余额: {balance_before} -> {balance_after}, 结算记录ID={record.id}"
+            f"余额: {balance_before} -> {balance_after}, 结算记录ID={response_data['id']}"
         )
 
         # 异步发送提现通知邮件（不阻塞主流程）
         try:
-            import asyncio
             from app.services.email_service import send_withdraw_notification_email
             
             # 获取用户名
@@ -218,8 +306,9 @@ class SettlementService:
                         alipay_id=alipay_id or '',
                         payment_type=payment_type,
                         payment_qrcode=payment_qrcode,
-                        record_id=record.id,
+                        record_id=response_data['id'],
                         balance_after=str(balance_after),
+                        fee_rate=preview['fee_rate'],
                     )
                 except Exception as task_exc:
                     logger.error(
@@ -251,14 +340,7 @@ class SettlementService:
         return {
             'success': True,
             'message': '提现申请已提交，等待审核',
-            'data': {
-                'id': record.id,
-                'amount': record.amount,
-                'status': record.status,
-                'alipay_id': record.alipay_id,
-                'balance': str(balance_after),
-                'created_at': safe_isoformat(record.created_at),
-            },
+            'data': response_data,
         }
 
     async def get_settlement_records(self, user_id: int, page: int, page_size: int) -> Dict[str, Any]:

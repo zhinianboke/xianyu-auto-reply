@@ -81,22 +81,25 @@ class FetchOrdersTaskService:
                     new_inserted = result.get("new_inserted", 0)
                     updated = result.get("updated", 0)
                     errors = result.get("errors", [])
+                    failed_orders = result.get("failed", 0)
 
                     total_fetched += fetched
                     total_new += new_inserted
                     total_updated += updated
 
-                    if errors:
+                    if errors or failed_orders:
+                        failed_count += 1
                         logger.warning(
                             f"【{self.task_name}】账号 {account.account_id} "
-                            f"获取订单有警告: {errors}"
+                            f"同步未全部完成: 获取{fetched}条, 新增{new_inserted}, "
+                            f"更新{updated}, 失败{failed_orders}, 原因: {errors}"
                         )
-
-                    success_count += 1
-                    logger.info(
-                        f"【{self.task_name}】账号 {account.account_id} "
-                        f"获取完成: 共{fetched}条, 新增{new_inserted}, 更新{updated}"
-                    )
+                    else:
+                        success_count += 1
+                        logger.info(
+                            f"【{self.task_name}】账号 {account.account_id} "
+                            f"获取完成: 共{fetched}条, 新增{new_inserted}, 更新{updated}"
+                        )
                 except Exception as e:
                     failed_count += 1
                     logger.error(

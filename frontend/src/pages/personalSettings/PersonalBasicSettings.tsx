@@ -28,6 +28,8 @@ export function PersonalBasicSettings({ settings, finance }: PersonalBasicSettin
   const {
     user,
     balance,
+    withdrawFeeRate,
+    withdrawFeeError,
     expireAt,
     setShowRenew,
     setShowFundFlowModal,
@@ -183,6 +185,14 @@ export function PersonalBasicSettings({ settings, finance }: PersonalBasicSettin
                 ¥{balance || '0.00'}
               </div>
               <p className="text-xs text-gray-500 mt-1">点击"余额充值"按钮可通过支付宝扫码充值</p>
+              <div className="mt-3">
+                <label className="input-label">提现手续费</label>
+                <p role={withdrawFeeError ? 'alert' : undefined} className={withdrawFeeError
+                  ? 'text-sm text-red-600 dark:text-red-400'
+                  : 'text-sm text-slate-700 dark:text-slate-300'}>
+                  {withdrawFeeError || (withdrawFeeRate === null ? '读取中…' : withdrawFeeRate === '' ? '未配置' : `${withdrawFeeRate}%`)}
+                </p>
+              </div>
             </div>
             <div>
               <label className="input-label">收款码</label>

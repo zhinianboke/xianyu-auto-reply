@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { Loader2, Send, X } from 'lucide-react'
 import {
-  dispatchSiteMessages, findDispatchRecipients, findDispatchTemplates, MAX_SITE_MESSAGE_DELIVERIES,
+  dispatchSiteMessages, findAllDispatchRecipients, findDispatchRecipients, findDispatchTemplates, MAX_SITE_MESSAGE_DELIVERIES,
   type SiteMessageRecipient,
 } from '@/api/siteMessageDispatch'
 import type { SiteMessageTemplate } from '@/api/siteMessageTemplates'
@@ -33,16 +33,43 @@ export function SiteMessageSendModal({ senderId, trigger, fallbackFocus, onClose
   const [selectedTemplates, setSelectedTemplates] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [selectedRecipients, setSelectedRecipients] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [sending, setSending] = useState(false)
+  const [selectingAll, setSelectingAll] = useState(false)
   const [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
+  const pendingSelection = useRef<AbortController | null>(null)
   const count = selectedTemplates.size * selectedRecipients.size
   const overLimit = count > MAX_SITE_MESSAGE_DELIVERIES
 
-  useEffect(() => () => pending.current?.abort(), [])
+  useEffect(() => () => { pending.current?.abort(); pendingSelection.current?.abort() }, [])
   const close = () => { if (!pending.current) onClose() }
 
+  /** 全部读取成功后才应用选择；关闭、换账号或失败均不覆盖原勾选。 */
+  const selectAllRecipients = () => {
+    if (pending.current || pendingSelection.current || recipients.loading || !recipients.isCurrentSession()) return
+    const controller = new AbortController()
+    pendingSelection.current = controller
+    setSelectingAll(true)
+    setError('')
+    const isCurrent = () => !controller.signal.aborted && recipients.isCurrentSession()
+    const fail = (message: string) => {
+      if (!isCurrent()) return
+      setError(message)
+      addToast({ type: 'error', message })
+    }
+    void findAllDispatchRecipients(controller.signal).then(response => {
+      if (!isCurrent()) return
+      if (!response.success || !response.data) return fail(response.message || '选择全部用户失败')
+      setSelectedRecipients(new Map(response.data.items.map(item => [item.id, item.username])))
+      addToast({ type: response.data.total ? 'success' : 'info',
+        message: response.data.total ? `已选择全部 ${response.data.total} 位用户` : '暂无可接收站内信的用户' })
+    }, reason => fail(getApiErrorMessage(reason, '选择全部用户失败'))).finally(() => {
+      if (pendingSelection.current === controller) pendingSelection.current = null
+      if (isCurrent()) setSelectingAll(false)
+    })
+  }
+
   const send = () => {
-    if (!count || overLimit || pending.current || !templates.isCurrentSession()) return
+    if (!count || overLimit || pending.current || pendingSelection.current || !templates.isCurrentSession()) return
     const templateIds = [...selectedTemplates.keys()].sort()
     const recipientIds = [...selectedRecipients.keys()].sort()
     const controller = new AbortController()
@@ -97,7 +124,8 @@ export function SiteMessageSendModal({ senderId, trigger, fallbackFocus, onClose
             <SiteMessageSelectionPanel title="站内信模板" placeholder="搜索标题或正文" query={templates} selected={selectedTemplates}
               setSelected={setSelectedTemplates} describe={describeTemplate} disabled={sending} />
             <SiteMessageSelectionPanel title="接收用户" placeholder="搜索用户名或邮箱" query={recipients} selected={selectedRecipients}
-              setSelected={setSelectedRecipients} describe={describeRecipient} disabled={sending} />
+              setSelected={setSelectedRecipients} describe={describeRecipient} disabled={sending || selectingAll}
+              selectAll={{ loading: selectingAll, onSelect: selectAllRecipients }} />
           </div>
         </div>
         <div className="modal-footer flex-wrap px-3 sm:px-6" aria-busy={sending}>
@@ -107,7 +135,7 @@ export function SiteMessageSendModal({ senderId, trigger, fallbackFocus, onClose
             {error && <p role="alert" className="mt-1 break-words text-red-600 dark:text-red-400">{error}</p>}
           </div>
           <button type="button" className="btn-ios-secondary" onClick={close} disabled={sending}>关闭</button>
-          <button type="button" className="btn-ios-primary" onClick={send} disabled={!count || overLimit || sending}>
+          <button type="button" className="btn-ios-primary" onClick={send} disabled={!count || overLimit || sending || selectingAll}>
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{sending ? '发送中…' : '发送'}
           </button>
         </div>

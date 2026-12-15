@@ -25,7 +25,9 @@ from .im_token import (
 from .im_transport import (
     HEARTBEAT_INTERVAL as HEARTBEAT_INTERVAL,
     REQUEST_TIMEOUT as REQUEST_TIMEOUT,
+    SUCCESS_LWP_CODES,
     TOKEN_INVALID_LWP_CODES as TOKEN_INVALID_LWP_CODES,
+    ImConnectionClosed,
     ImRequestRejected as ImRequestRejected,
     ImTransportMixin,
 )
@@ -94,39 +96,45 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
             self.device_id = generate_device_id(myid)
         self.myid = myid
 
-    async def connect(self) -> bool:
-        """连接 IM；注册时 Token 被拒绝则作废该缓存并重试一次。"""
+    async def connect(self, *, rejected_credentials: tuple[str, str | None] | None = None) -> bool:
+        """连接 IM，禁止重用 rejected_credentials；新遇到注册 401 时只刷新重试一次。"""
+        rejected = frozenset((rejected_credentials,)) if rejected_credentials else frozenset()
         for attempt in range(2):
             try:
-                return await self._connect_once()
+                return await self._connect_once(rejected_credentials=rejected)
             except ImRequestRejected as e:
-                if attempt == 0 and str(e.code) == "401":
-                    logger.warning(
-                        f"【{self.account_id}】IM注册被拒(code=401)，"
-                        "作废当前Token缓存并重试一次"
-                    )
+                if str(e.code) == "401":
+                    rejected = rejected | {(self.token, self.device_id)}
+                    logger.warning("【{}】IM注册被拒(code=401)，作废当前Token缓存", self.account_id)
                     try:
-                        await self._mark_cached_token_expired()
-                    except Exception as cache_error:
-                        logger.error(
-                            f"【{self.account_id}】作废Token缓存失败，停止重试: {cache_error}"
-                        )
+                        invalidated = await self._mark_cached_token_expired()
+                    except Exception:
+                        logger.exception("【{}】作废Token缓存异常，停止重试", self.account_id)
                         return False
-                    continue
+                    if not invalidated:
+                        logger.error("【{}】作废Token缓存失败，停止重试", self.account_id)
+                        return False
+                    if attempt == 0:
+                        continue
                 logger.error(f"【{self.account_id}】IM注册失败: {e}")
                 return False
         return False
 
-    async def _connect_once(self) -> bool:
+    async def _connect_once(
+        self, *, rejected_credentials: frozenset[tuple[str, str | None]],
+    ) -> bool:
         """
         建立连接：获取Token -> 连接WebSocket -> 注册
+
+        Args:
+            rejected_credentials: 本轮已被拒绝的 Token 和设备组合，不再次提交。
 
         Returns:
             是否连接成功
         """
         try:
             # 1. 获取IM Token
-            self.token = await self._get_im_token()
+            self.token = await self._get_im_token(rejected_credentials)
             if not self.token:
                 logger.error(f"【{self.account_id}】获取IM Token失败")
                 return False
@@ -216,7 +224,7 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
         # 拒绝所有待处理请求
         for mid, future in self._pending.items():
             if not future.done():
-                future.set_exception(Exception("连接已断开"))
+                future.set_exception(ImConnectionClosed("连接已断开"))
         self._pending.clear()
 
         # 关闭WebSocket
@@ -483,9 +491,9 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
             }),
             retry_after_reconnect=False,
         )
-        if response.get("code") != 200:
-            body = response.get("body", {})
-            reason = body.get("reason") if isinstance(body, dict) else ""
+        body = response.get("body", {})
+        reason = body.get("reason") if isinstance(body, dict) else ""
+        if reason or response.get("code") not in SUCCESS_LWP_CODES:
             raise RuntimeError(reason or "闲鱼未确认撤回成功")
         return response
 
@@ -497,14 +505,15 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
             response: IM 服务器返回的完整响应
 
         Raises:
-            Exception: 当响应 body 含 reason（业务错误）时抛出，message 为服务端原因文案
+            ImRequestRejected: 响应含拒绝原因或明确返回非成功状态码。
         """
-        if not isinstance(response, dict):
-            return
+        code = response.get("code", 200)
         body = response.get("body", {})
         if isinstance(body, dict) and body.get("reason"):
             reason = body.get("reason", "")
             more_info = body.get("moreInfo", "")
             # moreInfo 形如 "CSI_FORBID||安全拦截"，附在原因后便于定位拦截类型
             detail = f"{reason}（{more_info}）" if more_info else reason
-            raise Exception(detail)
+            raise ImRequestRejected(detail, code)
+        if code not in SUCCESS_LWP_CODES:
+            raise ImRequestRejected("闲鱼未确认消息发送成功", code)

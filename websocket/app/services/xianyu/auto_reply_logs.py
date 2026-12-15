@@ -8,9 +8,9 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 
 from common.db.compat import db_manager
-from common.utils.notification_template import render_notification_template
 from common.utils.notification_utils import parse_notification_config
 from common.utils.notification_dispatch import dispatch_notification
+from common.utils.time_utils import get_beijing_now_naive
 
 
 class AutoReplyLogsMixin:
@@ -311,12 +311,13 @@ class AutoReplyLogsMixin:
                 "account": account_desc,
                 "account_id": self.cookie_id,
                 "account_remark": remark or "未知",
+                "_account_remark_raw": remark,
                 "buyer_nick": send_user_name or "未知",
                 "buyer_id": send_user_id or "未知",
                 "message": send_message or "",
                 "item_id": item_id or "未知",
                 "chat_id": chat_id or "未知",
-                "time": msg_time or time.strftime('%Y-%m-%d %H:%M:%S'),
+                "time": msg_time or get_beijing_now_naive().strftime('%Y-%m-%d %H:%M:%S'),
             }
             
             # 发送通知到各渠道
@@ -332,14 +333,13 @@ class AutoReplyLogsMixin:
                     # 使用公共通知工具函数
                     
                     config_data = parse_notification_config(channel_config)
-                    channel_message = render_notification_template(
+                    await dispatch_notification(
+                        channel_type,
                         config_data,
-                        "chat",
-                        template_context,
                         notification_content,
+                        notification_type="chat",
+                        template_context=template_context,
                     )
-                    
-                    await dispatch_notification(channel_type, config_data, channel_message)
 
                 except Exception as e:
                     logger.error(f"【{self.cookie_id}】发送{channel_type}通知失败: {e}")

@@ -10,7 +10,8 @@ import { Pager } from '@/components/common/Pager'
 import { getApiErrorMessage } from '@/utils/request'
 import { useNotificationTypeOptions } from './useNotificationTypeOptions'
 import { NotificationChannelList } from './NotificationChannelList'
-import { channelTypeLabels, channelTypes, defaultTemplates, getChannelConfigHint, getTemplateValidationError, notifyTypeHints, parseNotifyTypes, splitTemplateConfig, templateConfigKeys, templateVariables } from './notificationChannelConfig'
+import { BarkChatSettings } from './BarkChatSettings'
+import { barkChatTitleTemplateKey, channelTypeLabels, channelTypes, defaultBarkChatBodyTemplate, defaultTemplates, getBarkChatTitleValidationError, getChannelConfigHint, getTemplateValidationError, notifyTypeHints, parseNotifyTypes, splitTemplateConfig, templateConfigKeys, templateVariables } from './notificationChannelConfig'
 import type { ChannelType } from './notificationChannelConfig'
 import type { NotificationChannel, NotifyType } from '@/types'
 
@@ -32,6 +33,9 @@ export function NotificationChannels() {
   const [formName, setFormName] = useState('')
   const [formConfig, setFormConfig] = useState('')
   const [formTemplates, setFormTemplates] = useState<Record<NotifyType, string>>({ ...defaultTemplates })
+  const [barkChat, setBarkChat] = useState<{ enabled: boolean; title: string; savedTitle: unknown }>({
+    enabled: false, title: '', savedTitle: null,
+  })
   const [formNotifyTypes, setFormNotifyTypes] = useState<NotifyType[]>([])
   const [formEnabled, setFormEnabled] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -145,7 +149,8 @@ export function NotificationChannels() {
     } else {
       setFormConfig('')
     }
-    setFormTemplates({ ...defaultTemplates })
+    setFormTemplates(splitTemplateConfig(undefined, type === 'bark').templates)
+    setBarkChat({ enabled: type === 'bark', title: '', savedTitle: null })
     setFormNotifyTypes([...allNotifyTypes])
     setFormEnabled(true)
     setIsModalOpen(true)
@@ -171,7 +176,7 @@ export function NotificationChannels() {
     setEditingChannel(channel)
     setFormName(channel.name)
     // 历史异常原文保留在编辑器中供用户修复，禁止用示例配置覆盖。
-    const { templates, channelConfig } = splitTemplateConfig(channel.config)
+    const { templates, channelConfig, barkChatTitle } = splitTemplateConfig(channel.config, channel.type === 'bark')
     if (channel.config_error) {
       setFormConfig(channel.raw_config || '')
       addToast({ type: 'warning', message: channel.config_error })
@@ -181,6 +186,11 @@ export function NotificationChannels() {
       setFormConfig('{}')
     }
     setFormTemplates(templates)
+    const editableBarkTitle = typeof barkChatTitle === 'string' ? barkChatTitle : null
+    if (barkChatTitle != null && editableBarkTitle === null) {
+      addToast({ type: 'warning', message: '历史 Bark 聊天标题格式无效，请重新设置或保存为关闭状态' })
+    }
+    setBarkChat({ enabled: editableBarkTitle !== null, title: editableBarkTitle ?? '', savedTitle: barkChatTitle })
     setFormNotifyTypes(parseNotifyTypes(channel.config?.notify_types, allNotifyTypes))
     setFormEnabled(channel.enabled)
     setIsModalOpen(true)
@@ -230,8 +240,23 @@ export function NotificationChannels() {
           addToast({ type: 'error', message: `${definition.label}${validationError}` })
           return
         }
-        if (template.trim() && template !== defaultTemplates[definition.value]) {
+        const isBarkChat = selectedType === 'bark' && definition.value === 'chat'
+        if (template.trim() && (isBarkChat || template !== defaultTemplates[definition.value])) {
           config[templateConfigKeys[definition.value]] = template
+        }
+      }
+
+      if (selectedType === 'bark') {
+        // 专用控件是标题的唯一来源，原始 JSON 不能覆盖表单状态。
+        delete config[barkChatTitleTemplateKey]
+        const barkTitle = barkChat.enabled ? barkChat.title : null
+        const titleError = barkTitle === null ? null : getBarkChatTitleValidationError(barkTitle)
+        if (titleError) {
+          addToast({ type: 'error', message: `Bark 聊天标题模板无效：${titleError}` })
+          return
+        }
+        if (!editingChannel || barkTitle !== barkChat.savedTitle) {
+          config[barkChatTitleTemplateKey] = barkTitle
         }
       }
 
@@ -341,15 +366,25 @@ export function NotificationChannels() {
                     {getChannelConfigHint(selectedType)}
                   </p>
                 </div>
+                {selectedType === 'bark' && (
+                  <BarkChatSettings
+                    enabled={barkChat.enabled}
+                    titleTemplate={barkChat.title}
+                    onEnabledChange={(enabled) => setBarkChat((draft) => ({ ...draft, enabled }))}
+                    onTitleChange={(title) => setBarkChat((draft) => ({ ...draft, title }))}
+                  />
+                )}
                 <div className="border-t border-slate-200 dark:border-slate-700 pt-4 space-y-4">
                   <div>
                     <p className="input-label">通知正文模板</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      预填为系统默认正文；修改后才会保存为自定义模板，留空可恢复系统默认正文。支持英文占位符，例如 {'{{buyer_nick}}'}。
+                      留空使用系统默认正文。支持英文占位符，例如 {'{{buyer_nick}}'}。
                     </p>
                   </div>
                   {notifyTypeOptions.map((definition) => {
                     const typeOn = formNotifyTypes.includes(definition.value)
+                    const isBarkChat = selectedType === 'bark' && definition.value === 'chat'
+                    const barkChatPlaceholder = barkChat.enabled ? defaultBarkChatBodyTemplate : '留空沿用原聊天正文'
                     return (
                     <div key={definition.value}>
                       <div className="flex items-center justify-between gap-3">
@@ -376,6 +411,7 @@ export function NotificationChannels() {
                       </div>
                       <textarea
                         value={formTemplates[definition.value]}
+                        placeholder={isBarkChat ? barkChatPlaceholder : undefined}
                         onChange={(event) => setFormTemplates((templates) => ({
                           ...templates,
                           [definition.value]: event.target.value,

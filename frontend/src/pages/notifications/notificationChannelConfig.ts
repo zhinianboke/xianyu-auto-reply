@@ -112,6 +112,11 @@ export const templateConfigKeys: Record<NotifyType, string> = {
   monitor: 'monitor_template',
 }
 
+export const barkChatTitleTemplateKey = 'bark_chat_title_template'
+export const defaultBarkChatTitleTemplate = '{{account_remark}}-{{buyer_nick}}'
+export const defaultBarkChatBodyTemplate = '消息: {{message}}\n时间: {{time}}'
+const barkChatTitleVariables = ['account_remark', 'buyer_nick']
+
 export const templateVariables: Record<NotifyType, Array<{ name: string; label: string }>> = {
   chat: [
     { name: 'account', label: '闲鱼账号' },
@@ -246,25 +251,39 @@ export function parseNotifyTypes(raw: unknown, allowedTypes: NotifyType[]): Noti
 }
 
 export function getTemplateValidationError(template: string, templateType: NotifyType): string | null {
+  return getPlaceholderValidationError(template, templateVariables[templateType].map((variable) => variable.name))
+}
+
+export function getBarkChatTitleValidationError(template: string): string | null {
+  return getPlaceholderValidationError(template, barkChatTitleVariables)
+}
+
+function getPlaceholderValidationError(template: string, variables: readonly string[]): string | null {
   if (!template.trim()) return null
-  const placeholderPattern = /{{\s*([A-Za-z_][A-Za-z0-9_]*)\s*}}/g
+  // 与后端 Python 的 Unicode 空白规则保持一致。
+  const placeholderPattern = /\{\{[\p{White_Space}\u001c-\u001f]*([A-Za-z_][A-Za-z0-9_]*)[\p{White_Space}\u001c-\u001f]*\}\}/gu
   const placeholders = [...template.matchAll(placeholderPattern)]
   const remaining = template.replace(placeholderPattern, '')
   if (remaining.includes('{{') || remaining.includes('}}')) {
     return '占位符必须使用 {{variable}} 格式'
   }
-  const knownVariables = new Set(templateVariables[templateType].map((variable) => variable.name))
+  const knownVariables = new Set(variables)
   const unknownVariables = [...new Set(
     placeholders.map((match) => match[1]).filter((name) => !knownVariables.has(name)),
   )]
   return unknownVariables.length > 0 ? `不支持的占位符: ${unknownVariables.join(', ')}` : null
 }
 
-export function splitTemplateConfig(config?: Record<string, unknown>) {
-  const templates: Record<NotifyType, string> = { ...defaultTemplates }
+export function splitTemplateConfig(config?: Record<string, unknown>, isBark = false) {
+  const templates: Record<NotifyType, string> = { ...defaultTemplates, ...(isBark ? { chat: '' } : {}) }
   const channelConfig: Record<string, unknown> = {}
+  let barkChatTitle: unknown = null
   for (const [key, value] of Object.entries(config || {})) {
     if (key === 'notify_types') continue
+    if (isBark && key === barkChatTitleTemplateKey) {
+      barkChatTitle = value
+      continue
+    }
     const templateType = (Object.keys(templateConfigKeys) as NotifyType[])
       .find((type) => templateConfigKeys[type] === key)
     if (templateType) {
@@ -273,5 +292,5 @@ export function splitTemplateConfig(config?: Record<string, unknown>) {
       channelConfig[key] = value
     }
   }
-  return { templates, channelConfig }
+  return { templates, channelConfig, barkChatTitle }
 }

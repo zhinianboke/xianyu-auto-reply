@@ -19,8 +19,13 @@ from .push_message_parser import PushMessageParser
 
 REQUEST_TIMEOUT = 20
 HEARTBEAT_INTERVAL = 15
-# Token/注册状态失效时，服务器返回无 body 的 400 响应。
-TOKEN_INVALID_LWP_CODES = (400,)
+SUCCESS_LWP_CODES = (200, "200")
+# Token/注册状态失效时，服务器返回没有业务原因的 400 响应。
+TOKEN_INVALID_LWP_CODES = (400, "400")
+
+
+class ImConnectionClosed(ConnectionError):
+    """等待请求响应时，承载该请求的 IM 连接已关闭。"""
 
 
 class ImRequestRejected(Exception):
@@ -69,7 +74,7 @@ class ImTransportMixin:
             f"【{self.account_id}】注册响应: code={reg_code}, "
             f"body={json.dumps(reg_response.get('body', {}), ensure_ascii=False)[:200]}"
         )
-        if reg_code != 200:
+        if reg_code not in SUCCESS_LWP_CODES:
             logger.warning(f"【{self.account_id}】注册返回非200: {reg_code}")
             raise ImRequestRejected(f"IM注册返回非200: {reg_code}", reg_code)
 
@@ -118,7 +123,7 @@ class ImTransportMixin:
             响应消息字典
         """
         if not self._ws or self._ws.closed:
-            raise Exception("WebSocket未连接")
+            raise ImConnectionClosed("WebSocket未连接")
 
         loop = asyncio.get_event_loop()
         future: asyncio.Future = loop.create_future()
@@ -133,15 +138,15 @@ class ImTransportMixin:
         finally:
             self._pending.pop(mid, None)
 
-    async def _reconnect_with_new_token(self, seen_generation: int) -> bool:
+    async def _reconnect_with_new_token(self, seen_generation: int, *, reuse_only: bool = False) -> bool:
         """Token/连接失效时：标记 Token 缓存过期 → 断开 → 用新 Token 重新连接并注册
 
         Token 只在建连的 /reg 头里使用一次，因此换 Token 必须重建连接才生效。
-        `_mark_cached_token_expired` 会把 xy_token_cache 的到期时间置为过去，
-        使 `_get_im_token` 缓存未命中、必然重新调 API 取一个全新 Token。
+        条件作废旧 Token；若其他请求已经替换缓存，则重连时复用其新凭据。
 
         Args:
             seen_generation: 调用方发起请求时记录的连接代次，用于并发去重
+            reuse_only: 仅等待并复用已由其他请求重建的连接，不主动刷新 Token
         Returns:
             是否已具备可用连接（已由其它请求完成重连时也返回 True）
         """
@@ -153,19 +158,32 @@ class ImTransportMixin:
             if self._conn_generation != seen_generation:
                 logger.info(f"【{self.account_id}】IM 连接已被其它请求重建，直接复用")
                 return self.is_connected
+            if reuse_only:
+                return False
 
             logger.warning(
                 f"【{self.account_id}】IM 请求被拒(code=400)，判定 Token/连接失效，"
                 f"标记 Token 缓存过期并重连"
             )
+            rejected_credentials = (self.token, self.device_id)
             try:
-                await self._mark_cached_token_expired()
-            except Exception as e:
-                logger.warning(f"【{self.account_id}】标记 Token 缓存过期失败（继续重连）: {e}")
+                invalidated = await self._mark_cached_token_expired()
+            except Exception:
+                logger.exception("【{}】标记 Token 缓存过期异常，停止重连", self.account_id)
+                invalidated = False
+            if not invalidated:
+                await self.disconnect()
+                return False
 
             self.token = ""
             await self.disconnect()
-            ok = await self.connect()
+            if not self.reconnect_enabled:
+                return False
+            ok = await self.connect(rejected_credentials=rejected_credentials)
+            if not self.reconnect_enabled:
+                await self.disconnect()
+                return False
+            ok = ok and self.is_connected
             if ok:
                 self._conn_generation += 1
                 logger.info(f"【{self.account_id}】IM 已用新 Token 重连成功")
@@ -182,9 +200,8 @@ class ImTransportMixin:
     ) -> dict:
         """发送 LWP 请求；遇到 code=400（Token/连接失效）时刷新 Token 重连
 
-        除自身收到 code=400 外，还处理「并发请求已把连接重连」的情况：本次请求可能
-        被那次 disconnect() 以「连接已断开」中断（非 ImRequestRejected），此时按同样的
-        连接失效语义处理，避免把一次自愈重连暴露成对用户的报错。
+        只有明确的 Token 拒绝才主动重连；被断连中断的请求可等待并复用其他请求的新连接。
+        超时和业务拒绝不因连接代次变化而重放。
 
         Args:
             build_msg: 无参回调，返回 (mid, msg)。重试时会重新调用以生成新的 mid
@@ -202,17 +219,13 @@ class ImTransportMixin:
         mid, msg = build_msg()
         try:
             return await self._send_and_wait(mid, msg, timeout=timeout)
-        except Exception as e:
+        except (ImRequestRejected, ImConnectionClosed) as e:
             is_token_400 = (
                 isinstance(e, ImRequestRejected) and e.code in TOKEN_INVALID_LWP_CODES
             )
-            # 本次请求期间代次已变 → 有并发请求完成了重连，当前失败极可能是被那次断连中断
-            concurrent_reconnected = self._conn_generation != seen_generation
-            if not is_token_400 and not concurrent_reconnected:
+            if not is_token_400 and not isinstance(e, ImConnectionClosed):
                 raise
-            # is_token_400 → 由本请求触发重连；concurrent_reconnected → _reconnect 内部发现
-            # 代次已变会直接复用新连接、不再重复断连
-            if not await self._reconnect_with_new_token(seen_generation):
+            if not await self._reconnect_with_new_token(seen_generation, reuse_only=not is_token_400):
                 raise
             if not retry_after_reconnect:
                 code = e.code if isinstance(e, ImRequestRejected) else None
@@ -256,7 +269,7 @@ class ImTransportMixin:
                 self._registered = False
                 for future in list(self._pending.values()):
                     if not future.done():
-                        future.set_exception(Exception("连接已断开"))
+                        future.set_exception(ImConnectionClosed("连接已断开"))
                 if self.on_disconnect is not None:
                     try:
                         await self.on_disconnect()
@@ -305,25 +318,25 @@ class ImTransportMixin:
             pass
 
         # 匹配等待中的请求
-        # 注意：IM数据响应通常没有code字段，匹配到mid就直接resolve
+        # 兼容无 code 的旧数据响应和有 reason 的业务拒绝；普通 body 不能覆盖显式错误码。
         if mid in self._pending:
             future = self._pending[mid]
             if not future.done():
                 code = message.get("code", 200)
                 body = message.get("body", {})
-                # 记录错误响应的完整内容
-                if isinstance(body, dict) and "reason" in body:
+                has_business_error = isinstance(body, dict) and bool(body.get("reason"))
+                if has_business_error:
                     logger.warning(
                         f"【{self.account_id}】IM请求响应含错误, "
                         f"code={code}, body={json.dumps(body, ensure_ascii=False)[:300]}"
                     )
-                if code == 200 or "body" in message:
+                if code in SUCCESS_LWP_CODES or has_business_error:
                     future.set_result(message)
                 else:
+                    logger.warning("【{}】IM 请求失败：code={}", self.account_id, code)
                     future.set_exception(
                         ImRequestRejected(
-                            f"请求失败: code={code}, "
-                            f"msg={json.dumps(message, ensure_ascii=False)[:200]}",
+                            "闲鱼 IM 请求未成功，请稍后重试",
                             code,
                         )
                     )

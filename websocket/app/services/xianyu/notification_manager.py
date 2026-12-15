@@ -19,7 +19,7 @@ from common.utils.notification_utils import parse_notification_config
 from common.utils.notification_dispatch import dispatch_notification
 from common.services.token_api_mode import TOKEN_API_NAMES
 from common.utils.text_utils import safe_str
-from common.utils.notification_template import render_notification_template
+from common.utils.time_utils import get_beijing_now_naive
 
 
 class NotificationManager:
@@ -95,13 +95,14 @@ class NotificationManager:
 
             # 构建通知内容（与旧框架保持一致）
             account_desc = f"{self.cookie_id}({remark})" if remark else self.cookie_id
+            notification_time = get_beijing_now_naive().strftime('%Y-%m-%d %H:%M:%S')
             notification_msg = f"🚨 接收消息通知\n\n" \
                              f"闲鱼账号: {account_desc}\n" \
                              f"买家: {send_user_name} (ID: {send_user_id})\n" \
                              f"商品ID: {item_id or '未知'}\n" \
                              f"聊天ID: {chat_id or '未知'}\n" \
                              f"消息内容: {send_message}\n" \
-                             f"时间: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+                             f"时间: {notification_time}\n\n"
 
             # 发送通知到各渠道
             notification_sent = await self._send_to_channels(
@@ -112,12 +113,13 @@ class NotificationManager:
                     "account": account_desc,
                     "account_id": self.cookie_id,
                     "account_remark": remark or "未知",
+                    "_account_remark_raw": remark,
                     "buyer_nick": send_user_name or "未知",
                     "buyer_id": send_user_id or "未知",
                     "message": send_message or "",
                     "item_id": item_id or "未知",
                     "chat_id": chat_id or "未知",
-                    "time": time.strftime('%Y-%m-%d %H:%M:%S'),
+                    "time": notification_time,
                 },
             )
 
@@ -401,15 +403,9 @@ class NotificationManager:
             try:
                 config_data = parse_notification_config(channel_config)
                 logger.info(f"📱 解析后配置: {config_data}")
-                channel_message = render_notification_template(
-                    config_data,
-                    template_type,
-                    template_context or {},
-                    message,
-                ) if template_type else message
-
                 success = await dispatch_notification(
-                    channel_type, config_data, channel_message, attachment_path
+                    channel_type, config_data, message, attachment_path,
+                    notification_type=template_type, template_context=template_context,
                 )
                 notification_sent = notification_sent or success
 

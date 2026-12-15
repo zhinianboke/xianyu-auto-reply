@@ -98,25 +98,25 @@ async def refresh_token(
     """刷新访问令牌"""
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
-        return LoginResponse(success=False, message="未提供刷新令牌")
+        return LoginResponse(success=False, code=401, message="未提供刷新令牌")
 
     refresh_token = auth_header.split(" ", 1)[1]
     try:
         payload = decode_token(refresh_token)
     except ValueError:
-        return LoginResponse(success=False, message="刷新令牌无效")
+        return LoginResponse(success=False, code=401, message="刷新令牌无效")
 
     # 验证是否为refresh token
     if payload.get("type") != "refresh":
-        return LoginResponse(success=False, message="令牌类型错误")
+        return LoginResponse(success=False, code=401, message="令牌类型错误")
 
     try:
         user = await load_login_session_user(session, payload, lock=True)
     except ValueError as exc:
-        return LoginResponse(success=False, message=str(exc))
+        return LoginResponse(success=False, code=401, message=str(exc))
     if user.status != UserStatus.ACTIVE:
         message = await get_self_unblock_message(session, user)
-        return LoginResponse(success=False, message=message or "用户不存在或已被禁用")
+        return LoginResponse(success=False, code=403, message=message or "用户不存在或已被禁用")
 
     # 生成新的access token和refresh token
     return LoginResponse(

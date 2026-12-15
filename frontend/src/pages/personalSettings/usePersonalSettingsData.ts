@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { getUserSetting, updateUserSetting, createCardSecretKey, changePassword, getDockCode, resetDockCode, getSecretKey, resetSecretKey, getSystemSettings, getCurrentUserProfile } from '@/api/settings'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 // 余额设置的 key
 const BALANCE_KEY = 'balance'
@@ -25,6 +26,8 @@ export function usePersonalSettingsData() {
   const [showRecharge, setShowRecharge] = useState(false)
   const [expireAt, setExpireAt] = useState<string | null>(null)
   const [renewPrice, setRenewPrice] = useState('')
+  const [withdrawFeeRate, setWithdrawFeeRate] = useState<string | null>(null)
+  const [withdrawFeeError, setWithdrawFeeError] = useState('')
   const [showRenew, setShowRenew] = useState(false)
   const [showFundFlowModal, setShowFundFlowModal] = useState(false)
   const [paymentQrcode, setPaymentQrcode] = useState('')
@@ -66,6 +69,8 @@ export function usePersonalSettingsData() {
     if (!_hasHydrated || !isAuthenticated || !token) return
     try {
       setLoading(true)
+      setWithdrawFeeRate(null)
+      setWithdrawFeeError('')
       const result = await getUserSetting(BALANCE_KEY)
       if (result.success && result.value !== undefined) {
         setBalance(result.value)
@@ -106,17 +111,26 @@ export function usePersonalSettingsData() {
       } catch {
         // 到期日加载失败不阻断其他设置展示
       }
-      // 加载续期单价（普通用户可读）
+      // 复用系统配置请求，读取续期单价和仅用于展示的提现手续费。
       try {
         const sysResult = await getSystemSettings()
         if (sysResult.success && sysResult.data) {
           setRenewPrice(String(sysResult.data[RENEW_MONTH_PRICE_KEY] ?? ''))
+          const feeRate = sysResult.data['withdraw.fee_rate']
+          if (typeof feeRate === 'string') {
+            setWithdrawFeeRate(feeRate.trim())
+          } else {
+            setWithdrawFeeError('未能读取提现手续费，请刷新后重试')
+          }
+        } else {
+          setWithdrawFeeError('未能读取提现手续费，请刷新后重试')
         }
-      } catch {
-        // 续期单价加载失败不阻断其他设置展示
+      } catch (error) {
+        setWithdrawFeeError(getApiErrorMessage(error, '未能读取提现手续费，请刷新后重试'))
       }
     } catch {
       setBalance('0.00')
+      setWithdrawFeeError('未能读取提现手续费，请刷新后重试')
     } finally {
       setLoading(false)
     }
@@ -339,6 +353,8 @@ export function usePersonalSettingsData() {
     setBalance,
     expireAt,
     renewPrice,
+    withdrawFeeRate,
+    withdrawFeeError,
     showRenew,
     setShowRenew,
     showFundFlowModal,

@@ -43,6 +43,11 @@ class SiteMessageDispatchService:
         """接收统一数据库会话，不创建额外连接池。"""
         self.session = session
 
+    @staticmethod
+    def _recipient(user) -> dict:
+        """序列化候选用户，分页和全部选择共用字符串主键以保留整数精度。"""
+        return {"id": str(user.id), "username": user.username, "email": user.email}
+
     async def list_recipients(self, page: int, page_size: int, keyword: str) -> ApiResponse:
         """按用户名或邮箱字面包含搜索接收用户，仅返回选择弹窗需要的字段。"""
         filters = [site_message_recipient_condition()]
@@ -54,8 +59,21 @@ class SiteMessageDispatchService:
             list_options=[load_only(User.id, User.username, User.email)], page=page, page_size=page_size,
         )
         return ApiResponse(success=True, message="接收用户查询成功", data={
-            "items": [{"id": str(user.id), "username": user.username, "email": user.email} for user in rows],
+            "items": [self._recipient(user) for user in rows],
             "total": total, "page": page, "page_size": page_size,
+        })
+
+    async def all_recipients(self) -> ApiResponse:
+        """读取全部可接收用户的一致快照；超出既有发送上限时明确失败，不返回截断列表。"""
+        rows = (await self.session.execute(select(User.id, User.username, User.email).where(
+            site_message_recipient_condition(),
+        ).order_by(User.id.desc()).limit(MAX_SITE_MESSAGE_DELIVERIES + 1))).all()
+        if len(rows) > MAX_SITE_MESSAGE_DELIVERIES:
+            return ApiResponse(success=False, code=40001,
+                               message="可接收用户超过10000位，请通过查询和跨页勾选分批发送")
+        return ApiResponse(success=True, message="全部接收用户查询成功", data={
+            "items": [self._recipient(user) for user in rows],
+            "total": len(rows),
         })
 
     async def _get_receipt(self, batch_id: str, sender_id: int) -> SiteMessageBatch | None:

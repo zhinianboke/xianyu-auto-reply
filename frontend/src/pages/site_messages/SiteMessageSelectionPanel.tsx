@@ -1,6 +1,6 @@
 /** 批量站内信左右两侧共用的分页、多选与已选复核面板。 */
 import { useId, useState, type FormEvent } from 'react'
-import { Search } from 'lucide-react'
+import { Loader2, Search } from 'lucide-react'
 import type { SiteMessageSelectionPage } from '@/api/siteMessageDispatch'
 import { Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
@@ -23,11 +23,12 @@ interface Props<T> {
   setSelected: (next: ReadonlyMap<string, string>) => void
   describe: (item: T) => { name: string; hint?: string | null }
   disabled: boolean
+  selectAll?: { loading: boolean; onSelect: () => void }
 }
 
 /** 保留跨页和跨查询的勾选，条件仅在点击查询或回车后应用。 */
 export function SiteMessageSelectionPanel<T extends { id: string }>({
-  title, placeholder, query, selected, setSelected, describe, disabled,
+  title, placeholder, query, selected, setSelected, describe, disabled, selectAll,
 }: Props<T>) {
   const heading = useId()
   const [draft, setDraft] = useState('')
@@ -73,6 +74,13 @@ export function SiteMessageSelectionPanel<T extends { id: string }>({
             </li>)}
           </ul>
         )}
+        {selectAll && <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn-ios-secondary btn-sm" disabled={selectionDisabled} onClick={selectAll.onSelect}>
+            {selectAll.loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {selectAll.loading ? '正在选择全部用户…' : '选择全部用户'}
+          </button>
+          <span className="text-xs text-slate-500 dark:text-slate-400">不限当前页和查询条件</span>
+        </div>}
         <form onSubmit={submit} className="flex flex-wrap items-end gap-4">
           <input type="search" aria-label={`${title}关键字`} placeholder={placeholder} maxLength={200}
             value={draft} onChange={(event) => setDraft(event.target.value)} disabled={disabled} className="input-ios min-w-0 flex-1 basis-40" />
@@ -89,7 +97,7 @@ export function SiteMessageSelectionPanel<T extends { id: string }>({
             onChange={(event) => toggle(items, event.target.checked)} className="h-4 w-4 accent-[rgb(var(--color-primary))]" />
           全选本页
         </label>
-        <ul aria-label={`${title}列表`} aria-busy={loading} className="min-h-0 flex-1 overflow-y-auto border-t border-slate-100 dark:border-slate-700">
+        <ul aria-label={`${title}列表`} aria-busy={loading || selectAll?.loading} className="min-h-0 flex-1 overflow-y-auto border-t border-slate-100 dark:border-slate-700">
           {items.map((item) => {
             const { name, hint } = describe(item)
             return <li key={item.id} className="border-b border-slate-100 last:border-none dark:border-slate-700">
@@ -112,8 +120,8 @@ export function SiteMessageSelectionPanel<T extends { id: string }>({
             {query.filters ? `没有找到符合条件的${title}` : `暂无${title}`}
           </li>}
         </ul>
-        {loading && <div role="status" className="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-slate-900/80">
-          <Loading size="sm" text={`加载${title}中…`} />
+        {(loading || selectAll?.loading) && <div role="status" className="absolute inset-0 flex items-center justify-center bg-white/80 dark:bg-slate-900/80">
+          <Loading size="sm" text={selectAll?.loading ? '正在选择全部用户…' : `加载${title}中…`} />
         </div>}
       </div>
       <Pager page={query.page} pageSize={query.pageSize} total={query.data?.total ?? 0} loading={selectionDisabled || Boolean(query.error)}

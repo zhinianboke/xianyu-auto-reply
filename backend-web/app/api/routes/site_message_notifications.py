@@ -77,6 +77,12 @@ async def list_recipients(
     return await SiteMessageDispatchService(db).list_recipients(page, page_size, keyword)
 
 
+@router.get("/admin/site-message-notifications/recipients/all", response_model=ApiResponse)
+async def all_recipients(current_user: Admin, db: Database) -> ApiResponse:
+    """仅管理员可跨页选择全部未删除用户；不应用分页或关键字，不执行投递。"""
+    return await SiteMessageDispatchService(db).all_recipients()
+
+
 @router.post("/admin/site-message-notifications/batch", response_model=ApiResponse)
 async def send_site_message_batch(data: SiteMessageBatchRequest, current_user: Admin, db: Database) -> ApiResponse:
     """管理员将勾选的每个模板投递给每个选中的用户，整批成功或不写入。"""

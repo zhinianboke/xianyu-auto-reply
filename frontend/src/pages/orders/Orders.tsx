@@ -1,14 +1,15 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { ShoppingCart, RefreshCw, Search, Trash2, Eye, X, Send, Loader2, Settings, Filter, Ban } from 'lucide-react'
-import { fetchXianyuOrders, getOrders, deleteOrder, batchDeleteOrders, getOrderDetail, manualDelivery, type OrderDetail, type OrderFilterParams } from '@/api/orders'
+import { getOrders, deleteOrder, batchDeleteOrders, getOrderDetail, manualDelivery, type OrderDetail, type OrderFilterParams } from '@/api/orders'
 import { getAccountDetails } from '@/api/accounts'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
-import { PageLoading } from '@/components/common/Loading'
+import { Loading, PageLoading } from '@/components/common/Loading'
 import { Select } from '@/components/common/Select'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { BlacklistLevelModal } from './BlacklistLevelModal'
+import { useOrderFullSync } from './useOrderFullSync'
 import type { Order, Account } from '@/types'
 
 // 列配置类型
@@ -79,7 +80,6 @@ export function Orders() {
   const [total, setTotal] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
   const [ordersLoading, setOrdersLoading] = useState(false)
-  const [fetchingXianyuOrders, setFetchingXianyuOrders] = useState(false)
   
   // 筛选状态
   const [filters, setFilters] = useState<OrderFilterParams>({
@@ -148,6 +148,8 @@ export function Orders() {
       setLoading(false)
     }
   }
+
+  const fullSync = useOrderFullSync(() => void loadOrders(1, pageSize, filters))
 
   // 每页条数切换
   const handlePageSizeChange = (newPageSize: number) => {
@@ -284,37 +286,6 @@ export function Orders() {
     }
   }
 
-  const handleFetchXianyuOrders = async () => {
-    // 未选择账号时给出提示，不再默认禁用按钮
-    if (!selectedAccount) {
-      addToast({ type: 'warning', message: '请先选择账号' })
-      return
-    }
-    setFetchingXianyuOrders(true)
-    try {
-      const result = await fetchXianyuOrders(selectedAccount || undefined)
-      if (result.success) {
-        const syncData = result.data
-        addToast({
-          type: 'success',
-          message: result.message || `同步完成：获取${syncData?.total_fetched || 0}条，新增${syncData?.new_inserted || 0}条，更新${syncData?.updated || 0}条`,
-        })
-        if (syncData?.errors?.length) {
-          addToast({ type: 'error', message: `部分账号同步失败：${syncData.errors.slice(0, 2).join('；')}` })
-        }
-        loadOrders(1, pageSize, filters)
-      } else {
-        addToast({ type: 'error', message: result.message || '获取闲鱼订单失败' })
-      }
-    } catch (error: unknown) {
-      const axiosError = error as { response?: { data?: { detail?: string } } }
-      const errorMessage = axiosError.response?.data?.detail || '获取闲鱼订单失败'
-      addToast({ type: 'error', message: errorMessage })
-    } finally {
-      setFetchingXianyuOrders(false)
-    }
-  }
-
   // 勾选操作
   const toggleSelectOrder = (id: string) => {
     setSelectedOrderIds(prev => {
@@ -369,14 +340,13 @@ export function Orders() {
           <p className="page-description">查看和管理所有订单信息</p>
         </div>
         <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
-          <button onClick={handleFetchXianyuOrders} disabled={fetchingXianyuOrders} className="btn-ios-primary w-full sm:w-auto" title="只能获取近3个月内的订单">
-            {fetchingXianyuOrders ? (
+          <button onClick={() => void fullSync.start(selectedAccount)} disabled={fullSync.syncing} className="btn-ios-primary w-full sm:w-auto" title="全量补齐近3个月可获取的闲鱼订单">
+            {fullSync.syncing ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <ShoppingCart className="w-4 h-4" />
             )}
-            获取闲鱼订单
-            <span className="text-xs opacity-70">（近3个月）</span>
+            全量补单（近3个月）
           </button>
           <button onClick={() => loadOrders(currentPage)} disabled={ordersLoading} className="btn-ios-secondary w-full sm:w-auto">
             {ordersLoading ? (
@@ -388,6 +358,16 @@ export function Orders() {
           </button>
         </div>
       </div>
+
+      {fullSync.syncing && (
+        <div role="status">
+          <Loading fullScreen text={fullSync.progress?.total_pages
+            ? `正在全量同步：已扫描 ${fullSync.progress.pages_completed} / ${fullSync.progress.total_pages} 页`
+            : fullSync.progress?.state === 'queued'
+              ? '等待全量订单同步启动'
+              : '正在全量同步：等待闲鱼返回订单页数'} />
+        </div>
+      )}
 
       {/* Orders List：筛选 + 表格 + 分页合卡，参照账号管理布局 */}
       <motion.div

@@ -22,11 +22,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
 from common.db.account_query_conditions import order_has_account
+from common.db.error_messages import get_public_database_error_message
 from common.models.xy_order import XYOrder
 from common.models.xy_catalog_item import XYCatalogItem
 from common.models.auto_reply_message_log import XYAutoReplyMessageLog
 from common.services.order_delivery_result import attach_delivery_result
+from common.services.order_sync_lock import OrderSyncLockError, run_with_order_sync_lock
+from common.services.order_sync_result import OrderSyncAccount, OrderSyncResult
 from common.utils.date_filters import date_range_conditions
+from common.utils.rate_limit_message import normalize_rate_limit_message
 
 
 # 复用的 goofish API 连接池（TCPConnector）
@@ -850,6 +854,7 @@ class OrderService:
         '退款关闭': 'cancelled',
     }
     _XIANYU_ORDER_PAGE_SIZE = 30
+    _MAX_ORDER_PAGES_BEYOND_TOTAL = 3
 
     async def fetch_xianyu_orders(
         self,
@@ -857,13 +862,12 @@ class OrderService:
         query_code: str = "ALL",
         max_pages: int | None = None,
         force_full_scan: bool = False,
+        *,
+        progress: OrderSyncResult | None = None,
     ) -> dict:
         """获取闲鱼卖家已售订单并同步到数据库（账号级加锁入口）
 
-        通过 Redis 账号级互斥锁，保证同一账号同一时刻只有一个同步流程在
-        拉取+落库，避免「定时获取闲鱼订单(ALL)」与「获取待发货订单(NOT_SHIP)」
-        两个任务并发 upsert 同一订单。Redis 不可用时降级为无锁执行，
-        由 xy_orders 的 (account_id, order_no) 唯一约束做最终兜底。
+        通过可续期的 Redis 账号级互斥锁串行执行手动补单、增量和待发货同步。
 
         Args:
             account: XYAccount 对象，需要 cookie / account_id / owner_id
@@ -871,42 +875,37 @@ class OrderService:
             max_pages: 最大拉取页数；None 表示按 totalCount 翻页直到结束，
                        传入正整数则最多只拉该页数（如待发货任务只拉 1 页）
             force_full_scan: True 时完整扫描 totalCount 对应页数，不因页内订单已存在或 nextPage 异常提前结束
+            progress: 可选的进度对象，供全量任务读取过程和积累结果
 
         Returns:
             { total_fetched, new_inserted, updated, failed, errors }
         """
-        from common.db.redis_client import distributed_lock
-
         account_id = account.account_id
-        lock_name = f"order_sync:{account_id}"
+        progress = progress if progress is not None else OrderSyncResult()
         try:
-            async with distributed_lock(
-                lock_name, expire=180, blocking=True, timeout=8
-            ) as lock:
-                if not lock.is_locked:
-                    logger.info(
-                        f"获取闲鱼订单: 账号 {account_id} 同步锁被占用，"
-                        f"跳过本次（避免与其他同步任务并发）"
-                    )
-                    return {
-                        'total_fetched': 0,
-                        'new_inserted': 0,
-                        'updated': 0,
-                        'failed': 0,
-                        'errors': ['账号同步锁被占用，已跳过'],
-                    }
-                return await self._fetch_xianyu_orders_impl(
-                    account, query_code, max_pages, force_full_scan
-                )
-        except Exception as e:
-            # Redis 不可用等异常时降级为无锁执行，靠唯一约束兜底防止重复插入
-            logger.warning(
-                f"获取闲鱼订单: 账号 {account_id} 获取同步锁异常，"
-                f"降级无锁执行（依赖唯一约束兜底）: {e}"
+            await run_with_order_sync_lock(
+                account_id,
+                lambda: self._fetch_xianyu_orders_impl(
+                    account, query_code, max_pages, force_full_scan, progress,
+                ),
             )
-            return await self._fetch_xianyu_orders_impl(
-                account, query_code, max_pages, force_full_scan
-            )
+        except OrderSyncLockError as exc:
+            if exc.lease_lost:
+                logger.exception("获取闲鱼订单停止，账号租约已失效：账号 {}", account_id)
+            else:
+                logger.warning("获取闲鱼订单停止：账号 {}，{}", account_id, exc)
+            progress.errors.append(str(exc))
+            if exc.lease_lost:
+                await self.session.rollback()
+        except Exception as exc:
+            logger.exception("获取闲鱼订单异常：账号 {}", account_id)
+            progress.errors.append(get_public_database_error_message(exc) or "订单同步异常，请稍后重试")
+            try:
+                await self.session.rollback()
+            except Exception:
+                logger.exception("回滚闲鱼订单同步事务失败：账号 {}", account_id)
+                raise
+        return progress.as_dict()
 
     async def _fetch_xianyu_orders_impl(
         self,
@@ -914,7 +913,8 @@ class OrderService:
         query_code: str = "ALL",
         max_pages: int | None = None,
         force_full_scan: bool = False,
-    ) -> dict:
+        progress: OrderSyncResult | None = None,
+    ) -> None:
         """获取闲鱼卖家已售订单并同步到数据库（实际实现，调用方需已持有账号锁）
         
         Args:
@@ -923,117 +923,84 @@ class OrderService:
             max_pages: 最大拉取页数；None 表示按 totalCount 翻页直到结束，
                        传入正整数则最多只拉该页数（如待发货任务只拉 1 页）
             force_full_scan: True 时跳过“整页已存在”早停，并按 totalCount 扫描所有页
+            progress: 同步进度与累计结果
             
         Returns:
-            { total_fetched, new_inserted, updated, failed, errors }
+            None，结果写入 progress。
         """
-        import asyncio
-        
-        cookies_str = account.cookie
-        total_fetched = 0
-        new_inserted = 0
-        updated = 0
-        failed = 0
-        errors = []
-        try:
-            first_page_data = await self._fetch_sold_orders_page(
-                cookies_str, 1, account_id=account.account_id, query_code=query_code
-            )
-        except Exception as e:
-            errors.append(f"第1页请求失败: {str(e)}")
-            logger.error(f"获取闲鱼订单第1页失败: {e}")
-            return {
-                'total_fetched': total_fetched,
-                'new_inserted': new_inserted,
-                'updated': updated,
-                'failed': failed,
-                'errors': errors,
-            }
+        progress = progress if progress is not None else OrderSyncResult()
+        account_id, owner_id, cookies_str = account.account_id, account.owner_id, account.cookie
+        # 保存落库所需标识，避免订单事务回滚后读取已过期的 ORM 账号对象。
+        account_snapshot = OrderSyncAccount(account_id, owner_id, cookies_str)
+        page = total_pages = 1
+        total_count = 0
+        reported_pages = 1
+        page_limit = max_pages if max_pages is not None and max_pages > 0 else None
+        scanned_order_nos: set[str] = set()
+        while page <= total_pages:
+            try:
+                page_data = await self._fetch_sold_orders_page(
+                    cookies_str, page, account_id=account_id, query_code=query_code
+                )
+            except Exception as exc:
+                message = get_public_database_error_message(exc) or "获取闲鱼订单请求失败"
+                progress.errors.append(f"第{page}页：{message}")
+                logger.exception("获取闲鱼订单第{}页失败：账号 {}", page, account_id)
+                break
 
-        if not first_page_data:
-            errors.append("第1页返回空数据")
-            return {
-                'total_fetched': total_fetched,
-                'new_inserted': new_inserted,
-                'updated': updated,
-                'failed': failed,
-                'errors': errors,
-            }
-
-        if first_page_data.get('cookies_str') and first_page_data['cookies_str'] != cookies_str:
-            cookies_str = first_page_data['cookies_str']
-            logger.info("获取闲鱼订单: Cookie已通过Set-Cookie刷新，后续页使用最新Cookie")
-
-        if first_page_data.get('error'):
-            errors.append(first_page_data['error'])
-            return {
-                'total_fetched': total_fetched,
-                'new_inserted': new_inserted,
-                'updated': updated,
-                'failed': failed,
-                'errors': errors,
-            }
-
-        total_count = first_page_data.get('total_count', 0)
-        total_pages = max(1, (total_count + self._XIANYU_ORDER_PAGE_SIZE - 1) // self._XIANYU_ORDER_PAGE_SIZE)
-        # max_pages 限制最大拉取页数（如待发货任务只拉首页）
-        if max_pages is not None and max_pages > 0:
-            total_pages = min(total_pages, max_pages)
-        logger.info(
-            f"获取闲鱼订单: 账号 {account.account_id} 查询类型{query_code} "
-            f"总数{total_count}, 预计共{total_pages}页"
-        )
-
-        for page in range(1, total_pages + 1):
-            if page == 1:
-                page_data = first_page_data
-            else:
-                try:
-                    page_data = await self._fetch_sold_orders_page(
-                        cookies_str, page, account_id=account.account_id, query_code=query_code
-                    )
-                except Exception as e:
-                    errors.append(f"第{page}页请求失败: {str(e)}")
-                    logger.error(f"获取闲鱼订单第{page}页失败: {e}")
-                    break
-
-                if not page_data:
-                    errors.append(f"第{page}页返回空数据")
-                    break
-
-                if page_data.get('cookies_str') and page_data['cookies_str'] != cookies_str:
-                    cookies_str = page_data['cookies_str']
-                    logger.info("获取闲鱼订单: Cookie已通过Set-Cookie刷新，后续页使用最新Cookie")
-
-                if page_data.get('error'):
-                    errors.append(page_data['error'])
-                    break
-
+            if not page_data:
+                progress.errors.append(f"第{page}页返回空数据")
+                break
+            if page_data.get('error'):
+                error = page_data['error']
+                progress.errors.append(get_public_database_error_message(error)
+                                       or normalize_rate_limit_message(error) or "获取闲鱼订单失败")
+                break
+            if page_data.get('cookies_str') and page_data['cookies_str'] != cookies_str:
+                cookies_str = page_data['cookies_str']
+                logger.info("获取闲鱼订单: Cookie已通过Set-Cookie刷新，后续页使用最新Cookie")
             items = page_data.get('items', [])
             next_page = page_data.get('next_page', False)
+            if page == 1 or force_full_scan:
+                total_count = max(total_count, page_data.get('total_count', 0))
+                page_size = self._XIANYU_ORDER_PAGE_SIZE
+                reported_pages = max(1, (total_count + page_size - 1) // page_size)
+                total_pages = max(total_pages, reported_pages)
+                if page_limit is not None:
+                    total_pages = min(total_pages, page_limit)
+                progress.total_pages = total_pages
+                if page == 1:
+                    logger.info("获取闲鱼订单：账号 {} 查询类型{}，总数{}，预计{}页", account_id, query_code, total_count, total_pages)
 
             if not items:
                 message = f"获取闲鱼订单: 第{page}/{total_pages}页无数据，结束获取"
                 logger.info(message)
-                if force_full_scan and total_count > (page - 1) * self._XIANYU_ORDER_PAGE_SIZE:
+                if force_full_scan and (page > 1 or total_count > 0 or next_page):
                     error = f"第{page}/{total_pages}页无数据，全量同步未完成"
-                    errors.append(error)
+                    progress.errors.append(error)
                     logger.warning(f"获取闲鱼订单: {error}")
+                else:
+                    progress.pages_completed = page
                 break
 
             parsed_items = []
             unique_order_nos = []
             seen_order_nos = set()
+            page_new_order_nos: set[str] = set()
             page_parse_failed = 0
 
             for item in items:
                 parsed = self._parse_sold_order_item(item)
                 if not parsed or not parsed.get('order_no'):
-                    failed += 1
+                    progress.failed += 1
                     page_parse_failed += 1
                     continue
-                parsed_items.append(parsed)
                 order_no = parsed['order_no']
+                if force_full_scan:
+                    if order_no in scanned_order_nos or order_no in page_new_order_nos:
+                        continue
+                    page_new_order_nos.add(order_no)
+                parsed_items.append(parsed)
                 if order_no not in seen_order_nos:
                     seen_order_nos.add(order_no)
                     unique_order_nos.append(order_no)
@@ -1041,7 +1008,7 @@ class OrderService:
             existing_orders_map = {}
             if unique_order_nos:
                 existing_stmt = select(XYOrder).where(
-                    XYOrder.account_id == account.account_id,
+                    XYOrder.account_id == account_id,
                     XYOrder.order_no.in_(unique_order_nos)
                 )
                 existing_result = await self.session.execute(existing_stmt)
@@ -1071,23 +1038,32 @@ class OrderService:
                 try:
                     result = await self._upsert_order(
                         parsed,
-                        account,
+                        account_snapshot,
                         existing=existing_orders_map.get(parsed['order_no'])
                     )
-                    total_fetched += 1
+                    progress.total_fetched += 1
                     if result == 'inserted':
-                        new_inserted += 1
+                        progress.new_inserted += 1
                     elif result == 'updated':
-                        updated += 1
+                        progress.updated += 1
                         page_updated += 1
-                except Exception as e:
+                except Exception as exc:
+                    progress.failed += 1
+                    message = get_public_database_error_message(exc)
+                    if message and message not in progress.errors:
+                        progress.errors.append(message)
+                    logger.exception("处理闲鱼订单异常：账号 {}，第{}页", account_id, page)
                     await self.session.rollback()
-                    failed += 1
-                    logger.error(f"处理订单异常: {e}")
 
+            # 订单变更已逐条提交；关闭只读事务，避免等待翻页时占用进度写入所需的连接。
+            if force_full_scan and self.session.in_transaction():
+                await self.session.rollback()
+
+            scanned_order_nos.update(page_new_order_nos)
+            progress.pages_completed = page
             logger.info(
                 f"获取闲鱼订单: 第{page}/{total_pages}页完成, 本页{len(items)}条, "
-                f"累计{total_fetched}条, 总数{total_count}, 全页已存在={page_all_existing}"
+                f"累计{progress.total_fetched}条, 总数{total_count}, 全页已存在={page_all_existing}"
             )
 
             # 仅当本页全部订单已存在且无状态变更时才停止翻页；
@@ -1096,8 +1072,20 @@ class OrderService:
                 logger.info(f"获取闲鱼订单: 第{page}页订单已全部存在且无状态变更，停止继续获取更早页")
                 break
 
-            if page >= total_pages:
+            if page_limit is not None and page >= page_limit:
                 break
+            if page >= total_pages:
+                if not force_full_scan or not next_page:
+                    break
+                if not page_new_order_nos and not page_parse_failed:
+                    progress.errors.append("闲鱼重复返回已扫描的订单，同步未完成")
+                    break
+                if page >= reported_pages + self._MAX_ORDER_PAGES_BEYOND_TOTAL:
+                    progress.errors.append("闲鱼分页标记持续与订单总数不符，同步未完成")
+                    break
+                # 总数可能滞后；按下一页标记有界探查，避免漏单或一直翻页。
+                total_pages = page + 1
+                progress.total_pages = total_pages
             if not next_page and not force_full_scan:
                 break
             if not next_page and force_full_scan:
@@ -1107,14 +1095,12 @@ class OrderService:
                 )
 
             await asyncio.sleep(1.5)
+            page += 1
 
-        return {
-            'total_fetched': total_fetched,
-            'new_inserted': new_inserted,
-            'updated': updated,
-            'failed': failed,
-            'errors': errors,
-        }
+        if (force_full_scan and (page_limit is None or page_limit >= reported_pages) and not progress.errors
+                and progress.pages_completed == total_pages
+                and len(scanned_order_nos) < total_count):
+            progress.errors.append("闲鱼返回的订单数量少于预计总数，同步未完成")
 
     async def _fetch_sold_orders_page(
         self, cookies_str: str, page: int,
@@ -1256,14 +1242,37 @@ class OrderService:
                 # 成功时也打印返回值摘要
                 logger.info(f"账号 {account_id or '未知账号'} {retry_tag}获取闲鱼订单列表第{page}页成功: ret={ret_str}")
         
-        module = res_json.get('data', {}).get('module', {})
-        items = module.get('items', [])
-        next_page_value = module.get('nextPage', False)
-        next_page = (
-            next_page_value is True
-            or str(next_page_value).strip().lower() in {'true', '1'}
-        )
-        total_count = int(module.get('totalCount', '0'))
+        data = res_json.get('data')
+        module = data.get('module') if isinstance(data, dict) else None
+        if not isinstance(module, dict):
+            logger.warning("账号 {} 获取闲鱼订单第{}页返回无效结构：{}", account_id, page, res_json)
+            return {'error': '闲鱼返回的订单分页数据不完整'}
+        raw_total = module.get('totalCount')
+        if raw_total is None:
+            logger.warning("账号 {} 获取闲鱼订单第{}页缺少总数：{}", account_id, page, res_json)
+            return {'error': '闲鱼未返回订单总数，同步未完成'}
+        try:
+            if type(raw_total) is int:
+                total_count = raw_total
+            elif isinstance(raw_total, str) and raw_total.strip().isdecimal():
+                total_count = int(raw_total)
+            else:
+                raise ValueError("totalCount 不是整数")
+            if total_count < 0:
+                raise ValueError("totalCount 小于零")
+        except ValueError:
+            logger.warning("账号 {} 获取闲鱼订单第{}页总数字段不正确：{}", account_id, page, res_json)
+            return {'error': '闲鱼返回的订单总数格式不正确'}
+        next_flag = str(module.get('nextPage', False)).strip().lower()
+        if next_flag not in {'true', 'false', '1', '0'}:
+            logger.warning("账号 {} 获取闲鱼订单第{}页分页标记不正确：{}", account_id, page, res_json)
+            return {'error': '闲鱼返回的订单分页标记格式不正确'}
+        next_page = next_flag in {'true', '1'}
+        # 仅在明确没有订单、也没有下一页时允许省略列表。
+        items = module.get('items', [] if total_count == 0 and not next_page else None)
+        if not isinstance(items, list):
+            logger.warning("账号 {} 获取闲鱼订单第{}页缺少有效订单列表：{}", account_id, page, res_json)
+            return {'error': '闲鱼返回的订单列表缺失或格式不正确'}
         
         return {
             'items': items,
@@ -1448,13 +1457,8 @@ class OrderService:
                 await self.session.commit()
                 return 'inserted'
             except IntegrityError:
-                # 并发兜底：(account_id, order_no) 唯一约束命中，说明另一个任务
-                # （如定时获取闲鱼订单 / 获取待发货订单）已抢先插入同一订单。
-                # 回滚后改走更新分支，避免重复插入，也保证收货信息得到补充。
+                # 回滚后确认确有同一订单被并发插入，再走更新分支。
                 await self.session.rollback()
-                logger.info(
-                    f"订单 {order_no} 并发插入命中唯一约束，转为更新已存在记录"
-                )
                 stmt = select(XYOrder).where(
                     XYOrder.order_no == order_no,
                     XYOrder.account_id == account.account_id
@@ -1462,11 +1466,9 @@ class OrderService:
                 result = await self.session.execute(stmt)
                 concurrent_existing = result.scalars().first()
                 if concurrent_existing is None:
-                    # 理论上不会发生（唯一约束刚命中），保守跳过
-                    logger.warning(
-                        f"订单 {order_no} 唯一约束命中但未查到已存在记录，跳过"
-                    )
-                    return 'skipped'
+                    # 没有对应订单说明不能按并发重复插入处理；让调用方准确统计失败。
+                    raise
+                logger.info("订单 {} 已并发插入，转为更新已存在记录", order_no)
                 return await self._upsert_order(parsed, account, existing=concurrent_existing)
 
     # ---- 获取退款订单列表（mtop.taobao.idle.merchant.refund.list）----

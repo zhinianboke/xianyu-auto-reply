@@ -97,30 +97,33 @@ export interface SettlementRecordListData {
 }
 
 /** 预检是否允许提现，放行时读取最低提现金额。 */
-export const getWithdrawOptions = (): Promise<ApiResponse<{ min_amount: string }>> =>
-  get(`${PAYMENT_PREFIX}/withdraw/options`)
+export const getWithdrawOptions = (expectedAuthRevision: number): Promise<ApiResponse<{ min_amount: string }>> =>
+  get(`${PAYMENT_PREFIX}/withdraw/options`, { expectedAuthRevision })
+
+/** 只读的提现确认金额；不产生余额扣减、资金流水或邮件。 */
+export interface WithdrawPreview {
+  amount: string
+  fee_rate: string
+  fee_amount: string
+  actual_amount: string
+}
+export const getWithdrawPreview = (amount: string, expectedAuthRevision: number): Promise<ApiResponse<WithdrawPreview>> =>
+  get(`${PAYMENT_PREFIX}/withdraw/preview`, { params: { amount }, expectedAuthRevision })
 
 /** 创建提现申请 */
-export const createWithdraw = async (amount: string): Promise<{
-  success: boolean
-  message?: string
-  data?: {
-    id: number
-    amount: string
-    status: string
-    alipay_id: string
-    balance: string
-    created_at?: string
-  }
-}> => {
-  return post(`${PAYMENT_PREFIX}/withdraw`, { amount })
+export const createWithdraw = (
+  amount: string, expectedFeeRate: string, requestId: string, expectedAuthRevision: number,
+): Promise<ApiResponse<{ id: number; balance?: string | null }>> => {
+  return post(`${PAYMENT_PREFIX}/withdraw`, {
+    amount, expected_fee_rate: expectedFeeRate, request_id: requestId,
+  }, { expectedAuthRevision })
 }
 
 /** 查询结算记录 */
-export const getSettlementRecords = async (page: number = 1, pageSize: number = 20): Promise<{
+export const getSettlementRecords = async (page: number = 1, pageSize: number = 20, expectedAuthRevision?: number): Promise<{
   success: boolean
   message?: string
   data?: SettlementRecordListData
 }> => {
-  return get(`${PAYMENT_PREFIX}/settlement-records?page=${page}&page_size=${pageSize}`)
+  return get(`${PAYMENT_PREFIX}/settlement-records`, { params: { page, page_size: pageSize }, expectedAuthRevision })
 }

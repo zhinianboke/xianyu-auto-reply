@@ -28,6 +28,7 @@ from common.services.email_log_service import (
     EMAIL_OPERATION_WITHDRAW_NOTIFICATION,
     record_email_log,
 )
+from common.services.withdrawal_amounts import build_withdrawal_amounts
 from common.utils.time_utils import get_beijing_now_naive
 
 __all__ = [
@@ -209,6 +210,8 @@ async def send_withdraw_notification_email(
     balance_after: str,
     payment_type: str = 'alipay',
     payment_qrcode: str = '',
+    *,
+    fee_rate: str = '',
 ) -> tuple[bool, str]:
     """
     发送提现通知邮件到管理员
@@ -220,11 +223,13 @@ async def send_withdraw_notification_email(
         alipay_id: 支付宝ID
         record_id: 结算记录ID
         balance_after: 提现后余额
+        fee_rate: 本次提交锁定的手续费百分比，仅用于到账金额提示。
     
     Returns:
         (是否成功, 消息)
     """
     # 从系统设置获取提现通知邮箱
+    amounts = build_withdrawal_amounts(amount, fee_rate)
     to_email = await get_withdraw_notify_email()
     if not to_email:
         logger.warning("系统未配置提现通知邮箱，无法发送提现通知")
@@ -339,6 +344,14 @@ async def send_withdraw_notification_email(
                                         <td style="color: #dc2626; font-weight: 700; font-size: 18px;">¥{amount}</td>
                                     </tr>
                                     <tr>
+                                        <td style="font-weight: 600;">实际到账金额：</td>
+                                        <td style="color: #059669; font-weight: 700; font-size: 18px;">¥{amounts['actual_amount']}</td>
+                                    </tr>
+                                    <tr>
+                                        <td style="font-weight: 600;">提现手续费：</td>
+                                        <td>{amounts['fee_rate'] or '0'}%（¥{amounts['fee_amount']}）</td>
+                                    </tr>
+                                    <tr>
                                         <td style="font-weight: 600;">支付宝ID：</td>
                                         <td style="font-family: monospace;">{alipay_id}</td>
                                     </tr>
@@ -378,7 +391,7 @@ async def send_withdraw_notification_email(
                                 <table width="100%" cellspacing="0" cellpadding="6" style="font-size: 14px;">
                                     <tr>
                                         <td style="color: #6b7280; width: 80px;">转账金额：</td>
-                                        <td style="font-size: 16px; font-weight: 700; color: #dc2626;">¥{amount}</td>
+                                        <td style="font-size: 16px; font-weight: 700; color: #dc2626;">¥{amounts['actual_amount']}</td>
                                     </tr>
                                     <tr>
                                         <td style="color: #6b7280;">转账备注：</td>
@@ -394,6 +407,7 @@ async def send_withdraw_notification_email(
                             <div style="padding-top: 20px; border-top: 1px solid #e5e7eb;">
                                 <p style="margin: 0; font-size: 12px; color: #9ca3af; text-align: center;">
                                     此邮件由系统自动发送，请勿直接回复
+                                    <br>实际到账金额仅作提示，余额扣减与资金流水仍按提现金额记账。
                                 </p>
                             </div>
                         </td>

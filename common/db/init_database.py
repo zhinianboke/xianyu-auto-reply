@@ -28,6 +28,7 @@ from common.db.default_publish_addresses import (
 )
 from common.db.auto_relist_schema import ensure_auto_relist_schema
 from common.db.advertisement_schema import ensure_advertisement_schema
+from common.db.order_full_sync_schema import ensure_order_full_sync_schema
 from common.db.site_message_template_schema import ensure_site_message_template_schema
 from common.db.delivery_timeout_schema import ensure_delivery_timeout_index
 from common.db.scheduled_publish_rule_schema import ensure_scheduled_publish_rule_schema
@@ -2387,6 +2388,10 @@ class DatabaseInitializer:
                     async with ddl_connection() as conn:
                         await ensure_site_message_template_schema(conn)
 
+                    # 补单幂等和执行结果依赖持久回执，不使用 Redis 缓存作最终记录。
+                    async with ddl_connection() as conn:
+                        await ensure_order_full_sync_schema(conn)
+
                     # 支付表结构是回调入账和幂等处理的前置条件，缺失时禁止带病启动。
                     async with ddl_connection() as conn:
                         await ensure_payment_schema(conn)
@@ -2513,6 +2518,13 @@ class DatabaseInitializer:
             ("payment_target_kind", "qrcode", "二维码", 10),
             ("payment_target_kind", "payurl", "支付链接", 20),
             ("payment_target_kind", "urlscheme", "应用协议链接", 30),
+            # 全量补单：服务端返回业务说明，任务状态中文名称统一登记。
+            ("order_full_sync_state", "queued", "等待启动", 10),
+            ("order_full_sync_state", "running", "同步中", 20),
+            ("order_full_sync_state", "completed", "已完成", 30),
+            ("order_full_sync_state", "partial", "部分完成", 40),
+            ("order_full_sync_state", "failed", "失败", 50),
+            ("order_full_sync_state", "interrupted", "已中断", 60),
             # 通知事件类型：网页展示名称和后端允许值统一由字典维护。
             (NOTIFICATION_TYPE_DICTIONARY, "chat", "聊天消息", 10),
             (NOTIFICATION_TYPE_DICTIONARY, "delivery", "自动发货", 20),

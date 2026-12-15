@@ -10,7 +10,11 @@ from loguru import logger
 
 from common.models.notification_channel import NotificationChannel
 from common.schemas.notification import NotificationChannelCreate, NotificationChannelUpdate
-from common.utils.notification_template import validate_notification_templates
+from common.utils.notification_template import (
+    BARK_CHAT_TITLE_TEMPLATE_KEY,
+    validate_bark_chat_title_template,
+    validate_notification_templates,
+)
 from common.utils.notification_config import parse_notification_config
 from common.services.notification_types import (
     NotificationTypeValueError,
@@ -77,12 +81,13 @@ class NotificationChannelService:
         payload: NotificationChannelCreate,
     ) -> dict[str, Any]:
         config = self._parse_config(payload.config)
-        self._validate_template_config(config)
+        channel_type = payload.type.strip()
+        self._validate_template_config(config, channel_type)
         self._validate_notify_types(config)
         channel = NotificationChannel(
             owner_id=owner_id,
             name=payload.name.strip(),
-            channel_type=payload.type.strip(),
+            channel_type=channel_type,
             config_payload=config,
             enabled=bool(payload.enabled),
         )
@@ -112,25 +117,25 @@ class NotificationChannelService:
         if not channel:
             return None
 
+        channel_type = payload.type.strip() if payload.type is not None else channel.channel_type
         config = None
         if payload.config is not None:
             config = self._parse_config(payload.config)
-            # 旧客户端不提交新字段时，保留渠道已有的事件范围。
-            if config is not None and "notify_types" not in config:
-                try:
-                    previous = parse_notification_config(channel.config_payload)
-                except ValueError:
-                    logger.warning("更新渠道时发现历史配置格式错误，以本次显式提交的配置修复：channel_id={}", channel_id)
-                    previous = {}
-                if "notify_types" in previous:
-                    config["notify_types"] = list(resolve_stored_notification_types(previous["notify_types"])[0])
-            self._validate_template_config(config)
+            preserve_bark_title = channel_type == channel.channel_type == "bark"
+            self._preserve_omitted_config(config, channel.config_payload, channel_id, preserve_bark_title)
+            self._validate_template_config(config, channel_type)
             self._validate_notify_types(config)
+        elif channel_type == "bark" and channel.channel_type != "bark":
+            try:
+                stored_config = parse_notification_config(channel.config_payload)
+            except ValueError as error:
+                raise NotificationConfigValidationError(str(error)) from error
+            self._validate_template_config(stored_config, channel_type)
 
         if payload.name is not None:
             channel.name = payload.name.strip()
         if payload.type is not None:
-            channel.channel_type = payload.type.strip()
+            channel.channel_type = channel_type
         if payload.config is not None:
             channel.config_payload = config
         if payload.enabled is not None:
@@ -184,17 +189,44 @@ class NotificationChannelService:
             raise NotificationConfigValidationError("渠道配置必须为JSON对象，不能为数组、空值或普通文本")
         return parsed
 
-    def _validate_template_config(self, config: dict | None) -> None:
+    def _preserve_omitted_config(
+        self, config: dict | None, previous_raw: Any, channel_id: int, preserve_bark_title: bool,
+    ) -> None:
+        """兼容整份保存配置的旧客户端，仅补回未提交的事件范围和 Bark 标题。"""
+        if config is None:
+            return
+        keep_types = "notify_types" not in config
+        keep_title = preserve_bark_title and BARK_CHAT_TITLE_TEMPLATE_KEY not in config
+        if not (keep_types or keep_title):
+            return
+        try:
+            previous = parse_notification_config(previous_raw)
+        except ValueError:
+            logger.warning("更新渠道时发现历史配置格式错误，以本次显式提交的配置修复：channel_id={}", channel_id)
+            return
+        if keep_types and "notify_types" in previous:
+            config["notify_types"] = list(resolve_stored_notification_types(previous["notify_types"])[0])
+        if keep_title and BARK_CHAT_TITLE_TEMPLATE_KEY in previous:
+            config[BARK_CHAT_TITLE_TEMPLATE_KEY] = previous[BARK_CHAT_TITLE_TEMPLATE_KEY]
+
+    def _validate_template_config(self, config: dict | None, channel_type: str) -> None:
         """校验渠道配置中的模板字段，避免无效模板入库。
 
         Args:
             config: 解析后的通知渠道配置。
+            channel_type: 生效的通知渠道类型。
         Returns:
             校验成功时不返回内容；失败时抛出模板校验异常。
         """
         validation_error = validate_notification_templates(config)
         if validation_error:
             raise NotificationTemplateValidationError(validation_error)
+        if channel_type == "bark" and config is not None:
+            template = config.get(BARK_CHAT_TITLE_TEMPLATE_KEY)
+            if template is not None:
+                error = validate_bark_chat_title_template(template)
+                if error:
+                    raise NotificationTemplateValidationError(f"Bark 聊天标题模板无效：{error}")
 
     def _validate_notify_types(self, config: dict | None) -> None:
         """严格校验渠道级通知类型，新配置禁止写入未知值。

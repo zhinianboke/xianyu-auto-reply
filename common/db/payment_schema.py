@@ -14,6 +14,7 @@ from common.models.recharge_order import (
     UNBLOCK_NOT_ALLOWED,
     UNBLOCK_NOT_FOUND,
 )
+from common.models.withdrawal_request import WithdrawalRequestReceipt
 from common.utils.time_utils import get_beijing_now_naive
 
 # 付款订单管理迁移：仅补齐查询字典，保留订单结构、历史名称、排序与启用状态。
@@ -167,6 +168,9 @@ async def ensure_payment_schema(conn) -> None:
     missing_columns = sorted(required_columns - existing_columns)
     if missing_columns:
         raise RuntimeError(f"支付订单表关键字段缺失：{', '.join(missing_columns)}")
+
+    # 新回执表不回填历史申请，由支付启动自检创建。
+    await conn.run_sync(lambda sync: WithdrawalRequestReceipt.__table__.create(sync, checkfirst=True))
 
 
 

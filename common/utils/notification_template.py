@@ -1,4 +1,4 @@
-"""通知正文模板的安全渲染工具。"""
+"""校验和渲染通知正文与 Bark 聊天标题模板。"""
 from __future__ import annotations
 
 import re
@@ -14,6 +14,9 @@ TEMPLATE_CONFIG_KEYS = {
     "account": "account_template",
     "monitor": "monitor_template",
 }
+
+BARK_CHAT_TITLE_TEMPLATE_KEY = "bark_chat_title_template"
+_BARK_CHAT_TITLE_VARIABLES = {"account_remark", "buyer_nick"}
 
 TEMPLATE_VARIABLES = {
     "chat": {
@@ -78,6 +81,16 @@ def validate_notification_template(template: Any, template_type: str) -> str | N
     """校验通知模板；返回错误说明，合法时返回 ``None``。"""
     if template_type not in TEMPLATE_CONFIG_KEYS:
         return f"不支持的通知模板类型: {template_type}"
+    return _validate_template(template, TEMPLATE_VARIABLES[template_type])
+
+
+def validate_bark_chat_title_template(template: Any) -> str | None:
+    """校验 Bark 标题模板；空字符串表示启用默认动态标题。"""
+    return _validate_template(template, _BARK_CHAT_TITLE_VARIABLES)
+
+
+def _validate_template(template: Any, allowed_variables: set[str]) -> str | None:
+    """校验模板类型、占位符格式和变量白名单，返回错误说明或 None。"""
     if not isinstance(template, str):
         return "模板必须是文本"
 
@@ -86,11 +99,25 @@ def validate_notification_template(template: Any, template_type: str) -> str | N
     if "{{" in remaining or "}}" in remaining:
         return "占位符必须使用 {{variable}} 格式"
 
-    allowed_variables = TEMPLATE_VARIABLES[template_type]
     unknown_variables = sorted({match.group(1) for match in matches} - allowed_variables)
     if unknown_variables:
         return f"不支持的占位符: {', '.join(unknown_variables)}"
     return None
+
+
+def render_bark_chat_title(
+    template: Any, account_remark: str, buyer_nick: str,
+) -> str:
+    """使用实际账号显示名和买家昵称渲染标题，缺失或无效时使用默认样式。"""
+    default_title = f"{account_remark}-{buyer_nick}"
+    if not isinstance(template, str) or not template.strip():
+        return default_title
+    error = validate_bark_chat_title_template(template)
+    if error:
+        logger.warning("Bark 聊天标题模板无效，已使用默认标题: {}", error)
+        return default_title
+    context = {"account_remark": account_remark, "buyer_nick": buyer_nick}
+    return _substitute_placeholders(template, context).strip() or default_title
 
 
 def validate_notification_templates(config_data: Mapping[str, Any] | None) -> str | None:
@@ -136,6 +163,11 @@ def render_notification_template(
         logger.warning("通知{}模板无效，已使用系统默认正文: {}", template_type, validation_error)
         return default_message
 
+    return _substitute_placeholders(template, context)
+
+
+def _substitute_placeholders(template: str, context: Mapping[str, Any]) -> str:
+    """将已校验模板的变量替换为纯文本，保留字面反斜杠等字符。"""
     def replace_placeholder(match: re.Match[str]) -> str:
         value = context.get(match.group(1))
         return "未知" if value is None else str(value)

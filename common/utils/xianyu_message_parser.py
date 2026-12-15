@@ -23,7 +23,10 @@
 """
 import base64
 import json
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from common.utils.time_utils import BEIJING_TZ, get_beijing_now
 
 # 已知的消息内容标识键：命中任一即认为该 dict 是一条消息内容载荷
 _CONTENT_KEYS = ("text", "image", "picUrl", "audio")
@@ -216,6 +219,20 @@ def extract_push_message_ids(message: dict) -> tuple[str, ...]:
     if isinstance(envelope, dict):
         ids.append(_normalize_message_id(envelope.get("3")))
     return tuple(dict.fromkeys(message_id for message_id in ids if message_id))
+
+
+def format_push_message_beijing_time(message: object) -> str:
+    """格式化推送的毫秒时间，缺失或非法时回退到当前北京时间。"""
+    push = message if isinstance(message, dict) else {}
+    envelope = push.get("1")
+    timestamp = (envelope if isinstance(envelope, dict) else push).get("5")
+    timestamp_format = "%Y-%m-%d %H:%M:%S"
+    if type(timestamp) in (int, float) and timestamp > 0:
+        try:
+            return datetime.fromtimestamp(timestamp / 1000, tz=BEIJING_TZ).strftime(timestamp_format)
+        except (ValueError, OverflowError, OSError):
+            return get_beijing_now().strftime(timestamp_format)
+    return get_beijing_now().strftime(timestamp_format)
 
 
 def extract_push_pre_reply_token(message: dict) -> str:

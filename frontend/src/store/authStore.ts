@@ -175,9 +175,9 @@ if (typeof window !== 'undefined') {
       if (!stored?.isAuthenticated || stored.token !== token || stored.refreshToken !== refreshToken
         || !user || !Number.isSafeInteger(user.user_id) || user.user_id <= 0) return
       if (current.token !== token || current.refreshToken !== refreshToken || current.user?.user_id !== user.user_id) {
-        if (current.isLoggingOut && current.user?.user_id === user.user_id
+        if (current.user?.user_id === user.user_id
           && isSameLoginSession(current.token || current.refreshToken, token)) {
-          // 同会话刷新不取消退出；失败时也保留最新凭证供重试。
+          // 同会话刷新保留操作的会话代次和退出状态。
           useAuthStore.setState({ token, refreshToken, user })
           return
         }

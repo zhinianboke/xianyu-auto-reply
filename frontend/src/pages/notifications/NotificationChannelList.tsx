@@ -116,7 +116,9 @@ export function NotificationChannelList({
                     >
                       {operatingChannelId === channel.id ? '处理中...' : channel.enabled ? '启用' : '禁用'}
                     </button>
-                    <button disabled={operatingChannelId === channel.id} onClick={() => onTest(channel.id)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">测试</button>
+                    <button disabled={operatingChannelId === channel.id} onClick={() => onTest(channel.id)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
+                      {channel.type === 'bark' ? '连接测试' : '测试'}
+                    </button>
                     <button disabled={operatingChannelId === channel.id} onClick={() => onEdit(channel)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">编辑</button>
                     <button disabled={operatingChannelId === channel.id} onClick={() => onDelete(channel.id)} className="text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-50">删除</button>
                   </div>

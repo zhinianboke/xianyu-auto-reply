@@ -1,6 +1,7 @@
 /** 个人设置的结算、提现及收款码弹窗，沿用原有操作反馈。 */
 import { RefreshCw, ArrowUpFromLine, Upload, X } from 'lucide-react'
 import { ButtonLoading } from '@/components/common/Loading'
+import { ConfirmModal } from '@/components/common/ConfirmModal'
 import type { usePersonalSettingsData } from './usePersonalSettingsData'
 import type { usePersonalFinance } from './usePersonalFinance'
 
@@ -22,6 +23,11 @@ export function PersonalFinanceModals({ settings, finance }: PersonalFinanceModa
     settlementTotal,
     settlementTotalPages,
     withdrawing,
+    checkingWithdrawal,
+    withdrawPreview,
+    withdrawResultUnknown,
+    confirmWithdraw,
+    cancelWithdrawConfirmation,
     showWithdrawModal,
     setShowWithdrawModal,
     withdrawAmount,
@@ -168,7 +174,7 @@ export function PersonalFinanceModals({ settings, finance }: PersonalFinanceModa
               </div>
               <button
                 onClick={() => {
-                  if (withdrawing) return
+                  if (withdrawing || checkingWithdrawal || withdrawPreview) return
                   setShowWithdrawModal(false)
                 }}
                 className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
@@ -195,6 +201,7 @@ export function PersonalFinanceModals({ settings, finance }: PersonalFinanceModa
                   min="0"
                   step="0.01"
                   value={withdrawAmount}
+                  disabled={withdrawing || checkingWithdrawal || Boolean(withdrawPreview)}
                   onChange={(e) => setWithdrawAmount(e.target.value)}
                   placeholder="请输入提现金额"
                   className="input-ios"
@@ -208,23 +215,43 @@ export function PersonalFinanceModals({ settings, finance }: PersonalFinanceModa
                 <button
                   onClick={() => setShowWithdrawModal(false)}
                   className="btn-ios-secondary"
-                  disabled={withdrawing}
+                  disabled={withdrawing || checkingWithdrawal || Boolean(withdrawPreview)}
                 >
                   取消
                 </button>
                 <button
                   onClick={handleWithdraw}
                   className="btn-ios-primary"
-                  disabled={withdrawing}
+                  disabled={withdrawing || checkingWithdrawal || Boolean(withdrawPreview)}
                 >
-                  {withdrawing ? <ButtonLoading /> : <ArrowUpFromLine className="w-4 h-4" />}
-                  确认提现
+                  {withdrawing || checkingWithdrawal ? <ButtonLoading /> : <ArrowUpFromLine className="w-4 h-4" />}
+                  {checkingWithdrawal ? '正在计算…' : '确认提现'}
                 </button>
               </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* 提现金额二次确认：只有确定后才提交原提现金额。 */}
+      <ConfirmModal
+        isOpen={Boolean(withdrawPreview)}
+        title="确认提现金额"
+        type="info"
+        loading={withdrawing}
+        confirmText={withdrawResultUnknown ? '重试原提现' : '确定提现'}
+        cancelText={withdrawResultUnknown ? '关闭' : '返回修改'}
+        onConfirm={confirmWithdraw}
+        onCancel={cancelWithdrawConfirmation}
+        message={withdrawPreview ? <div className="space-y-2 text-left text-sm">
+          <p>提现金额：<strong>¥{withdrawPreview.amount}</strong></p>
+          <p>提现手续费：{withdrawPreview.fee_rate || '0'}%（¥{withdrawPreview.fee_amount}）</p>
+          <p>实际到账金额：<strong className="text-emerald-600 dark:text-emerald-400">¥{withdrawPreview.actual_amount}</strong></p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">{withdrawResultUnknown
+            ? '上次提交结果待确认，将使用原请求编号继续处理，不会重复扣款。'
+            : '到账金额按分四舍五入，仅作提示；余额扣减和资金流水仍按提现金额记账。确定后提交申请并发送通知邮件。'}</p>
+        </div> : ''}
+      />
 
       {/* 收款码管理弹窗 */}
       {showQrcodeModal && (

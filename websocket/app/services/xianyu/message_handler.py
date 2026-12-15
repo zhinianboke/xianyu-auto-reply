@@ -16,7 +16,12 @@ from loguru import logger
 from .utils import safe_str
 from common.utils.xianyu_official_accounts import is_xianyu_official_robot_user, normalize_goofish_user_id
 from common.utils.xianyu_utils import decrypt
-from common.utils.xianyu_message_parser import decode_first_content, extract_push_message_ids, interpret_content
+from common.utils.xianyu_message_parser import (
+    decode_first_content,
+    extract_push_message_ids,
+    format_push_message_beijing_time,
+    interpret_content,
+)
 
 
 class MessageHandler:
@@ -244,12 +249,7 @@ class MessageHandler:
             chat_id_raw = message_1.get("2", "")
             chat_id = chat_id_raw.split('@')[0] if '@' in str(chat_id_raw) else str(chat_id_raw)
             
-            # 提取消息时间
-            msg_time = message_1.get("5", 0)
-            if msg_time:
-                msg_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(msg_time / 1000))
-            else:
-                msg_time = time.strftime("%Y-%m-%d %H:%M:%S")
+            msg_time = format_push_message_beijing_time(message)
 
             # 判断消息格式：有"10"字段且有reminderContent是普通聊天消息
             if message_10 and message_10.get("reminderContent"):
@@ -331,12 +331,7 @@ class MessageHandler:
             chat_id_raw = message.get("2", "")
             chat_id = chat_id_raw.split('@')[0] if '@' in str(chat_id_raw) else str(chat_id_raw)
             
-            # 提取消息时间
-            msg_time = message.get("5", 0)
-            if msg_time:
-                msg_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(msg_time / 1000))
-            else:
-                msg_time = time.strftime("%Y-%m-%d %H:%M:%S")
+            msg_time = format_push_message_beijing_time(message)
             
             # 从message["4"]中提取消息内容（结构与标准消息的message["1"]["10"]相同）
             reminder_content = message_4.get("reminderContent", "")
