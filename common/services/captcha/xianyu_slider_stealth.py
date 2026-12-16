@@ -81,7 +81,10 @@ class XianyuSliderStealth(PlaywrightSliderService):
         account: str, 
         password: str, 
         show_browser: bool = False, 
-        notification_callback: Optional[Callable] = None
+        notification_callback: Optional[Callable] = None,
+        *,
+        authentication_only: bool = False,
+        should_continue: Optional[Callable[[], bool]] = None,
     ) -> Optional[Dict[str, str]]:
         """使用Playwright进行密码登录
         
@@ -90,6 +93,8 @@ class XianyuSliderStealth(PlaywrightSliderService):
             password: 登录密码（必填）
             show_browser: 是否显示浏览器窗口（默认False为无头模式）
             notification_callback: 可选的通知回调函数，用于发送二维码/人脸验证通知
+            authentication_only: 在新会话提交账密，调用方负责处理认证结果
+            should_continue: 可选的取消检查
         
         Returns:
             dict: Cookie字典，失败返回None
@@ -105,7 +110,8 @@ class XianyuSliderStealth(PlaywrightSliderService):
         
         browser_mode = "有头" if show_browser else "无头"
         logger.info(f"【{self.pure_user_id}】开始{browser_mode}模式密码登录流程（使用Playwright）...")
-        logger.info(f"【{self.pure_user_id}】账号: {account}")
+        if not authentication_only:
+            logger.info(f"【{self.pure_user_id}】账号: {account}")
         logger.info("=" * 60)
         
         # 设置headless模式
@@ -118,7 +124,9 @@ class XianyuSliderStealth(PlaywrightSliderService):
         
         try:
             # 初始化浏览器（密码登录不需要反检测脚本，参照旧框架）
-            self.init_browser(add_stealth_script=False)
+            if should_continue is not None and not should_continue():
+                return None
+            self.init_browser(add_stealth_script=False, isolate_profile=authentication_only)
             
             # 访问登录页面
             login_url = "https://www.goofish.com/im"
@@ -132,13 +140,16 @@ class XianyuSliderStealth(PlaywrightSliderService):
             
             # 页面诊断信息
             logger.info(f"【{self.pure_user_id}】========== 页面诊断信息 ==========")
-            logger.info(f"【{self.pure_user_id}】当前URL: {self.page.url}")
+            if not authentication_only:
+                logger.info(f"【{self.pure_user_id}】当前URL: {self.page.url}")
             logger.info(f"【{self.pure_user_id}】页面标题: {self.page.title()}")
             logger.info(f"【{self.pure_user_id}】=====================================")
             
             # ====== 优先检查是否有[快速进入]按钮（cookies注入后可能直接可用） ======
             logger.info(f"【{self.pure_user_id}】检查是否有[快速进入]按钮...")
-            quick_enter_clicked = self._find_and_click_quick_enter_button()
+            quick_enter_clicked = (
+                not authentication_only and self._find_and_click_quick_enter_button()
+            )
             if quick_enter_clicked:
                 logger.info(f"【{self.pure_user_id}】已点击[快速进入]按钮，等待5秒让界面自动刷新后获取Cookie...")
                 time.sleep(5)
@@ -160,6 +171,10 @@ class XianyuSliderStealth(PlaywrightSliderService):
             login_frame = self._find_login_frame()
             
             if not login_frame:
+                if authentication_only:
+                    logger.warning(f"【{self.pure_user_id}】未找到账号密码登录表单")
+                    return None
+
                 # 【情况2】未找到登录表单 → 可能已登录，检查登录状态（参照旧框架）
                 logger.warning(f"【{self.pure_user_id}】未找到任何iframe，检查是否已登录...")
                 
@@ -193,7 +208,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                 logger.warning(f"【{self.pure_user_id}】查找密码登录标签失败: {e}")
             
             # 输入账号
-            logger.info(f"【{self.pure_user_id}】输入账号: {account}")
+            logger.info(f"【{self.pure_user_id}】输入登录账号")
             time.sleep(1)
             
             account_input = login_frame.query_selector('#fm-login-id')
@@ -236,6 +251,8 @@ class XianyuSliderStealth(PlaywrightSliderService):
             
             login_button = login_frame.query_selector('button.password-login')
             if login_button:
+                if should_continue is not None and not should_continue():
+                    return None
                 logger.info(f"【{self.pure_user_id}】✓ 找到登录按钮")
                 login_button.click()
                 logger.info(f"【{self.pure_user_id}】✓ 登录按钮已点击")
@@ -286,10 +303,11 @@ class XianyuSliderStealth(PlaywrightSliderService):
                 time.sleep(1)
                 has_error, error_message = self._check_login_error()
                 if has_error:
-                    logger.error(f"【{self.pure_user_id}】❌ 登录失败：{error_message}")
                     # 直接以页面原始错误文案作为禁用原因，避免文不对题
                     disable_reason = error_message if error_message else "登录失败"
-                    self._disable_account_on_timeout(disable_reason)
+                    if not authentication_only:
+                        logger.error(f"【{self.pure_user_id}】❌ 登录失败：{error_message}")
+                        self._disable_account_on_timeout(disable_reason)
                     # 抛出特定异常，使外层 except 分支能够区分"登录页错误"与其它异常，
                     # 进而正确设置 5 小时冷却期等兜底逻辑
                     raise LoginPageErrorException(
@@ -330,7 +348,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                             # 检查是否有验证链接（从VerificationFrame对象）
                             if hasattr(qr_frame, 'verify_url') and qr_frame.verify_url:
                                 frame_url = qr_frame.verify_url
-                                logger.info(f"【{self.pure_user_id}】使用获取到的人脸验证链接: {frame_url}")
+                                logger.info(f"【{self.pure_user_id}】已获取人脸验证链接")
                             else:
                                 frame_url = qr_frame.url if hasattr(qr_frame, 'url') else None
                             
@@ -339,21 +357,27 @@ class XianyuSliderStealth(PlaywrightSliderService):
                                 screenshot_path = qr_frame.screenshot_path
                                 logger.info(f"【{self.pure_user_id}】使用获取到的人脸验证截图: {screenshot_path}")
                         except Exception as e:
-                            logger.warning(f"【{self.pure_user_id}】获取frame信息失败: {e}")
+                            logger.warning(f"【{self.pure_user_id}】获取验证页面信息失败: {type(e).__name__}")
                     
                     # 发送通知
                     if notification_callback:
-                        self._send_face_verification_notification(notification_callback, screenshot_path, frame_url)
+                        if authentication_only:
+                            notification_callback("请完成闲鱼人脸验证", screenshot_path, frame_url)
+                        else:
+                            self._send_face_verification_notification(notification_callback, screenshot_path, frame_url)
                     
                     # 等待用户完成人脸验证
-                    if self._wait_for_face_verification():
+                    if self._wait_for_face_verification(
+                        disable_on_error=not authentication_only,
+                        should_continue=should_continue,
+                    ):
                         logger.success(f"【{self.pure_user_id}】✅ 人脸验证完成，登录成功！")
                         return self._get_cookies()
-                    else:
+                    elif not authentication_only:
                         # 人脸验证超时，禁用账号
                         logger.warning(f"【{self.pure_user_id}】❌ 人脸验证超时，禁用账号")
                         self._disable_account_on_timeout("人脸验证超时")
-                        return None
+                    return None
                 else:
                     logger.error(f"【{self.pure_user_id}】❌ 登录失败，原因未知")
                     return None
@@ -367,6 +391,8 @@ class XianyuSliderStealth(PlaywrightSliderService):
             # 因此让该异常透传，不在此处吞掉。账号禁用与通知发送已在 raise 之前完成。
             raise
         except Exception as e:
+            if authentication_only:
+                raise
             logger.error(f"【{self.pure_user_id}】密码登录异常: {e}")
             import traceback
             logger.error(traceback.format_exc())
@@ -636,9 +662,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                     if element and element.is_visible():
                         error_text = (element.inner_text() or '').strip()
                         if error_text:
-                            logger.info(
-                                f"【{self.pure_user_id}】✓ 检测到错误消息(class={selector}): {error_text}"
-                            )
+                            logger.info(f"【{self.pure_user_id}】检测到登录页面错误提示")
                             return True, error_text
                 except Exception:
                     continue
@@ -651,9 +675,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                     element = frame.query_selector(f'text="{keyword}"')
                     if element and element.is_visible():
                         error_text = (element.inner_text() or keyword).strip()
-                        logger.info(
-                            f"【{self.pure_user_id}】✓ 检测到错误消息(text={keyword}): {error_text}"
-                        )
+                        logger.info(f"【{self.pure_user_id}】检测到登录页面错误提示")
                         return True, error_text
                 except Exception:
                     continue
@@ -796,77 +818,11 @@ class XianyuSliderStealth(PlaywrightSliderService):
                             logger.info(f"【{self.pure_user_id}】✅ 检测到 alibaba-login-box iframe（人脸验证/短信验证）")
                             frame = iframe.content_frame()
                             if frame:
-                                logger.info(f"【{self.pure_user_id}】人脸验证/短信验证Frame URL: {frame.url if hasattr(frame, 'url') else '未知'}")
-                                
-                                # 尝试自动点击"其他验证方式"，然后找到"通过拍摄脸部"的验证按钮
-                                face_verify_url = self._get_face_verification_url(frame)
+                                face_verify_url, screenshot_path = self._get_face_verification_url(frame)
                                 if face_verify_url:
-                                    logger.info(f"【{self.pure_user_id}】✅ 获取到人脸验证链接: {face_verify_url}")
-                                    
-                                    # 截图并保存（完全参照旧框架，内联实现）
-                                    screenshot_path = None
-                                    try:
-                                        # 等待页面加载完成
-                                        time.sleep(2)
-                                        
-                                        # 先删除该账号的旧截图
-                                        import glob
-                                        import pathlib
-                                        # 使用STATIC_DIR环境变量（Docker共享卷），本地回退到项目下的backend-web/static
-                                        _static_env = os.environ.get("STATIC_DIR", "")
-                                        if _static_env:
-                                            _static_base = pathlib.Path(_static_env)
-                                        else:
-                                            _static_base = pathlib.Path(__file__).resolve().parent.parent.parent.parent / 'backend-web' / 'static'
-                                        screenshots_dir = str(_static_base / 'uploads' / 'face')
-                                        os.makedirs(screenshots_dir, exist_ok=True)
-                                        
-                                        old_screenshots = glob.glob(os.path.join(screenshots_dir, f"face_verify_{self.pure_user_id}_*.jpg"))
-                                        for old_file in old_screenshots:
-                                            try:
-                                                os.remove(old_file)
-                                                logger.info(f"【{self.pure_user_id}】删除旧的验证截图: {old_file}")
-                                            except Exception as e:
-                                                logger.warning(f"【{self.pure_user_id}】删除旧截图失败: {e}")
-                                        
-                                        # 尝试截取iframe元素的截图
-                                        screenshot_bytes = None
-                                        try:
-                                            # 获取iframe元素并截图
-                                            iframe_element = self.page.query_selector('iframe#alibaba-login-box')
-                                            if iframe_element:
-                                                screenshot_bytes = iframe_element.screenshot()
-                                                logger.info(f"【{self.pure_user_id}】已截取iframe元素")
-                                            else:
-                                                # 如果找不到iframe，截取整个页面
-                                                screenshot_bytes = self.page.screenshot(full_page=False)
-                                                logger.info(f"【{self.pure_user_id}】已截取整个页面")
-                                        except Exception as e:
-                                            logger.warning(f"【{self.pure_user_id}】截取iframe失败，尝试截取整个页面: {e}")
-                                            screenshot_bytes = self.page.screenshot(full_page=False)
-                                        
-                                        if screenshot_bytes:
-                                            # 生成带时间戳的文件名并直接保存
-                                            timestamp = get_beijing_now_naive().strftime('%Y%m%d_%H%M%S')
-                                            filename = f"face_verify_{self.pure_user_id}_{timestamp}.jpg"
-                                            file_path = os.path.join(screenshots_dir, filename)
-                                            
-                                            try:
-                                                with open(file_path, 'wb') as f:
-                                                    f.write(screenshot_bytes)
-                                                # 返回相对URL路径，供前端访问
-                                                screenshot_path = f"/static/uploads/face/{filename}"
-                                                logger.info(f"【{self.pure_user_id}】✅ 人脸验证截图已保存: {file_path}, URL: {screenshot_path}")
-                                            except Exception as e:
-                                                logger.error(f"【{self.pure_user_id}】保存截图失败: {e}")
-                                                screenshot_path = None
-                                        else:
-                                            logger.warning(f"【{self.pure_user_id}】⚠️ 截图失败，无法获取截图数据")
-                                    except Exception as e:
-                                        logger.error(f"【{self.pure_user_id}】截图时出错: {e}")
-                                        import traceback
-                                        logger.debug(traceback.format_exc())
-                                    
+                                    screenshot_path = self._save_face_verification_screenshot() or screenshot_path
+
+                                if face_verify_url or screenshot_path:
                                     # 创建一个特殊的frame对象，包含截图路径
                                     class VerificationFrame:
                                         def __init__(self, original_frame, verify_url, screenshot_path=None):
@@ -890,7 +846,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
             for idx, frame in enumerate(self.page.frames):
                 try:
                     frame_url = frame.url
-                    logger.debug(f"【{self.pure_user_id}】检查Frame {idx} 是否有二维码: {frame_url}")
+                    logger.debug(f"【{self.pure_user_id}】检查Frame {idx} 是否有二维码")
                     
                     # 检查frame URL是否包含 mini_login（人脸验证或短信验证页面）
                     if 'mini_login' in frame_url:
@@ -955,11 +911,11 @@ class XianyuSliderStealth(PlaywrightSliderService):
             logger.error(f"【{self.pure_user_id}】检测二维码/人脸验证时出错: {e}")
             return False, None
     
-    def _get_face_verification_url(self, frame) -> Tuple[str, Optional[str]]:
+    def _get_face_verification_url(self, frame) -> Tuple[Optional[str], Optional[str]]:
         """在alibaba-login-box frame中，点击'其他验证方式'，然后找到'通过拍摄脸部'的验证按钮，获取链接 - 参照旧框架
         
         Returns:
-            Tuple[str, Optional[str]]: (验证URL, 截图路径)
+            Tuple[Optional[str], Optional[str]]: (验证URL, 截图路径)
         """
         try:
             logger.info(f"【{self.pure_user_id}】开始查找人脸验证链接...")
@@ -1018,7 +974,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                 """)
                 if href:
                     face_verify_url = href
-                    logger.info(f"【{self.pure_user_id}】通过JavaScript找到'通过拍摄脸部'验证按钮的href并已点击: {face_verify_url}")
+                    logger.info(f"【{self.pure_user_id}】已点击'通过拍摄脸部'验证按钮")
             except Exception as e:
                 logger.debug(f"【{self.pure_user_id}】方法1（JavaScript）查找失败: {e}")
             
@@ -1040,7 +996,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                                             href = verify_button.get_attribute('href')
                                             if href:
                                                 face_verify_url = href
-                                                logger.info(f"【{self.pure_user_id}】找到'通过拍摄脸部'验证按钮的href: {face_verify_url}")
+                                                logger.info(f"【{self.pure_user_id}】找到'通过拍摄脸部'验证按钮的链接")
                                                 logger.info(f"【{self.pure_user_id}】点击'立即验证'按钮...")
                                                 verify_button.click()
                                                 logger.info(f"【{self.pure_user_id}】已点击'立即验证'按钮")
@@ -1076,7 +1032,6 @@ class XianyuSliderStealth(PlaywrightSliderService):
             # 等待页面加载完成
             time.sleep(2)
             
-            # 先删除该账号的旧截图
             import glob
             import pathlib
             # 使用STATIC_DIR环境变量（Docker共享卷），本地回退到项目下的backend-web/static
@@ -1088,14 +1043,6 @@ class XianyuSliderStealth(PlaywrightSliderService):
             screenshots_dir = str(_static_base / 'uploads' / 'face')
             os.makedirs(screenshots_dir, exist_ok=True)
             logger.info(f"【{self.pure_user_id}】截图保存目录: {screenshots_dir}")
-            
-            old_screenshots = glob.glob(os.path.join(screenshots_dir, f"face_verify_{self.pure_user_id}_*.jpg"))
-            for old_file in old_screenshots:
-                try:
-                    os.remove(old_file)
-                    logger.info(f"【{self.pure_user_id}】删除旧的验证截图: {old_file}")
-                except Exception as e:
-                    logger.warning(f"【{self.pure_user_id}】删除旧截图失败: {e}")
             
             # 尝试截取iframe元素的截图（完全参照旧框架，不设置timeout）
             screenshot_bytes = None
@@ -1125,6 +1072,16 @@ class XianyuSliderStealth(PlaywrightSliderService):
                 try:
                     with open(file_path, 'wb') as f:
                         f.write(screenshot_bytes)
+                    account_pattern = glob.escape(self.pure_user_id)
+                    date_pattern = "[0-9]" * 8
+                    time_pattern = "[0-9]" * 6
+                    file_pattern = f"face_verify_{account_pattern}_{date_pattern}_{time_pattern}.jpg"
+                    for old_file in glob.glob(os.path.join(screenshots_dir, file_pattern)):
+                        if old_file != file_path:
+                            try:
+                                os.remove(old_file)
+                            except OSError as e:
+                                logger.warning(f"【{self.pure_user_id}】删除旧截图失败: {type(e).__name__}")
                     # 返回相对URL路径，供前端访问
                     screenshot_path = f"/static/uploads/face/{filename}"
                     logger.info(f"【{self.pure_user_id}】✅ 人脸验证截图已保存: {file_path}, URL: {screenshot_path}")
@@ -1167,7 +1124,7 @@ class XianyuSliderStealth(PlaywrightSliderService):
                     f"在验证期间，闲鱼自动回复暂时无法使用。"
                 )
             
-            logger.info(f"【{self.pure_user_id}】准备发送人脸验证通知，截图路径: {screenshot_path}, URL: {frame_url}")
+            logger.info(f"【{self.pure_user_id}】准备发送人脸验证通知")
             
             # 检查回调是否是异步函数
             import asyncio
@@ -1203,7 +1160,12 @@ class XianyuSliderStealth(PlaywrightSliderService):
             import traceback
             logger.error(traceback.format_exc())
     
-    def _wait_for_face_verification(self) -> bool:
+    def _wait_for_face_verification(
+        self,
+        *,
+        disable_on_error: bool = True,
+        should_continue: Optional[Callable[[], bool]] = None,
+    ) -> bool:
         """等待用户完成人脸验证
         
         Returns:
@@ -1225,9 +1187,11 @@ class XianyuSliderStealth(PlaywrightSliderService):
         except Exception as e:
             logger.warning(f"【{self.pure_user_id}】释放槽位失败: {e}")
         
-        while waited_time < max_wait_time:
+        while waited_time < max_wait_time and (should_continue is None or should_continue()):
             time.sleep(check_interval)
             waited_time += check_interval
+            if should_continue is not None and not should_continue():
+                break
             
             # 检查登录状态
             if self._check_login_success():
@@ -1258,12 +1222,11 @@ class XianyuSliderStealth(PlaywrightSliderService):
                 
                 has_error, error_message = self._check_login_error()
                 if has_error:
-                    logger.error(
-                        f"【{self.pure_user_id}】❌ 等待期间检测到登录错误: {error_message}"
-                    )
                     disable_reason = error_message if error_message else "登录失败"
                     # 内层禁用 + 通知（与 login_with_password_playwright 主流程保持一致）
-                    self._disable_account_on_timeout(disable_reason)
+                    if disable_on_error:
+                        logger.error(f"【{self.pure_user_id}】❌ 等待期间检测到登录错误: {error_message}")
+                        self._disable_account_on_timeout(disable_reason)
                     # 抛出 LoginPageErrorException 透传给外层，槽位由 close() 统一兜底释放
                     raise LoginPageErrorException(disable_reason)
             except BaxiaPunishCaptchaException:

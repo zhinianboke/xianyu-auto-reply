@@ -13,25 +13,36 @@
 """
 from __future__ import annotations
 
+from datetime import time
+
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from loguru import logger
-from pydantic import BaseModel
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, Field
 
 from app.api import deps
 from app.core.config import get_settings
 from app.services.account_service import AccountService
+from app.services.account_relogin import (
+    MAX_INTERVAL_HOURS,
+    SESSION_PREFIX as RELOGIN_PREFIX,
+    ReloginError,
+    account_relogin_service,
+)
 from app.services.face_screenshot_access import sign_face_screenshot_url
 from app.services.password_login import password_login_manager
 from app.services.password_login.manager import SESSION_PREFIX
-from common.models.system_setting import SystemSetting
+from app.services.password_login.settings import use_protocol_login
 from common.models.user import User
 from common.services.account_limit_service import AccountLimitExceededError, AccountLimitService
-from common.utils.internal_auth import build_internal_auth_headers
+from common.utils.internal_auth import (
+    INTERNAL_AUTH_HEADER,
+    build_internal_auth_headers,
+    require_valid_internal_token,
+)
 
 router = APIRouter(prefix="/password-login", tags=["密码登录"])
+relogin_internal_router = APIRouter(prefix="/internal/password-login/relogin", include_in_schema=False)
 
 settings = get_settings()
 
@@ -46,27 +57,12 @@ class PasswordLoginRequest(BaseModel):
     show_browser: bool = False
 
 
-# ==================== 模式判定 ====================
-
-async def _decide_mode(db: AsyncSession) -> bool:
-    """严格按系统设置决定走协议还是浏览器。
-
-    Returns:
-        是否使用协议登录
-    """
-    rows = (await db.execute(
-        select(SystemSetting).where(
-            SystemSetting.key == "password_login.mode"
-        )
-    )).scalars().all()
-    m = {r.key: (r.value or "").strip() for r in rows}
-
-    mode = (m.get("password_login.mode") or "browser").lower()
-    if mode == "protocol":
-        return True
-    if mode != "browser":
-        logger.warning(f"账号密码登录方式 {mode or '空'} 无效，按浏览器登录处理")
-    return False
+class ReloginSettingsRequest(BaseModel):
+    enabled: bool
+    interval_hours: int = Field(strict=True, ge=1, le=MAX_INTERVAL_HOURS)
+    daily_time: str | None = Field(
+        default=None, strict=True, min_length=5, max_length=5, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+    )
 
 
 # ==================== 路由 ====================
@@ -92,7 +88,7 @@ async def password_login(
         except AccountLimitExceededError as exc:
             return {"success": False, "message": str(exc)}
 
-    use_protocol = await _decide_mode(account_service.session)
+    use_protocol = await use_protocol_login(account_service.session)
     logger.info(
         f"【{current_user.username}】账号密码登录 {request.account_id}: "
         f"{'协议' if use_protocol else '浏览器'}模式"
@@ -145,12 +141,77 @@ async def _proxy_ws_login(request: PasswordLoginRequest, user_id: int) -> dict:
         return {"success": False, "message": f"登录失败: {str(e)}"}
 
 
+@router.post("/relogin/{account_id}")
+async def start_account_relogin(
+    account_id: str,
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    try:
+        session_id = await account_relogin_service.start(current_user.id, account_id)
+    except ReloginError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+    return {"success": True, "session_id": session_id, "status": "processing"}
+
+
+@router.get("/relogin/{account_id}")
+async def get_account_relogin(
+    account_id: str,
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    try:
+        return await account_relogin_service.get_settings(current_user.id, account_id)
+    except ReloginError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+
+
+@router.put("/relogin/{account_id}")
+async def set_account_relogin(
+    account_id: str,
+    request: ReloginSettingsRequest,
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    changes = {}
+    if "daily_time" in request.model_fields_set:
+        changes["daily_time"] = time.fromisoformat(request.daily_time) if request.daily_time is not None else None
+    try:
+        return await account_relogin_service.set_settings(
+            current_user.id, account_id, request.enabled, request.interval_hours, **changes,
+        )
+    except ReloginError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+
+
+@relogin_internal_router.post("/dispatch")
+async def dispatch_account_relogin(
+    token: str | None = Header(default=None, alias=INTERNAL_AUTH_HEADER),
+):
+    require_valid_internal_token(token, settings.internal_api_token)
+    return {"success": True, "count": await account_relogin_service.dispatch()}
+
+
 @router.get("/check/{session_id}")
 async def check_login_status(
     session_id: str,
+    response: Response,
     current_user: User = Depends(deps.get_current_active_user),
 ):
     """查询登录状态：pl_ 前缀→本地协议会话（校验归属）；否则→代理 websocket。"""
+    if session_id.startswith(RELOGIN_PREFIX):
+        response.headers["Cache-Control"] = "no-store"
+        result = await account_relogin_service.status(current_user.id, session_id)
+        if result is None:
+            return {"status": "not_found", "message": "会话不存在或已过期"}
+        account_pk = result.pop("account_pk", None)
+        screenshot = result.pop("screenshot_path", None)
+        if screenshot:
+            try:
+                result["screenshot_path"] = sign_face_screenshot_url(
+                    screenshot, current_user, result["account_id"], account_pk=account_pk,
+                )
+            except ValueError:
+                logger.warning("账号重登验证截图不可用: account_pk={}", account_pk)
+        return result
+
     # 本地协议会话
     if session_id.startswith(SESSION_PREFIX):
         result = password_login_manager.get_status(session_id, current_user.id)
@@ -188,6 +249,10 @@ async def cancel_login(
     current_user: User = Depends(deps.get_current_active_user),
 ):
     """取消登录会话：pl_ 前缀→本地协议会话（校验归属）；否则→代理 websocket。"""
+    if session_id.startswith(RELOGIN_PREFIX):
+        ok = await account_relogin_service.cancel(current_user.id, session_id)
+        return {"success": ok, "message": "登录会话已取消" if ok else "会话不存在或已结束"}
+
     if session_id.startswith(SESSION_PREFIX):
         ok = password_login_manager.cancel(session_id, current_user.id)
         return {"success": ok, "message": "登录会话已取消" if ok else "会话不存在"}

@@ -74,6 +74,16 @@ const LOGIN_STATUS_LABELS: Record<string, { text: string; cls: string }> = {
 // 失败/跳过细分原因中文映射
 const FAILURE_REASON_LABELS: Record<string, string> = {
   bad_credentials: '账号或密码错误',
+  invalid_credentials: '账号或密码错误',
+  identity_mismatch: '登录账号身份不符',
+  verification_required: '需要本人验证',
+  verification_timeout: '验证超时',
+  reconnect_failed: '消息连接恢复失败',
+  account_changed: '账号信息在登录期间已更新',
+  authentication_failed: '账密认证失败',
+  login_unavailable: '登录服务暂不可用',
+  login_busy: '账号已有登录任务',
+  cancelled: '登录已取消',
   baxia_punish_captcha: '风控图形验证（如找松鼠）',
   account_info_missing: '无法获取账号信息',
   no_credentials: '未配置账号或密码',

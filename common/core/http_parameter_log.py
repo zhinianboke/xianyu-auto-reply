@@ -41,6 +41,7 @@ def _sensitive_key(key: str) -> bool:
     normalized = re.sub(r"[^a-z0-9]", "", key.lower())
     return normalized in {
         "key", "keyvalue", "pwd", "otp", "sign", "smtppass", "proxypass", "cardcode", "activationcode", "deliverycontent",
+        "verificationurl", "faceqrurl",
     } or bool(
         _CREDENTIAL_KEY.search(normalized)
     )

@@ -194,6 +194,8 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.error(f"停止 Goofish 定时采集任务失败: {e}")
 
+            await account_relogin_service.stop()
+
             # 关闭HTTP客户端
             from app.core.http_client import close_http_client
             await close_http_client()
@@ -294,8 +296,11 @@ logger.info("静态文件路径已挂载: /static -> {}", STATIC_ROOT)
 
 # 挂载API路由
 from app.api import api_router
+from app.api.routes.password_login import relogin_internal_router
+from app.services.account_relogin import account_relogin_service
 
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(relogin_internal_router)
 
 
 @app.get("/health")

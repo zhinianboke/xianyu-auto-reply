@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Plus, RefreshCw, QrCode, Key, Edit2, Trash2, Power, PowerOff, X, Loader2, Clock, CheckCircle, MessageSquare, Bot, Globe, Timer, ScanFace, ChevronLeft, ChevronRight, ChevronDown, ImagePlus, Filter, Repeat, MoreHorizontal, PackageCheck, Star, ShieldCheck, Flower2, Eye, EyeOff, Ban, Download, Upload, Send, Ticket, AlertCircle, Truck } from 'lucide-react'
-import { getAccountDetailsPaginated, deleteAccount, updateAccountCookie, updateAccountStatus, updateAccountsStatusBatch, closeAccountsNoticeBatch, clearTokenCacheBatch, updateAccountRemark, addAccount, generateQRLogin, checkQRLoginStatus, passwordLogin, checkPasswordLoginStatus, cancelPasswordLogin, updateAccountAutoConfirm, updateAccountPauseDuration, updateAccountMessageExpireTime, updateAccountReplyDelay, updateAccountLoginInfo, updateAccountScheduledRedelivery, updateAccountScheduledRate, updateAccountAutoPolish, updateAccountConfirmBeforeSend, updateAccountSendBeforeConfirm, updateAccountOnlySendCard, updateAccountAutoRedFlower, updateAccountAiReplyBlockOrderedUsers, getAIReplySettings, updateAIReplySettings, testAIConnection, fetchAIModels, AI_PROVIDER_OPTIONS, AI_PROVIDER_DEFAULT_BASE_URLS, getProxyConfig, updateProxyConfig, getFaceVerificationScreenshot, deleteFaceVerificationScreenshot, getConfirmReceiptMessage, updateConfirmReceiptMessage, uploadConfirmReceiptImage, exportAccountsExcel, importAccountsExcel, type AIProviderType, type AIModelOption, type ProxyConfig, type FaceVerificationScreenshot, type AccountFilterParams } from '@/api/accounts'
+import {
+  getAccountDetailsPaginated, deleteAccount, updateAccountCookie, updateAccountStatus, updateAccountsStatusBatch, closeAccountsNoticeBatch, clearTokenCacheBatch, updateAccountRemark, addAccount, generateQRLogin, checkQRLoginStatus, passwordLogin, checkPasswordLoginStatus, cancelPasswordLogin, updateAccountAutoConfirm, updateAccountPauseDuration, updateAccountMessageExpireTime, updateAccountReplyDelay, updateAccountLoginInfo, updateAccountScheduledRedelivery, updateAccountScheduledRate, updateAccountAutoPolish, updateAccountConfirmBeforeSend, updateAccountSendBeforeConfirm, updateAccountOnlySendCard, updateAccountAutoRedFlower, updateAccountAiReplyBlockOrderedUsers, getAIReplySettings, updateAIReplySettings, testAIConnection, fetchAIModels, AI_PROVIDER_OPTIONS, AI_PROVIDER_DEFAULT_BASE_URLS, getProxyConfig, updateProxyConfig, getFaceVerificationScreenshot, deleteFaceVerificationScreenshot, getConfirmReceiptMessage, updateConfirmReceiptMessage, uploadConfirmReceiptImage, exportAccountsExcel, importAccountsExcel, type AIProviderType, type AIModelOption, type ProxyConfig, type FaceVerificationScreenshot, type AccountFilterParams,
+  startAccountRelogin, type PasswordLoginStatus,
+} from '@/api/accounts'
 import { getDefaultReply, updateDefaultReply, uploadDefaultReplyImage } from '@/api/keywords'
 import { getAutoRateConfig, updateAutoRateConfig } from '@/api/autoRate'
 import { checkAdminDefaultPassword } from '@/api/auth'
@@ -17,10 +20,11 @@ import { getUserSetting } from '@/api/settings'
 import { DeliveryBlockRulesModal } from './DeliveryBlockRulesModal'
 import { RefundCancelModal } from './RefundCancelModal'
 import { AgreeDeliverModal } from './AgreeDeliverModal'
+import { AccountReloginScheduleModal } from './AccountReloginScheduleModal'
 import { AIPreReplyFields, DEFAULT_AI_PRE_REPLY } from './AIPreReplyFields'
 import type { AccountDetail } from '@/types'
 
-type ModalType = 'qrcode' | 'password' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
+type ModalType = 'qrcode' | 'password' | 'relogin' | 'relogin-schedule' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
 type DefaultReplyType = 'text' | 'api' | 'external_contact'
 
 const normalizeDefaultReplyType = (replyType: unknown): DefaultReplyType => {
@@ -175,6 +179,8 @@ export function Accounts() {
   const pwdLoginClosedRef = useRef(false)
   const pwdLoginRequestIdRef = useRef(0)
   const pwdSessionIdRef = useRef('')
+  const [reloginAccountId, setReloginAccountId] = useState('')
+  const [reloginResult, setReloginResult] = useState<PasswordLoginStatus | null>(null)
 
   // 手动输入状态
   const [manualAccountId, setManualAccountId] = useState('')
@@ -190,6 +196,7 @@ export function Accounts() {
   const [editUsername, setEditUsername] = useState('')
   const [editPassword, setEditPassword] = useState('')
   const [editPasswordVisible, setEditPasswordVisible] = useState(false)
+  const [editFocusLogin, setEditFocusLogin] = useState(false)
   const [editShowBrowser, setEditShowBrowser] = useState(false)
   const [editSaving, setEditSaving] = useState(false)
 
@@ -493,12 +500,13 @@ export function Accounts() {
   // 关闭弹窗时清理
   const closeModal = useCallback(() => {
     if (activeModal === 'ai-settings') aiSettingsRequest.current += 1
-    if (activeModal === 'password' && pwdStatus !== 'success') {
+    if (activeModal === 'password' || activeModal === 'relogin') {
       pwdLoginClosedRef.current = true
       pwdLoginRequestIdRef.current += 1
-      if (pwdSessionId) {
+      if (activeModal === 'password' && pwdStatus !== 'success' && pwdSessionId) {
         void cancelPwdSession(pwdSessionId)
       }
+      pwdSessionIdRef.current = ''
     }
     clearQrCheck()
     clearPwdCheck()
@@ -519,6 +527,8 @@ export function Accounts() {
     setPwdVerificationUrl('')
     setPwdScreenshotPath('')
     setPwdFaceQrUrl('')
+    setReloginAccountId('')
+    setReloginResult(null)
     setManualAccountId('')
     setManualCookie('')
     setManualLoading(false)
@@ -672,21 +682,26 @@ export function Accounts() {
   }
 
   // ==================== 密码登录 ====================
-  const startPwdCheck = (sessionId: string) => {
+  const startPwdCheck = (sessionId: string, isRelogin = false) => {
     clearPwdCheck()
     const pwdCheckRequestId = pwdLoginRequestIdRef.current
-    pwdCheckIntervalRef.current = setInterval(async () => {
+    let checking = false
+    const check = async () => {
+      if (checking) return
+      checking = true
       try {
         const result = await checkPasswordLoginStatus(sessionId)
         if (
           pwdLoginClosedRef.current ||
           pwdLoginRequestIdRef.current !== pwdCheckRequestId ||
-          (pwdSessionIdRef.current && pwdSessionIdRef.current !== sessionId)
+          pwdSessionIdRef.current !== sessionId
         ) {
           return
         }
-        
+
+        if (isRelogin) setReloginResult(result)
         switch (result.status) {
+          case 'pending':
           case 'processing':
             setPwdStatus('processing')
             break
@@ -703,6 +718,10 @@ export function Accounts() {
             clearPwdCheck()
             pwdSessionIdRef.current = ''
             setPwdSessionId('')
+            if (isRelogin) {
+              loadAccounts(pagination.page, pagination.pageSize, filters)
+              break
+            }
             addToast({
               type: 'success',
               message: result.is_new_account
@@ -730,8 +749,12 @@ export function Accounts() {
         }
       } catch {
         // 忽略网络错误，继续轮询
+      } finally {
+        checking = false
       }
-    }, 2000)
+    }
+    pwdCheckIntervalRef.current = setInterval(check, 2000)
+    if (isRelogin) void check()
   }
 
   const handlePasswordLogin = async (e: FormEvent) => {
@@ -793,6 +816,58 @@ export function Accounts() {
       if (isCurrentPwdLoginRequest()) {
         setPwdLoading(false)
       }
+    }
+  }
+
+  const openReloginProgress = async (accountId: string, sessionId?: string) => {
+    clearPwdCheck()
+    clearPwdSuccessCloseTimer()
+    const requestId = ++pwdLoginRequestIdRef.current
+    pwdLoginClosedRef.current = false
+    pwdSessionIdRef.current = ''
+    setPwdSessionId('')
+    setReloginAccountId(accountId)
+    setReloginResult(null)
+    setPwdStatus('processing')
+    setPwdErrorMessage('')
+    setPwdVerificationUrl('')
+    setPwdScreenshotPath('')
+    setPwdFaceQrUrl('')
+    setActiveModal('relogin')
+
+    const isCurrentRequest = () => (
+      pwdLoginRequestIdRef.current === requestId && !pwdLoginClosedRef.current
+    )
+    try {
+      const result = sessionId ? { success: true, session_id: sessionId } : await startAccountRelogin(accountId)
+      if (!isCurrentRequest()) return
+      if (result.success && result.session_id) {
+        pwdSessionIdRef.current = result.session_id
+        setPwdSessionId(result.session_id)
+        startPwdCheck(result.session_id, true)
+      } else {
+        setPwdStatus('failed')
+        setPwdErrorMessage(result.message || '无法发起重登')
+      }
+    } catch (error) {
+      if (!isCurrentRequest()) return
+      setPwdStatus('failed')
+      setPwdErrorMessage(getApiErrorMessage(error, '无法发起重登'))
+    }
+  }
+
+  const openReloginAction = (account: AccountDetail, action: 'relogin' | 'relogin-schedule') => {
+    if (account.owner_id != null && account.owner_id !== user?.user_id) return
+    if (!account.username || !account.login_password) {
+      openEditModal(account, true)
+      return
+    }
+    if (!account.enabled) return
+    if (action === 'relogin') {
+      void openReloginProgress(account.id)
+    } else {
+      setReloginAccountId(account.id)
+      setActiveModal(action)
     }
   }
 
@@ -1077,7 +1152,7 @@ export function Accounts() {
   }
 
   // ==================== 编辑账号 ====================
-  const openEditModal = (account: AccountDetail) => {
+  const openEditModal = (account: AccountDetail, focusLogin = false) => {
     setEditingAccount(account)
     setEditNote(account.note || '')
     setEditCookie(account.cookie || '')
@@ -1086,6 +1161,7 @@ export function Accounts() {
     setEditUsername(account.username || '')
     setEditPassword(account.login_password || '')
     setEditShowBrowser(account.show_browser || false)
+    setEditFocusLogin(focusLogin)
     setActiveModal('edit')
   }
 
@@ -1977,10 +2053,10 @@ export function Accounts() {
   // 组件卸载时清理
   useEffect(() => {
     return () => {
+      pwdLoginClosedRef.current = true
+      pwdLoginRequestIdRef.current += 1
       const activePwdSessionId = pwdSessionIdRef.current
-      if (activePwdSessionId) {
-        pwdLoginClosedRef.current = true
-        pwdLoginRequestIdRef.current += 1
+      if (activePwdSessionId && activeModalRef.current === 'password') {
         void cancelPasswordLogin(activePwdSessionId).finally(() => {
           if (pwdSessionIdRef.current === activePwdSessionId) {
             pwdSessionIdRef.current = ''
@@ -2713,6 +2789,28 @@ export function Accounts() {
                           </button>
                         </div>
                       </div>
+                      {(account.owner_id == null || account.owner_id === user?.user_id) && (
+                        <div className="mt-1 flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openReloginAction(account, 'relogin')}
+                            disabled={!account.enabled && Boolean(account.username && account.login_password)}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs text-sky-700 transition-colors hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-sky-400 dark:hover:bg-sky-900/30"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            立即重登
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openReloginAction(account, 'relogin-schedule')}
+                            disabled={!account.enabled && Boolean(account.username && account.login_password)}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-xs text-sky-700 transition-colors hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-sky-400 dark:hover:bg-sky-900/30"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            自动重登
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -2951,22 +3049,40 @@ export function Accounts() {
         </div>
       )}
 
-      {/* 密码登录弹窗 */}
-      {activeModal === 'password' && (
+      {activeModal === 'relogin-schedule' && reloginAccountId && (
+        <AccountReloginScheduleModal
+          key={reloginAccountId}
+          accountId={reloginAccountId}
+          onClose={closeModal}
+          onViewProgress={sessionId => void openReloginProgress(reloginAccountId, sessionId)}
+        />
+      )}
+
+      {/* 密码登录与重登共用状态弹窗 */}
+      {(activeModal === 'password' || activeModal === 'relogin') && (
         <div className="modal-overlay">
-          <div className="modal-content max-w-sm">
+          <div className="modal-content max-w-sm" role="dialog" aria-modal="true" aria-labelledby="password-login-title">
             <div className="modal-header">
-              <h2 className="modal-title">账号密码登录</h2>
-              <button onClick={closeModal} className="modal-close">
+              <h2 id="password-login-title" className="modal-title">{activeModal === 'relogin' ? '账密重登' : '账号密码登录'}</h2>
+              <button onClick={closeModal} className="modal-close" aria-label="关闭">
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {activeModal === 'relogin' && (
+              <p className="break-all px-4 pt-3 text-center text-sm text-slate-600 dark:text-slate-300">账号 {reloginAccountId}</p>
+            )}
             {/* 登录状态显示 */}
             {pwdStatus === 'processing' && (
-              <div className="modal-body flex flex-col items-center py-6">
+              <div className="modal-body flex flex-col items-center py-6" role="status">
                 <Loader2 className="w-10 h-10 text-blue-600 dark:text-blue-400 animate-spin" />
-                <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">正在登录，请稍候...</p>
-                <p className="mt-1 text-xs text-slate-400">可能需要进行滑块验证</p>
+                {reloginResult?.authentication_status === 'success' ? (
+                  <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">账密认证成功，正在恢复消息连接…</p>
+                ) : (
+                  <>
+                    <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">正在登录，请稍候...</p>
+                    <p className="mt-1 text-xs text-slate-400">可能需要进行验证</p>
+                  </>
+                )}
               </div>
             )}
             {pwdStatus === 'verification_required' && (
@@ -2997,11 +3113,20 @@ export function Accounts() {
               </div>
             )}
             {pwdStatus === 'success' && (
-              <div className="modal-body flex flex-col items-center py-6">
+              <div className="modal-body flex flex-col items-center py-6" role="status">
                 <div className="w-14 h-14 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
                   <CheckCircle className="w-7 h-7 text-green-600 dark:text-green-400" />
                 </div>
-                <p className="mt-3 font-medium text-green-600 dark:text-green-400">登录成功！</p>
+                <p className="mt-3 font-medium text-green-600 dark:text-green-400">
+                  {activeModal === 'relogin' ? '账密认证成功' : '登录成功！'}
+                </p>
+                {activeModal === 'relogin' && (
+                  <p className={`mt-2 text-center text-sm ${reloginResult?.connection_status === 'failed'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-slate-600 dark:text-slate-300'}`}>
+                    {reloginResult?.message || (reloginResult?.connection_status === 'connected' ? '消息连接已恢复' : '新会话已保存')}
+                  </p>
+                )}
               </div>
             )}
             {pwdStatus === 'failed' && (
@@ -3024,6 +3149,10 @@ export function Accounts() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (activeModal === 'relogin') {
+                      void openReloginProgress(reloginAccountId)
+                      return
+                    }
                     clearPwdCheck()
                     clearPwdSuccessCloseTimer()
                     if (pwdSessionId) {
@@ -3042,7 +3171,7 @@ export function Accounts() {
               </div>
             )}
             {/* 登录表单 */}
-            {pwdStatus === 'idle' && (
+            {activeModal === 'password' && pwdStatus === 'idle' && (
               <form onSubmit={handlePasswordLogin}>
                 <div className="modal-body space-y-4">
                   <div className="input-group">
@@ -3249,6 +3378,7 @@ export function Accounts() {
                         onChange={(e) => setEditUsername(e.target.value)}
                         className="input-ios"
                         placeholder="闲鱼账号/手机号"
+                        autoFocus={editFocusLogin}
                       />
                     </div>
                     <div className="input-group">

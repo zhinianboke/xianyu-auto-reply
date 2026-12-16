@@ -254,6 +254,10 @@ class ApiCookieRenewTaskService:
             and renew_result.new_cookies_str
             and renew_result.new_cookies_str != cookies_str
         ):
+            await session.refresh(account, with_for_update=True)
+            if (account.cookie or "") != cookies_str:
+                await session.commit()
+                return ApiCookieRenewResult(status="failed", error_message="Cookie 已更新，跳过旧会话的续期结果")
             account.cookie = renew_result.new_cookies_str
             # 清理浏览器 cookie 快照，避免 cookies_refresh_task 下次基于过期快照做差异检测
             account.metadata_json = clear_cookie_refresh_snapshot(account.metadata_json)

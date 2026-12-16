@@ -17,6 +17,7 @@ from common.models.default_reply import DefaultReply, DefaultReplyRecord
 from common.models.ai_chat_message import AIChatMessage
 from common.models.risk_control_log import XYRiskControlLog as RiskControlLog
 from common.models.account_login_log import XYAccountLoginLog
+from common.models.account_relogin import XYAccountRelogin
 from common.models.user_login_log import XYUserLoginLog
 from common.models.registration_log import RegistrationLog
 from common.models.email_log import XYEmailLog
@@ -100,6 +101,7 @@ __all__ = [
     "AIChatMessage",
     "RiskControlLog",
     "XYAccountLoginLog",
+    "XYAccountRelogin",
     "XYUserLoginLog",
     "RegistrationLog",
     "XYEmailLog",

@@ -21,8 +21,8 @@ class PasswordLoginStateManager:
     _instance = None
     _lock = threading.Lock()
     
-    # 正在处理中的账号: account_id -> 开始时间戳
-    _processing_accounts: Dict[str, float] = {}
+    # 正在处理中的账号: account_id -> (任务标识, 过期时间)
+    _processing_accounts: Dict[str, tuple[str | None, float]] = {}
     
     # 处理超时时间（秒），超过此时间自动清理状态
     PROCESSING_TIMEOUT = 300  # 5分钟
@@ -50,12 +50,16 @@ class PasswordLoginStateManager:
             
             return account_id in self._processing_accounts
     
-    def start_processing(self, account_id: str) -> bool:
+    def start_processing(
+        self, account_id: str, *, attempt_id: str | None = None, timeout: int | None = None
+    ) -> bool:
         """
         标记账号开始处理密码登录
         
         Args:
             account_id: 账号ID
+            attempt_id: 非空时仅允许该任务释放占用
+            timeout: 本任务占用时限，缺省使用原有超时配置
             
         Returns:
             True 表示成功标记（之前未在处理中），False 表示已在处理中
@@ -68,28 +72,33 @@ class PasswordLoginStateManager:
                 logger.info(f"【密码登录状态】账号 {account_id} 已在处理中，丢弃本次请求")
                 return False
             
-            self._processing_accounts[account_id] = time.time()
+            self._processing_accounts[account_id] = (
+                attempt_id,
+                time.monotonic() + (timeout if timeout is not None else self.PROCESSING_TIMEOUT),
+            )
             logger.info(f"【密码登录状态】账号 {account_id} 开始处理密码登录")
             return True
     
-    def finish_processing(self, account_id: str) -> None:
+    def finish_processing(self, account_id: str, *, attempt_id: str | None = None) -> None:
         """
         标记账号完成密码登录处理
         
         Args:
             account_id: 账号ID
+            attempt_id: 获取占用时使用的任务标识
         """
         with self._lock:
-            if account_id in self._processing_accounts:
+            active = self._processing_accounts.get(account_id)
+            if active is not None and active[0] == attempt_id:
                 del self._processing_accounts[account_id]
                 logger.info(f"【密码登录状态】账号 {account_id} 密码登录处理完成")
     
     def _cleanup_expired(self) -> None:
         """清理超时的处理状态（内部方法，需要在锁内调用）"""
-        current_time = time.time()
+        current_time = time.monotonic()
         expired = [
-            acc_id for acc_id, start_time in self._processing_accounts.items()
-            if current_time - start_time > self.PROCESSING_TIMEOUT
+            acc_id for acc_id, (_, expires_at) in self._processing_accounts.items()
+            if current_time >= expires_at
         ]
         for acc_id in expired:
             del self._processing_accounts[acc_id]

@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 import httpx
 from loguru import logger
@@ -33,6 +33,7 @@ from common.services.xianyu_login.login_do import (
     classify_login_response,
     post_login_do,
 )
+from common.utils.password_login import password_login_failure_reason
 from common.utils.xianyu_utils import trans_cookies
 
 # 最多解几次滑块（每次解完重发 login.do）
@@ -100,7 +101,7 @@ async def _collect_login_cookies(client: httpx.AsyncClient) -> Tuple[str, str]:
     try:
         await client.get("https://www.goofish.com/", follow_redirects=True)
     except Exception as e:
-        logger.warning(f"补齐首页 Cookie 失败（继续）: {e}")
+        logger.warning(f"补齐首页 Cookie 失败（继续）: {type(e).__name__}")
     cookies_str = "; ".join(f"{c.name}={c.value}" for c in client.cookies.jar)
     # 空串时 trans_cookies 会抛错，这里安全提取（空 unb 交由调用方按失败处理）
     unb = trans_cookies(cookies_str).get("unb", "") if cookies_str else ""
@@ -191,6 +192,7 @@ def _fail_protocol_login(
 async def run_protocol_login(
     *, session: Dict[str, Any], account_id: str, account: str, password: str,
     show_browser: bool, owner_id: int,
+    on_authenticated: Optional[Callable[[str, str], Awaitable[None]]] = None,
 ) -> None:
     """协议化密码登录主编排（在后台任务中运行，直接更新传入的 session 字典）。"""
     start = time.time()
@@ -261,7 +263,7 @@ async def run_protocol_login(
                         continue
                     _fail_protocol_login(
                         session,
-                        slider_message or f"过滑块{status}",
+                        "登录滑块未通过" if on_authenticated else (slider_message or f"过滑块{status}"),
                         account_id=account_id,
                     )
                     return
@@ -276,6 +278,7 @@ async def run_protocol_login(
                         session, account_id=account_id, account=account,
                         password=password, show_browser=show_browser,
                         owner_id=owner_id, cookies_str=cookies_str, unb=unb,
+                        on_authenticated=on_authenticated,
                     )
                     return
 
@@ -299,33 +302,58 @@ async def run_protocol_login(
                         session, account_id=account_id, account=account,
                         password=password, show_browser=show_browser,
                         owner_id=owner_id, cookies_str=cookies_str, unb=unb,
+                        on_authenticated=on_authenticated,
                     )
                     return
 
                 if result.branch == LoginBranch.FAIL:
                     session["status"] = "failed"
-                    session["error"] = result.fail_message or "账号或密码错误"
+                    if on_authenticated is None:
+                        session["error"] = result.fail_message or "账号或密码错误"
+                    else:
+                        reason = password_login_failure_reason(result.fail_message or "")
+                        session["failure_reason"] = reason
+                        session["error"] = (
+                            "闲鱼账号或密码错误，请核对已保存的登录信息"
+                            if reason == "invalid_credentials"
+                            else "闲鱼拒绝登录，请检查闲鱼账号状态后重试"
+                        )
                     return
 
                 # UNKNOWN：结构漂移/异常 ret
                 session["status"] = "failed"
                 session["error"] = "登录响应异常，请稍后重试或改用扫码登录"
-                logger.warning(f"【{account_id}】login.do 未知分支: {str(result.raw)[:300]}")
+                if on_authenticated is None:
+                    logger.warning(f"【{account_id}】login.do 未知分支: {str(result.raw)[:300]}")
+                else:
+                    logger.warning(f"【{account_id}】协议重登收到未知响应")
                 return
     except FaceVerificationError as fe:
         session["status"] = "failed"
         session["error"] = f"人脸验证失败：{fe}"
+        if on_authenticated is not None and "超时" in str(fe):
+            session["failure_reason"] = "verification_timeout"
     except Exception as e:
-        logger.exception(f"【{account_id}】协议登录异常")
         session["status"] = "failed"
-        session["error"] = f"登录失败：{e}"
+        if on_authenticated is None:
+            logger.exception(f"【{account_id}】协议登录异常")
+            session["error"] = f"登录失败：{e}"
+        else:
+            logger.error(f"【{account_id}】协议重登异常: {type(e).__name__}")
+            session["error"] = "登录服务异常，请稍后重试"
 
 
 async def _finish_success(
     session: Dict[str, Any], *, account_id: str, account: str, password: str,
     show_browser: bool, owner_id: int, cookies_str: str, unb: str,
+    on_authenticated: Optional[Callable[[str, str], Awaitable[None]]] = None,
 ) -> None:
     """成功收尾：入库 + 起 WS + 置成功态。"""
+    if on_authenticated is not None:
+        if not session.get("cancelled"):
+            await on_authenticated(cookies_str, unb)
+        return
+
     try:
         is_new, msg = await _save_and_start(
             account_id=account_id, account=account, password=password,

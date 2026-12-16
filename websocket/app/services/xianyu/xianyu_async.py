@@ -552,15 +552,18 @@ class XianyuAsync:
 
             if cookie_manager:
                 logger.info(f"【{self.cookie_id}】通过CookieManager重启实例...")
+                current_task = cookie_manager.tasks.get(self.cookie_id)
+                if current_task is not None and cookie_manager.instances.get(self.cookie_id) is not self:
+                    return
                 
                 # 使用 asyncio 调度重启，避免线程问题
                 async def delayed_restart():
                     """延迟重启，给当前任务时间清理"""
                     try:
                         await asyncio.sleep(2.0)
-                        # 直接调用异步方法
-                        await cookie_manager._stop_task_async(self.cookie_id)
-                        await cookie_manager._add_cookie_async(self.cookie_id, self.cookies_str, self.user_id)
+                        await cookie_manager._add_cookie_async(
+                            self.cookie_id, self.cookies_str, self.user_id, expected_task=current_task,
+                        )
                         logger.info(f"【{self.cookie_id}】实例重启请求已触发")
                     except Exception as e:
                         logger.error(f"【{self.cookie_id}】触发实例重启失败: {e}")

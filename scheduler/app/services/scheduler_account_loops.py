@@ -1,10 +1,12 @@
-"""原账号及维护任务循环，按原实现拆分，不改变原任务配置和执行逻辑。"""
+"""账号及维护任务循环。"""
 from __future__ import annotations
 
 import asyncio
 
 from loguru import logger
 
+from app.core.config import get_settings
+from app.core.http_client import get_http_client
 from app.services.scheduled_task_service import (
     TASK_CODE_API_COOKIE_RENEW,
     TASK_CODE_CLOSE_NOTICE,
@@ -18,7 +20,21 @@ from app.services.scheduled_task_service import (
 
 
 class SchedulerAccountLoops:
-    """原账号及维护任务循环，按原实现拆分，不改变原任务配置和执行逻辑。"""
+    """运行账号及维护任务。"""
+
+    async def _run_account_relogin_loop(self) -> None:
+        """定期通知网页后端派发已到期的账号重登。"""
+        backend_web = get_settings().backend_web_service_url.rstrip("/")
+        dispatch_url = f"{backend_web}/internal/password-login/relogin/dispatch"
+        logger.info("[定时任务调度] 账号定时重登任务循环开始")
+        while self._running:
+            try:
+                result = await get_http_client().post(dispatch_url, timeout=15, max_retries=1)
+                if result.get("success") is not True:
+                    logger.warning("[定时任务调度] 网页后端未确认账号定时重登派发")
+            except Exception as exc:
+                logger.warning("[定时任务调度] 账号定时重登派发失败: {}", type(exc).__name__)
+            await asyncio.sleep(30)
 
     async def _run_login_renew_loop(self) -> None:
         """登录续期任务执行循环"""
