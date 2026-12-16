@@ -275,6 +275,8 @@ async def update_account_cookies_in_db(
     new_cookies_str: str,
     owner_id: Optional[int] = None,
     session: Optional[AsyncSession] = None,
+    *,
+    expected_cookie: str | None = None,
 ) -> bool:
     """更新数据库中账号的Cookie
     
@@ -283,34 +285,40 @@ async def update_account_cookies_in_db(
         new_cookies_str: 新的Cookie字符串
         owner_id: 所属用户ID，传入后优先按 owner_id + account_id 精确命中
         session: 可选的数据库会话，为None时自动创建
+        expected_cookie: 发起续期时读取的 Cookie，指定后锁定账号并比较前值再写入
         
     Returns:
         是否更新成功
     """
-    try:
-        if session:
-            account = await get_account_by_identity(account_id, owner_id=owner_id, session=session)
-            if not account:
-                logger.warning(f"【{account_id}】数据库中未找到账号，无法更新Cookie")
-                return False
-            account.cookie = new_cookies_str
-            account.metadata_json = clear_cookie_refresh_snapshot(account.metadata_json)
-            session.add(account)
-            await session.commit()
+    async def save(db: AsyncSession) -> bool:
+        if expected_cookie is None:
+            account = await get_account_by_identity(account_id, owner_id=owner_id, session=db)
         else:
-            from common.db.session import async_session_maker
-            async with async_session_maker() as db_session:
-                account = await get_account_by_identity(account_id, owner_id=owner_id, session=db_session)
-                if not account:
-                    logger.warning(f"【{account_id}】数据库中未找到账号，无法更新Cookie")
-                    return False
-                account.cookie = new_cookies_str
-                account.metadata_json = clear_cookie_refresh_snapshot(account.metadata_json)
-                db_session.add(account)
-                await db_session.commit()
-        
+            query = select(XYAccount).where(XYAccount.account_id == account_id)
+            if owner_id is not None:
+                query = query.where(XYAccount.owner_id == owner_id)
+            query = query.order_by(XYAccount.id.desc()).limit(1)
+            account = await db.scalar(query.with_for_update().execution_options(populate_existing=True))
+            if account and (account.account_id != account_id or account.cookie != expected_cookie):
+                logger.info(f"【{account_id}】数据库中的 Cookie 已更新，忽略晚到的续期结果")
+                return False
+
+        if not account:
+            logger.warning(f"【{account_id}】数据库中未找到账号，无法更新Cookie")
+            return False
+        account.cookie = new_cookies_str
+        account.metadata_json = clear_cookie_refresh_snapshot(account.metadata_json)
+        db.add(account)
+        await db.commit()
         logger.info(f"【{account_id}】令牌过期后已更新Cookie到数据库")
         return True
+
+    try:
+        if session:
+            return await save(session)
+        from common.db.session import async_session_maker
+        async with async_session_maker() as db:
+            return await save(db)
     except Exception as e:
         logger.error(f"【{account_id}】更新Cookie到数据库失败: {e}")
         return False

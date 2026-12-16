@@ -161,7 +161,7 @@ class PlaywrightSliderService:
         self.page: Optional[Page] = None
         self._slide_response_code: Optional[int] = None
         self._cdp_touch_enabled = False
-        self._slider_profile_tempdir: Optional[tempfile.TemporaryDirectory] = None
+        self._profile_tempdir: Optional[tempfile.TemporaryDirectory] = None
 
         # 持久化用户数据目录（参照旧框架）
         self.user_data_dir = os.path.join(os.getcwd(), 'browser_data', f'user_{self.pure_user_id}')
@@ -262,11 +262,14 @@ class PlaywrightSliderService:
         except Exception as e:
             logger.warning(f"【{self.pure_user_id}】清理 Singleton 锁文件时出错（可忽略）: {e}")
 
-    def init_browser(self, add_stealth_script: bool = True) -> Optional[Page]:
+    def init_browser(
+        self, add_stealth_script: bool = True, *, isolate_profile: bool = False
+    ) -> Optional[Page]:
         """初始化浏览器 - 使用持久化上下文（参照旧框架）
         
         Args:
             add_stealth_script: 是否添加反检测脚本（密码登录时不需要）
+            isolate_profile: 使用独立目录，避免复用已登录的浏览器会话
         """
         try:
             logger.info(f"【{self.pure_user_id}】启动Playwright...")
@@ -313,16 +316,19 @@ class PlaywrightSliderService:
 
             browser_features = get_random_browser_features()
 
-            if add_stealth_script and self._slider_profile_tempdir is None:
+            if isolate_profile and self._profile_tempdir is None:
+                self._profile_tempdir = tempfile.TemporaryDirectory(prefix="xianyu-relogin-")
+                self.user_data_dir = self._profile_tempdir.name
+            elif add_stealth_script and self._profile_tempdir is None:
                 slider_sessions_dir = os.path.join(
                     os.getcwd(), 'browser_data', 'slider_sessions'
                 )
                 os.makedirs(slider_sessions_dir, exist_ok=True)
-                self._slider_profile_tempdir = tempfile.TemporaryDirectory(
+                self._profile_tempdir = tempfile.TemporaryDirectory(
                     prefix=f"{self.pure_user_id}_",
                     dir=slider_sessions_dir,
                 )
-                self.user_data_dir = self._slider_profile_tempdir.name
+                self.user_data_dir = self._profile_tempdir.name
                 logger.info(
                     f"【{self.pure_user_id}】滑块使用会话级临时浏览器目录: "
                     f"{self.user_data_dir}"
@@ -1507,15 +1513,14 @@ class PlaywrightSliderService:
             if "cannot switch to a different thread" not in str(e):
                 logger.warning(f"【{pure_id}】停止Playwright时出错: {e}")
 
-        # 密码登录保留持久化 user_data_dir；Token 滑块只清理本次创建的临时 profile。
-        if self._slider_profile_tempdir is not None:
+        if self._profile_tempdir is not None:
             try:
-                self._slider_profile_tempdir.cleanup()
-                logger.info(f"【{pure_id}】滑块临时浏览器目录已清理")
+                self._profile_tempdir.cleanup()
+                logger.info(f"【{pure_id}】临时浏览器目录已清理")
             except Exception as e:
-                logger.warning(f"【{pure_id}】清理滑块临时浏览器目录失败: {e}")
+                logger.warning(f"【{pure_id}】清理临时浏览器目录失败: {e}")
             finally:
-                self._slider_profile_tempdir = None
+                self._profile_tempdir = None
 
     def close(self):
         """关闭服务"""

@@ -350,14 +350,57 @@ export const deleteAccount = (id: string): Promise<ApiResponse> => {
   return del(`${COOKIE_PREFIX}/${id}`)
 }
 
-// 账号密码登录
-export const passwordLogin = (data: { account_id: string; account: string; password: string; show_browser?: boolean }): Promise<{
+interface PasswordLoginResponse {
   success: boolean
   session_id?: string
   status?: string
   message?: string
-}> => {
+}
+
+// 账号密码登录
+export const passwordLogin = (data: { account_id: string; account: string; password: string; show_browser?: boolean }): Promise<PasswordLoginResponse> => {
   return post(PASSWORD_LOGIN_PREFIX, data)
+}
+
+interface ReloginScheduleSettings {
+  enabled: boolean
+  interval_hours: number
+  daily_time: string | null
+}
+
+export const MAX_RELOGIN_INTERVAL_HOURS = 87600
+
+export interface AccountReloginSchedule extends ReloginScheduleSettings {
+  next_due_at: string | null
+  paused_reason: string | null
+  last_result: string | null
+  session_id: string | null
+}
+
+const accountReloginUrl = (accountId: string) => (
+  `${PASSWORD_LOGIN_PREFIX}/relogin/${encodeURIComponent(accountId)}`
+)
+
+export const startAccountRelogin = (accountId: string): Promise<PasswordLoginResponse> => {
+  return post(accountReloginUrl(accountId))
+}
+
+type ReloginScheduleResponse = AccountReloginSchedule | ApiResponse
+
+const readReloginSchedule = (result: ReloginScheduleResponse): AccountReloginSchedule => {
+  if ('enabled' in result) return result
+  throw new ApiBusinessError(result.message || '无法读取自动重登设置', result.code)
+}
+
+export const getAccountReloginSchedule = async (accountId: string): Promise<AccountReloginSchedule> => {
+  return readReloginSchedule(await get<ReloginScheduleResponse>(accountReloginUrl(accountId)))
+}
+
+export const updateAccountReloginSchedule = async (
+  accountId: string,
+  settings: ReloginScheduleSettings,
+): Promise<AccountReloginSchedule> => {
+  return readReloginSchedule(await put<ReloginScheduleResponse>(accountReloginUrl(accountId), settings))
 }
 
 // 生成扫码登录二维码
@@ -407,9 +450,7 @@ export const checkQRLoginStatus = async (sessionId: string): Promise<{
   }
 }
 
-// 检查密码登录状态
-export const checkPasswordLoginStatus = async (sessionId: string): Promise<{
-  success: boolean
+export interface PasswordLoginStatus {
   status: 'pending' | 'processing' | 'success' | 'failed' | 'verification_required' | 'not_found'
   message?: string
   account_id?: string
@@ -420,30 +461,14 @@ export const checkPasswordLoginStatus = async (sessionId: string): Promise<{
   // 协议登录：触发人脸时的人脸二维码（base64 data-url）
   face_qr_url?: string
   error?: string
-}> => {
-  const result = await get<{
-    status: string
-    message?: string
-    account_id?: string
-    is_new_account?: boolean
-    cookie_count?: number
-    verification_url?: string
-    screenshot_path?: string
-    face_qr_url?: string
-    error?: string
-  }>(`${PASSWORD_LOGIN_PREFIX}/check/${sessionId}`)
-  return {
-    success: result.status === 'success',
-    status: result.status as 'pending' | 'processing' | 'success' | 'failed' | 'verification_required' | 'not_found',
-    message: result.message,
-    account_id: result.account_id,
-    is_new_account: result.is_new_account,
-    cookie_count: result.cookie_count,
-    verification_url: result.verification_url,
-    screenshot_path: result.screenshot_path,
-    face_qr_url: result.face_qr_url,
-    error: result.error,
-  }
+  authentication_status?: string | null
+  connection_status?: string | null
+}
+
+// 检查密码登录状态
+export const checkPasswordLoginStatus = async (sessionId: string): Promise<PasswordLoginStatus & { success: boolean }> => {
+  const result = await get<PasswordLoginStatus>(`${PASSWORD_LOGIN_PREFIX}/check/${encodeURIComponent(sessionId)}`)
+  return { ...result, success: result.status === 'success' }
 }
 
 // 取消密码登录会话

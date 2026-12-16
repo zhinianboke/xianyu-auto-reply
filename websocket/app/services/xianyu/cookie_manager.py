@@ -7,13 +7,18 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, Dict, List, Optional, Tuple
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from loguru import logger
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.session import async_session_maker
 from common.models import User, XYAccount
+from common.models.account_relogin import XYAccountRelogin
+from common.models.token_cache import TokenCache
 from common.utils.time_utils import get_beijing_now_naive
+from common.utils.xianyu_utils import extract_account_user_id_from_cookie
 
 from .cookie_manager_lifecycle import CookieManagerLifecycle
 from .utils import safe_str
@@ -58,12 +63,13 @@ class CookieManager(CookieManagerLifecycle):
         
         # 运行中的任务 {cookie_id: asyncio.Task}
         self.tasks: Dict[str, asyncio.Task] = {}
+        self._relogin_connections: WeakKeyDictionary[asyncio.Task, str] = WeakKeyDictionary()
         
         # XianyuLive实例 {cookie_id: XianyuLive}
         self.instances: Dict[str, Any] = {}
         
         # 每个cookie_id的任务锁，防止重复创建
-        self._task_locks: Dict[str, asyncio.Lock] = {}
+        self._task_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         
         # 管理器锁
         self._lock = asyncio.Lock()
@@ -101,9 +107,7 @@ class CookieManager(CookieManagerLifecycle):
 
     async def _get_task_lock(self, cookie_id: str) -> asyncio.Lock:
         """获取指定cookie_id的任务锁"""
-        if cookie_id not in self._task_locks:
-            self._task_locks[cookie_id] = asyncio.Lock()
-        return self._task_locks[cookie_id]
+        return self._task_locks.setdefault(cookie_id, asyncio.Lock())
 
     def _mark_account_change(self, cookie_id: str):
         """记录配置加载期间的账号操作，避免数据库快照覆盖最新内存状态。"""
@@ -216,11 +220,14 @@ class CookieManager(CookieManagerLifecycle):
         user_id: Optional[int] = None,
         *,
         restart_existing: bool = True,
+        expected_task: asyncio.Task | None = None,
     ):
         """添加账号任务；restart_existing=False 时跳过已运行或已禁用账号。"""
         lock = await self._get_task_lock(cookie_id)
         
         async with lock:
+            if expected_task is not None and self.tasks.get(cookie_id) is not expected_task:
+                return
             if restart_existing:
                 self._mark_account_change(cookie_id)
             if not restart_existing and not self.cookie_status.get(cookie_id, False):
@@ -245,19 +252,82 @@ class CookieManager(CookieManagerLifecycle):
                     self.tasks.pop(cookie_id, None)
                     logger.info(f"【{cookie_id}】旧任务已完成，已移除")
             
-            # 更新内存
-            self.cookies[cookie_id] = cookie_value
-            if user_id is not None:
-                self.user_ids[cookie_id] = user_id
-            else:
-                self.user_ids.setdefault(cookie_id, None)
-            
-            # 创建并启动任务
-            loop = self._get_loop()
-            task = loop.create_task(self._run_xianyu(cookie_id, cookie_value, user_id))
-            self.tasks[cookie_id] = task
-            
-            logger.info(f"已启动账号任务: {cookie_id} (用户ID: {user_id})")
+            self._start_cookie_task(cookie_id, cookie_value, user_id)
+
+    def _start_cookie_task(self, cookie_id: str, cookie_value: str, user_id: int | None) -> asyncio.Task:
+        self.cookies[cookie_id] = cookie_value
+        if user_id is not None:
+            self.user_ids[cookie_id] = user_id
+        else:
+            self.user_ids.setdefault(cookie_id, None)
+
+        task = self._get_loop().create_task(self._run_xianyu(cookie_id, cookie_value, user_id))
+        self.tasks[cookie_id] = task
+        logger.info(f"已启动账号任务: {cookie_id} (用户ID: {user_id})")
+        return task
+
+    @staticmethod
+    async def _read_relogin_cookie(
+        db: AsyncSession, cookie_id: str, user_id: int, session_id: str, *, lock: bool = False,
+    ) -> tuple[str, str] | None:
+        query = (
+            select(XYAccount.account_id, XYAccount.cookie, XYAccount.unb, XYAccountRelogin.session_id)
+            .join(XYAccountRelogin, XYAccountRelogin.account_pk == XYAccount.id)
+            .where(
+                XYAccount.account_id == cookie_id,
+                XYAccount.owner_id == user_id,
+                XYAccount.status == "active",
+                XYAccountRelogin.session_id == session_id,
+                XYAccountRelogin.status == "reconnecting",
+                XYAccountRelogin.lease_until > get_beijing_now_naive(),
+            )
+        )
+        account = (await db.execute(query.with_for_update() if lock else query)).one_or_none()
+        if account is None or account.account_id != cookie_id or account.session_id != session_id:
+            return None
+        unb = extract_account_user_id_from_cookie(account.cookie)
+        if not unb or (account.unb and account.unb != unb):
+            return None
+        return account.cookie, unb
+
+    async def reconnect_after_relogin(self, cookie_id: str, user_id: int, session_id: str) -> bool:
+        """使用已提交的重登 Cookie 接替旧连接，重复请求复用已启动的任务。"""
+        lock = await self._get_task_lock(cookie_id)
+        async with lock:
+            if not self.get_cookie_status(cookie_id):
+                return False
+            async with async_session_maker() as db:
+                if await self._read_relogin_cookie(db, cookie_id, user_id, session_id) is None:
+                    return False
+
+            task = self.tasks.get(cookie_id)
+            if task is not None and not task.done() and self._relogin_connections.get(task) == session_id:
+                return True
+            self._mark_account_change(cookie_id)
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                self.tasks.pop(cookie_id, None)
+
+            # 旧连接退出前仍可能写回 Token，退出后再次清理才不会将其交给新连接。
+            async with async_session_maker.begin() as db:
+                current = await self._read_relogin_cookie(db, cookie_id, user_id, session_id, lock=True)
+                if current is None or not self.get_cookie_status(cookie_id):
+                    return False
+                cookie_value, unb = current
+                now = get_beijing_now_naive()
+                await db.execute(update(TokenCache).where(TokenCache.user_id == unb).values(
+                    token="", device_id="", expire_at=now, renew_expire_at=now, updated_at=now,
+                ))
+
+            if not self.get_cookie_status(cookie_id):
+                return False
+            self.cookie_status.setdefault(cookie_id, True)
+            self.keywords.setdefault(cookie_id, [])
+            self.auto_confirm_settings.setdefault(cookie_id, True)
+            task = self._start_cookie_task(cookie_id, cookie_value, user_id)
+            self._relogin_connections[task] = session_id
+            return True
 
     async def _remove_cookie_async(self, cookie_id: str):
         """异步移除Cookie"""
@@ -297,7 +367,6 @@ class CookieManager(CookieManagerLifecycle):
             self.auto_confirm_settings.pop(cookie_id, None)
             self.user_ids.pop(cookie_id, None)
             self.instances.pop(cookie_id, None)
-            self._task_locks.pop(cookie_id, None)
             
             logger.info(f"已移除账号: {cookie_id}")
 
@@ -427,12 +496,17 @@ class CookieManager(CookieManagerLifecycle):
                 connection_state = instance.connection_state.value
                 is_connected = connection_state == "connected"
         
-        return {
+        status = {
             "status": "running" if not task.done() else "stopped",
             "running": not task.done(),
             "connection_state": connection_state,
             "is_connected": is_connected,
         }
+        if not task.done():
+            relogin_session_id = self._relogin_connections.get(task)
+            if relogin_session_id is not None:
+                status["relogin_session_id"] = relogin_session_id
+        return status
 
     def get_connection_stats(self) -> dict:
         """统计真实 WebSocket 连接状态

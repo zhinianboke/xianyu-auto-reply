@@ -232,7 +232,8 @@ class CookiesRefreshTaskService:
             )
 
         old_cookie_snapshot = get_cookie_refresh_snapshot(account.metadata_json)
-        normalized_cookie_string = normalize_cookie_string(account.cookie or "")
+        old_cookie_string = account.cookie or ""
+        normalized_cookie_string = normalize_cookie_string(old_cookie_string)
         if not normalized_cookie_string and not old_cookie_snapshot:
             schedule.last_status = "failed"
             schedule.last_error_message = "账号Cookie为空，且无完整Cookie快照，无法执行续期"
@@ -253,6 +254,10 @@ class CookiesRefreshTaskService:
         refresh_time = get_beijing_now_naive()
         next_expire_at = self._build_success_expire_at(refresh_time)
 
+        await session.refresh(account, with_for_update=True)
+        if (account.cookie or "") != old_cookie_string:
+            await session.commit()
+            return CookiesRefreshProcessResult(status="failed", message="Cookie 已更新，跳过旧会话的续期结果")
         account.cookie = merged_cookie_string
         account.metadata_json = set_cookie_refresh_snapshot(account.metadata_json, new_cookie_snapshot)
         account.last_refresh_at = refresh_time

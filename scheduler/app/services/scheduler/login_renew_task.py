@@ -187,6 +187,12 @@ class LoginRenewTaskService:
             status = result.get("status", "failed")
             message = result.get("message")
             new_cookies = result.get("new_cookies")
+
+            if (new_cookies and new_cookies != cookies_str) or status in ("session_expired", "token_empty"):
+                await session.refresh(account, with_for_update=True)
+                if account.cookie != cookies_str:
+                    await session.commit()
+                    return "success", "Cookie 已更新，跳过旧会话的续期结果"
             
             # 如果获取到新Cookie，更新数据库
             if new_cookies and new_cookies != cookies_str:

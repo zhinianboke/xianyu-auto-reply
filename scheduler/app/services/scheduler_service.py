@@ -109,6 +109,7 @@ class SchedulerService(SchedulerOrderLoops, SchedulerAccountLoops, SchedulerBusi
         self._fetch_refund_orders_task_handle: Optional[asyncio.Task] = None
         self._fetch_items_task_handle: Optional[asyncio.Task] = None
         self._login_renew_task_handle: Optional[asyncio.Task] = None
+        self._account_relogin_task_handle: asyncio.Task | None = None
         self._token_renewal_task_handle: Optional[asyncio.Task] = None
         self._cookies_refresh_task_handle: Optional[asyncio.Task] = None
         self._api_cookie_renew_task_handle: Optional[asyncio.Task] = None
@@ -212,6 +213,7 @@ class SchedulerService(SchedulerOrderLoops, SchedulerAccountLoops, SchedulerBusi
         self._fetch_refund_orders_task_handle = asyncio.create_task(self._run_fetch_refund_orders_loop())
         self._fetch_items_task_handle = asyncio.create_task(self._run_fetch_items_loop())
         self._login_renew_task_handle = asyncio.create_task(self._run_login_renew_loop())
+        self._account_relogin_task_handle = asyncio.create_task(self._run_account_relogin_loop())
         self._token_renewal_task_handle = asyncio.create_task(self._run_token_renewal_loop())
         self._cookies_refresh_task_handle = asyncio.create_task(self._run_cookies_refresh_loop())
         self._api_cookie_renew_task_handle = asyncio.create_task(self._run_api_cookie_renew_loop())
@@ -276,6 +278,9 @@ class SchedulerService(SchedulerOrderLoops, SchedulerAccountLoops, SchedulerBusi
         if self._login_renew_task_handle:
             self._login_renew_task_handle.cancel()
             self._login_renew_task_handle = None
+        if self._account_relogin_task_handle:
+            self._account_relogin_task_handle.cancel()
+            self._account_relogin_task_handle = None
         if self._token_renewal_task_handle:
             self._token_renewal_task_handle.cancel()
             self._token_renewal_task_handle = None

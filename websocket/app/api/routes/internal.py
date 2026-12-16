@@ -12,7 +12,7 @@ import asyncio
 from functools import partial
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from common.db.session import async_session_maker
@@ -69,11 +69,15 @@ router = APIRouter(
     dependencies=[Depends(require_internal_auth)],
 )
 
-
 class StartAccountRequest(BaseModel):
     """启动账号请求"""
     cookie_value: str | None = None  # 可选，不传则从数据库获取
     user_id: int | None = None
+
+
+class ReloginReconnectRequest(BaseModel):
+    user_id: int = Field(gt=0)
+    session_id: str = Field(min_length=1, max_length=64)
 
 
 class SendMessageRequest(BaseModel):
@@ -395,6 +399,26 @@ async def restart_account(account_id: str, request: StartAccountRequest = None):
             "message": f"重启账号任务失败: {str(e)}",
             "data": None,
         }
+
+
+@router.post("/accounts/{account_id}/relogin-reconnect")
+async def reconnect_account_after_relogin(account_id: str, request: ReloginReconnectRequest):
+    """用已保存的新 Cookie 启动此重登会话的连接任务。"""
+    from app.services.xianyu.cookie_manager import get_manager
+    from loguru import logger
+
+    try:
+        if not await get_manager().reconnect_after_relogin(account_id, request.user_id, request.session_id):
+            return {"success": False, "code": 409, "message": "账号或重登任务已失效", "data": None}
+        return {
+            "success": True,
+            "code": 200,
+            "message": "已启动重登连接任务",
+            "data": {"account_id": account_id, "status": "restarting", "relogin_session_id": request.session_id},
+        }
+    except Exception as exc:
+        logger.error("【{}】启动重登连接任务失败: {}", account_id, type(exc).__name__)
+        return {"success": False, "code": 500, "message": "启动重登连接任务失败", "data": None}
 
 
 @router.post("/captcha/solve")

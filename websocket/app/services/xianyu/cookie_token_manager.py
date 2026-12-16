@@ -72,6 +72,7 @@ class CookieTokenManager:
             parent: XianyuLive实例，用于访问共享资源
         """
         self.parent = parent
+        self._persisted_cookie = parent.cookies_str
         self._startup_expired_cache_available = True
         self._last_cache_lookup_succeeded = True
         self._cached_token_in_use: str | None = None
@@ -486,7 +487,7 @@ class CookieTokenManager:
         self._refetch_new_token = None
         self._refetch_new_cookies = {}
 
-    async def update_config_cookies(self) -> bool:
+    async def update_config_cookies(self, *, expected_cookie: str) -> bool:
         """更新数据库中的 Cookie（不覆盖账号密码等其他字段）。
 
         Returns:
@@ -501,15 +502,12 @@ class CookieTokenManager:
                     if hasattr(self.parent, 'user_id') and self.parent.user_id:
                         current_user_id = self.parent.user_id
 
-                    # 打印要保存的x5sec值
-                    cookies_dict = trans_cookies(self.cookies_str)
-                    logger.warning(f"【{self.cookie_id}】update_config_cookies保存的x5sec: {cookies_dict.get('x5sec', '无')[:80]}...")
-                    
-                    # 使用 update_cookie_account_info 避免覆盖其他字段
+                    new_cookie = self.cookies_str
                     success = await update_account_cookies_in_db(
                         self.cookie_id, 
-                        self.cookies_str,
+                        new_cookie,
                         owner_id=current_user_id,
+                        expected_cookie=expected_cookie,
                     )
                     if not success:
                         logger.warning(f"更新Cookie到数据库失败: {self.cookie_id}")
@@ -519,6 +517,7 @@ class CookieTokenManager:
                         )
                         return False
                     else:
+                        self._persisted_cookie = new_cookie
                         logger.warning(f"已更新Cookie到数据库: {self.cookie_id}")
                         return True
                 except Exception as e:
@@ -666,6 +665,7 @@ class CookieTokenManager:
         Returns:
             更新后的 Cookie 字符串；验证未完成时返回 None。
         """
+        expected_cookie = self._persisted_cookie
         try:
             import os
 
@@ -723,6 +723,7 @@ class CookieTokenManager:
 
             async def _persist_refetched_cookie_updates() -> bool:
                 """合并并写回重取验证链接时下发的 Cookie。"""
+                nonlocal expected_cookie
                 refetched_cookies = dict(
                     getattr(self, "_refetch_new_cookies", {}) or {}
                 )
@@ -733,12 +734,13 @@ class CookieTokenManager:
                     self.cookies_str = "; ".join(
                         f"{key}={value}" for key, value in self.cookies.items()
                     )
-                    if not await self.update_config_cookies():
+                    if not await self.update_config_cookies(expected_cookie=expected_cookie):
                         logger.error(
                             f"【{self.cookie_id}】重取验证链接时下发的"
                             "Cookie未能写回数据库"
                         )
                         return False
+                    expected_cookie = self._persisted_cookie
                     logger.info(
                         f"【{self.cookie_id}】已合并并写回重取验证链接时下发的"
                         f" {len(refetched_cookies)} 个Cookie字段"
@@ -908,7 +910,7 @@ class CookieTokenManager:
                         # 打印更新后的x5sec值
                         logger.warning(f"【{self.cookie_id}】准备保存到数据库的x5sec: {updated_cookies.get('x5sec', '无')}")
 
-                        if not await self.update_config_cookies():
+                        if not await self.update_config_cookies(expected_cookie=expected_cookie):
                             raise RuntimeError("滑块Cookie写回数据库失败")
                         logger.info(f"【{self.cookie_id}】滑块验证成功后，数据库cookies已自动更新")
                         logger.info(f"【{self.cookie_id}】滑块验证成功: 新增{new_cookie_count}个x5, 更新{updated_cookie_count}个x5")
@@ -1031,7 +1033,7 @@ class CookieTokenManager:
 
     # ==================== Cookie更新并重启 ====================
 
-    async def update_cookies_and_restart(self, new_cookies_str: str):
+    async def update_cookies_and_restart(self, new_cookies_str: str, *, expected_cookie: str):
         """更新cookies并重启任务"""
         try:
             logger.info(f"【{self.cookie_id}】开始更新cookies并重启任务...")
@@ -1063,7 +1065,7 @@ class CookieTokenManager:
             self.cookies = merged_cookies_dict
 
             # 更新数据库
-            if not await self.update_config_cookies():
+            if not await self.update_config_cookies(expected_cookie=expected_cookie):
                 self.cookies_str = "; ".join(
                     f"{key}={value}" for key, value in current_cookies_dict.items()
                 )
@@ -1252,6 +1254,7 @@ class CookieTokenManager:
                     account_info = await self._load_account_info()
                     if account_info and account_info.get('cookie_value'):
                         new_cookies_str = account_info.get('cookie_value')
+                        self._persisted_cookie = new_cookies_str
                         if new_cookies_str != self.cookies_str:
                             logger.info(f"【{self.cookie_id}】检测到数据库中的cookie已更新，重新加载cookie")
                             self.cookies_str = new_cookies_str
@@ -1266,6 +1269,7 @@ class CookieTokenManager:
                 f"【{self.cookie_id}】发起Token刷新API请求，"
                 f"使用{get_token_api_mode_label(config.mode)}，来源={config.remote_settings.source}"
             )
+            expected_cookie = self._persisted_cookie
             api_result = await request_configured_im_token(
                 self.cookies_str,
                 self.device_id,
@@ -1287,7 +1291,7 @@ class CookieTokenManager:
             if new_cookies:
                 self.cookies.update(new_cookies)
                 self.cookies_str = '; '.join([f"{k}={v}" for k, v in self.cookies.items()])
-                if await self.update_config_cookies():
+                if await self.update_config_cookies(expected_cookie=expected_cookie):
                     logger.warning("已更新Cookie到数据库")
                 else:
                     logger.error(
@@ -1575,13 +1579,14 @@ class CookieTokenManager:
                 logger.info(f"【{self.cookie_id}】先尝试接口续期（silentHasLogin + setLoginSettings）...")
                 # 记录续期前的全量cookies
                 logger.info(f"【{self.cookie_id}】[续期前全量Cookies] {self.cookies_str}")
+                expected_cookie = self._persisted_cookie
                 renew_result = await cookie_renew_api_service.renew(self.cookies_str, self.cookie_id)
 
                 # 不管续期是否成功，只要有Cookie字段更新就先写入数据库
                 if renew_result.updated_cookie_names:
                     self.cookies_str = renew_result.new_cookies_str
                     self.cookies = trans_cookies(self.cookies_str)
-                    if not await self.update_config_cookies():
+                    if not await self.update_config_cookies(expected_cookie=expected_cookie):
                         raise RuntimeError("接口续期Cookie写回数据库失败")
                     logger.info(
                         f"【{self.cookie_id}】接口返回Cookie已更新 "
@@ -1637,6 +1642,7 @@ class CookieTokenManager:
             
             # 检查数据库中的cookie是否已经更新
             db_cookie_value = account_info.get('cookie_value', '')
+            self._persisted_cookie = db_cookie_value
             if db_cookie_value and db_cookie_value != self.cookies_str:
                 logger.info(f"【{self.cookie_id}】检测到数据库中的cookie已更新，重新加载cookie")
                 self.cookies_str = db_cookie_value
@@ -1731,7 +1737,7 @@ class CookieTokenManager:
                 except Exception as notify_e:
                     logger.warning(f"【{self.cookie_id}】发送通知失败: {self._safe_str(notify_e)}")
                 
-                update_success = await self.update_cookies_and_restart(new_cookies_str)
+                update_success = await self.update_cookies_and_restart(new_cookies_str, expected_cookie=db_cookie_value)
                 
                 if update_success:
                     logger.info(f"【{self.cookie_id}】Cookie更新并重启任务成功")

@@ -19,8 +19,11 @@ import warnings
 from contextlib import asynccontextmanager, contextmanager
 
 from loguru import logger
-from sqlalchemy import func, insert, select, text
-from sqlalchemy.exc import IntegrityError, SAWarning
+from sqlalchemy import Time, func, insert, inspect, select, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.engine.interfaces import ReflectedColumn
+from sqlalchemy.exc import DBAPIError, IntegrityError, SAWarning
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from common.db.default_publish_addresses import (
     REMOVED_PUBLISH_ADDRESS_PREFIXES,
@@ -46,6 +49,7 @@ from common.db.registration_log_schema import ensure_registration_log_schema
 from common.db.query_indexes import ensure_query_indexes
 from common.db.session import async_engine, async_session_maker
 from common.db.query_conditions import not_deleted
+from common.models.account_relogin import XYAccountRelogin
 from common.models.card import Card
 from common.models.card_item_relation import CardItemRelation
 from common.models.listing_monitor_item import LISTING_MONITOR_ITEM_QUERY_INDEXES, ListingMonitorItem
@@ -219,6 +223,31 @@ async def init_advisory_lock():
                 logger.warning(f"释放数据库自检锁失败（连接关闭后会自动释放）: {exc}")
             finally:
                 await conn.close()
+
+
+async def ensure_account_relogin_schema(conn: AsyncConnection) -> None:
+    """创建重登表并为已有计划补齐可空的每日执行时间。"""
+    table = XYAccountRelogin.__table__
+    await conn.run_sync(table.create, checkfirst=True)
+
+    def read_daily_time(sync: Connection) -> ReflectedColumn | None:
+        columns = inspect(sync).get_columns(table.name)
+        return next((column for column in columns if column["name"] == "daily_time"), None)
+
+    column = await conn.run_sync(read_daily_time)
+    if column is None:
+        try:
+            await conn.execute(text("ALTER TABLE xy_account_relogin ADD COLUMN daily_time TIME NULL"))
+        except DBAPIError as exc:
+            # 启动锁超时时可能由另一进程完成同一迁移，只有重复列允许继续复核。
+            if (conn.dialect.name not in {"mysql", "mariadb"} or exc.connection_invalidated
+                    or getattr(exc.orig, "args", ())[:1] != (1060,)):
+                raise
+        else:
+            logger.info("已添加 xy_account_relogin.daily_time")
+        column = await conn.run_sync(read_daily_time)
+    if column is None or not isinstance(column["type"], Time) or not column["nullable"]:
+        raise RuntimeError("xy_account_relogin.daily_time 字段结构异常，请核对数据库结构")
 
 
 class DatabaseInitializer:
@@ -2465,8 +2494,10 @@ class DatabaseInitializer:
                     logger.info(f"✓ 表 {table_name} 已就绪")
                 except Exception as e:
                     logger.warning(f"✗ 表 {table_name} 创建失败: {describe_ddl_error(e)}")
+
+            await ensure_account_relogin_schema(conn)
         
-        logger.info(f"数据表创建完成，共 {len(self.TABLES_DDL)} 张表")
+        logger.info(f"数据表创建完成，共 {len(self.TABLES_DDL) + 1} 张表")
         
         # 执行字段迁移
         await self.migrate_columns()

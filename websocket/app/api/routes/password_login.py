@@ -18,14 +18,16 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import update
 
 from common.models.token_cache import TokenCache
 from common.utils.time_utils import get_beijing_now_naive
 from app.api.deps import require_internal_auth
+from app.services.captcha.password_authentication import BrowserPasswordAuthentication
+from app.services.captcha.password_login_state import password_login_state
 
 router = APIRouter(
     prefix="/password-login", tags=["密码登录"],
@@ -42,6 +44,14 @@ class PasswordLoginRequest(BaseModel):
     password: str
     show_browser: bool = False
     user_id: int  # 用户ID，由backend-web传入
+
+
+class BrowserAuthenticationRequest(PasswordLoginRequest):
+    """Backend-Web 发起的已有账号浏览器认证。"""
+
+    session_id: str = Field(pattern=r"^rl_[A-Za-z0-9_-]{12,64}$")
+    user_id: int = Field(ge=1)
+    password: str = Field(repr=False)
 
 
 class PasswordLoginResponse(BaseModel):
@@ -72,6 +82,82 @@ password_login_sessions: Dict[str, Dict[str, Any]] = {}
 
 # 会话锁
 password_login_locks: Dict[str, asyncio.Lock] = {}
+
+_BROWSER_AUTHENTICATION_TTL = 780
+_browser_authentications: dict[str, BrowserPasswordAuthentication] = {}
+_browser_authentication_tasks: set[asyncio.Task] = set()
+
+
+def _expire_browser_authentication(session_id: str, task_state: BrowserPasswordAuthentication) -> None:
+    if _browser_authentications.get(session_id) is task_state:
+        _browser_authentications.pop(session_id)
+    if task_state.expiry is not None:
+        task_state.expiry.cancel()
+        task_state.expiry = None
+    task_state.cancelled.set()
+    task_state.result = {"status": "cancelled"}
+
+
+@router.post("/authenticate", include_in_schema=False)
+async def start_browser_authentication(request: BrowserAuthenticationRequest) -> dict:
+    """仅执行账密认证，保留原账号和 Cookie，供内部重登流程使用。"""
+    existing = _browser_authentications.get(request.session_id)
+    if existing is not None:
+        return {
+            "success": existing.owner_id == request.user_id and existing.account_id == request.account_id
+        }
+    if not (request.account_id and request.account and request.password):
+        return {"success": False, "message": "账号ID、登录账号和密码不能为空"}
+    if not password_login_state.start_processing(
+        request.account_id,
+        attempt_id=request.session_id,
+        timeout=_BROWSER_AUTHENTICATION_TTL + 120,
+    ):
+        return {"success": False, "failure_reason": "login_busy", "message": "该账号正在登录，请稍后重试"}
+
+    task_state = BrowserPasswordAuthentication(request.account_id, request.user_id)
+    _browser_authentications[request.session_id] = task_state
+    task_state.expiry = asyncio.get_running_loop().call_later(
+        _BROWSER_AUTHENTICATION_TTL, _expire_browser_authentication, request.session_id, task_state
+    )
+
+    async def run() -> None:
+        try:
+            from app.services.captcha.concurrency import run_browser_task
+
+            await run_browser_task(
+                task_state.authenticate, request.account, request.password, request.show_browser
+            )
+        except Exception as exc:
+            logger.warning(f"【{request.account_id}】浏览器认证任务异常: {type(exc).__name__}")
+            task_state.fail("浏览器登录服务异常，请稍后重试", "login_unavailable")
+        finally:
+            password_login_state.finish_processing(request.account_id, attempt_id=request.session_id)
+
+    task = asyncio.create_task(run())
+    _browser_authentication_tasks.add(task)
+    task.add_done_callback(_browser_authentication_tasks.discard)
+    return {"success": True}
+
+
+@router.get("/authenticate/{session_id}", include_in_schema=False)
+async def check_browser_authentication(
+    session_id: str, response: Response, user_id: int = Query(..., ge=1)
+) -> dict:
+    """内部轮询接口，认证完成后返回 Cookie，供 Backend-Web 校验并写入。"""
+    response.headers["Cache-Control"] = "no-store"
+    task_state = _browser_authentications.get(session_id)
+    if task_state is None or task_state.owner_id != user_id:
+        return {"status": "not_found"}
+    return task_state.result
+
+
+@router.delete("/authenticate/{session_id}", include_in_schema=False)
+async def cancel_browser_authentication(session_id: str, user_id: int = Query(..., ge=1)) -> dict:
+    task_state = _browser_authentications.get(session_id)
+    if task_state is not None and task_state.owner_id == user_id:
+        _expire_browser_authentication(session_id, task_state)
+    return {"success": True}
 
 
 def get_session_lock(session_id: str) -> asyncio.Lock:
