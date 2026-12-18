@@ -1,6 +1,7 @@
 /** 普通关键词列表、图片查看入口和分页，保留原有操作行为。 */
 import { motion } from 'framer-motion'
 import { MessageSquare, CheckSquare, Square, Edit2, Trash2, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Loading } from '@/components/common/Loading'
 import { parseKeywordLines } from './useKeywordPage'
 import type { useKeywordPage } from './useKeywordPage'
 
@@ -12,9 +13,15 @@ export function KeywordList({ model }: { model: ReturnType<typeof useKeywordPage
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.05 }}
-        className="vben-card flex flex-col"
+        className="vben-card relative flex flex-col"
+        aria-busy={loading}
         style={{ height: 'calc(100vh - 280px)', minHeight: '400px' }}
       >
+        {loading && (
+          <div role="status" className="absolute inset-0 z-20 flex items-center justify-center rounded-lg bg-white/80 dark:bg-slate-900/80">
+            <Loading text="加载中..." />
+          </div>
+        )}
         <div className="vben-card-header flex-shrink-0">
           <h2 className="vben-card-title flex items-center gap-2">
             <MessageSquare className="w-4 h-4" />
@@ -39,6 +46,7 @@ export function KeywordList({ model }: { model: ReturnType<typeof useKeywordPage
                     )}
                   </button>
                 </th>
+                <th>所属用户</th>
                 <th>所属账号</th>
                 <th>关键词</th>
                 <th>商品ID</th>
@@ -50,13 +58,13 @@ export function KeywordList({ model }: { model: ReturnType<typeof useKeywordPage
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-8 text-gray-500">
-                    加载中...
+                  <td colSpan={8} className="text-center py-8 text-gray-500">
+                    <span className="sr-only">加载中...</span>
                   </td>
                 </tr>
               ) : keywords.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-8 text-gray-500">
+                  <td colSpan={8} className="text-center py-8 text-gray-500">
                     <div className="flex flex-col items-center gap-2">
                       <MessageSquare className="w-12 h-12 text-gray-300" />
                       <p>暂无关键词，点击上方按钮添加</p>
@@ -77,6 +85,11 @@ export function KeywordList({ model }: { model: ReturnType<typeof useKeywordPage
                           <Square className="w-4 h-4 text-gray-400" />
                         )}
                       </button>
+                    </td>
+                    <td>
+                      <span className="text-xs text-slate-600 dark:text-slate-300">
+                        {keyword.owner_username || '-'}
+                      </span>
                     </td>
                     <td>
                       <span className="text-xs text-slate-600 dark:text-slate-300">

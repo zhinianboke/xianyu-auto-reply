@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Plus, MapPin, Image, Download, Upload, RefreshCw, Trash2 } from 'lucide-react'
 import { Select } from '@/components/common/Select'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
-import { PageLoading } from '@/components/common/Loading'
+import { ButtonLoading, PageLoading } from '@/components/common/Loading'
 import { useKeywordPage } from './useKeywordPage'
 import { KeywordList } from './KeywordList'
 import { KeywordTextModal } from './KeywordTextModal'
@@ -19,14 +19,16 @@ export function Keywords() {
   const [tab, setTab] = useState<'normal' | 'api'>('normal')
   const [apiAccountId, setApiAccountId] = useState<string | null>(null)
   const [apiRevision, setApiRevision] = useState(0)
+  const [apiLoading, setApiLoading] = useState(true)
   const { loading, accounts, selectedAccount, setSelectedAccount, selectedKeywordIds, deleteConfirm, setDeleteConfirm, batchDeleteConfirm, setBatchDeleteConfirm, deleting, loadKeywords, openAddModal, openExternalContactModal, handleDelete, handleBatchDelete, openImageModal, importing, exporting, importInputRef, handleExport, handleImportButtonClick, handleImportFileChange } = model
+  const refreshLoading = tab === 'api' ? apiLoading : loading
 
   if (loading && accounts.length === 0) {
     return <PageLoading />
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" aria-busy={refreshLoading}>
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -81,8 +83,8 @@ export function Keywords() {
             disabled={!selectedAccount || exporting}
             className="btn-ios-secondary"
           >
-            <Download className="w-4 h-4" />
-            导出
+            {exporting ? <ButtonLoading /> : <Download className="w-4 h-4" />}
+            {exporting ? '导出中...' : '导出'}
           </button>
           <button
             type="button"
@@ -90,15 +92,19 @@ export function Keywords() {
             disabled={!selectedAccount || importing}
             className="btn-ios-secondary "
           >
-            <Upload className="w-4 h-4" />
-            导入
+            {importing ? <ButtonLoading /> : <Upload className="w-4 h-4" />}
+            {importing ? '导入中...' : '导入'}
           </button>
           <button type="button" onClick={() => {
-            if (tab === 'api') setApiRevision(value => value + 1)
+            if (refreshLoading) return
+            if (tab === 'api') {
+              setApiLoading(true)
+              setApiRevision(value => value + 1)
+            }
             else void loadKeywords()
-          }} className="btn-ios-secondary ">
-            <RefreshCw className="w-4 h-4" />
-            刷新
+          }} disabled={refreshLoading} aria-busy={refreshLoading} className="btn-ios-secondary ">
+            {refreshLoading ? <ButtonLoading /> : <RefreshCw className="w-4 h-4" />}
+            {refreshLoading ? '加载中...' : '刷新'}
           </button>
           <input
             ref={importInputRef}
@@ -121,7 +127,10 @@ export function Keywords() {
             <label className="input-label">选择账号</label>
             <Select
               value={selectedAccount}
-              onChange={setSelectedAccount}
+              onChange={value => {
+                if (tab === 'api' && value !== selectedAccount) setApiLoading(true)
+                setSelectedAccount(value)
+              }}
               options={
                 accounts.length === 0
                   ? [{ value: '', label: '暂无账号', key: 'empty' }]
@@ -144,13 +153,14 @@ export function Keywords() {
         <button type="button" role="tab" aria-selected={tab === 'normal'} className={tab === 'normal' ? 'btn-ios-primary' : 'btn-ios-secondary'}
           onClick={() => setTab('normal')}>普通关键词</button>
         <button type="button" role="tab" aria-selected={tab === 'api'} className={tab === 'api' ? 'btn-ios-primary' : 'btn-ios-secondary'}
-          onClick={() => setTab('api')}>API关键词</button>
+          onClick={() => { if (tab !== 'api') setApiLoading(true); setTab('api') }}>API关键词</button>
       </div>
-      {tab === 'normal' ? <KeywordList model={model} /> : <ApiKeywordList key={selectedAccount} accountId={selectedAccount} revision={apiRevision} />}
+      {tab === 'normal' ? <KeywordList model={model} /> : <ApiKeywordList key={selectedAccount} accountId={selectedAccount} revision={apiRevision} onLoadingChange={setApiLoading} />}
 
       {apiAccountId && <ApiKeywordFormModal accountId={apiAccountId} onClose={() => setApiAccountId(null)} onSaved={() => {
         setApiAccountId(null)
         setApiRevision(value => value + 1)
+        setApiLoading(true)
         setTab('api')
       }} />}
 

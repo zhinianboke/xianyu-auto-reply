@@ -93,6 +93,7 @@ export interface Keyword {
   id?: string
   cookie_id?: string
   account_id?: string  // 查询全部账号时返回
+  owner_username?: string | null  // 账号真实所属用户名，缺失时不推测
   keyword: string
   reply: string
   item_id?: string      // 绑定的商品ID，空表示通用关键词

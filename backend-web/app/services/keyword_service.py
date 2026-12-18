@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.models.xy_account import XYAccount
 from common.models.xy_catalog_item import XYCatalogItem
 from common.models.xy_keyword_rule import XYKeywordRule
+from common.models.user import User
 from common.models.user_setting import UserSetting
 from common.utils.default_reply_location import validate_external_contact_fields
 
@@ -79,12 +80,16 @@ class KeywordService:
         )}
 
     async def list_keywords_for_owner(self, owner_id: int | None = None) -> list[dict]:
+        """按权限范围查询关键词及账号真实所属用户名，管理员范围为None。"""
         stmt = (
-            select(XYKeywordRule, XYCatalogItem.title, XYAccount.account_id)
-            .join(XYAccount, XYAccount.id == XYKeywordRule.account_pk)
+            select(XYKeywordRule, XYCatalogItem.title, XYAccount.account_id, User.username)
+            .join(XYAccount, (XYAccount.id == XYKeywordRule.account_pk)
+                  & (XYAccount.owner_id == XYKeywordRule.owner_id))
+            .outerjoin(User, User.id == XYAccount.owner_id)
             .outerjoin(
                 XYCatalogItem,
                 (XYCatalogItem.account_pk == XYKeywordRule.account_pk)
+                & (XYCatalogItem.owner_id == XYAccount.owner_id)
                 & (XYCatalogItem.item_id == XYKeywordRule.item_id),
             )
             .order_by(XYAccount.account_id, XYKeywordRule.keyword, XYKeywordRule.item_id)
@@ -94,7 +99,7 @@ class KeywordService:
 
         rows = await self.session.execute(stmt)
         keywords: list[dict] = []
-        for rule, item_title, account_id in rows.all():
+        for rule, item_title, account_id, owner_username in rows.all():
             rule_type = self._rule_type(rule.reply_type)
             keywords.append(
                 {
@@ -106,17 +111,21 @@ class KeywordService:
                     "image_url": rule.image_url or "",
                     "item_title": item_title or "",
                     "account_id": account_id or "",
+                    "owner_username": owner_username,
                     **self._location_values(rule),
                 }
             )
         return keywords
 
     async def list_keywords(self, account: XYAccount) -> list[dict]:
+        """查询已授权账号的关键词与真实所属用户名，保持账号和用户双重隔离。"""
         stmt = (
-            select(XYKeywordRule, XYCatalogItem.title)
+            select(XYKeywordRule, XYCatalogItem.title, User.username)
+            .outerjoin(User, User.id == XYKeywordRule.owner_id)
             .outerjoin(
                 XYCatalogItem,
                 (XYCatalogItem.account_pk == XYKeywordRule.account_pk)
+                & (XYCatalogItem.owner_id == XYKeywordRule.owner_id)
                 & (XYCatalogItem.item_id == XYKeywordRule.item_id),
             )
             .where(
@@ -127,7 +136,7 @@ class KeywordService:
         )
         rows = await self.session.execute(stmt)
         keywords: list[dict] = []
-        for rule, item_title in rows.all():
+        for rule, item_title, owner_username in rows.all():
             rule_type = self._rule_type(rule.reply_type)
             keywords.append(
                 {
@@ -138,6 +147,7 @@ class KeywordService:
                     "type": rule_type,
                     "image_url": rule.image_url or "",
                     "item_title": item_title or "",
+                    "owner_username": owner_username,
                     **self._location_values(rule),
                 }
             )

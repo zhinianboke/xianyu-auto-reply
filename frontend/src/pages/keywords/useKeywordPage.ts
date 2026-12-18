@@ -1,11 +1,12 @@
 /** 自动回复页面原有关键词状态与操作，API配置通过独立组件管理。 */
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import type { FormEvent } from 'react'
 import { getKeywords, deleteKeyword, saveKeywords, updateKeyword } from '@/api/keywords'
 import { getAccountDetails } from '@/api/accounts'
 import { getItems } from '@/api/items'
 import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
+import { getApiErrorMessage } from '@/utils/apiError'
 import type { Keyword, Account, Item } from '@/types'
 import { getUserSetting } from '@/api/settings'
 import { DEFAULT_LOCATION_TITLE, type LocationContactReplyValue } from '@/pages/common/LocationContactReplyFields'
@@ -42,9 +43,15 @@ const getKeywordLineKeys = (keyword: Keyword) =>
 export function useKeywordPage() {
   const { addToast } = useUIStore()
   const { isAuthenticated, token, _hasHydrated } = useAuthStore()
-  const [loading, setLoading] = useState(true)
+  const [keywordsLoading, setLoading] = useState(true)
+  const [accountsLoading, setAccountsLoading] = useState(true)
+  const pendingAccountLoads = useRef(0)
+  const keywordsRequestId = useRef(0)
+  const loading = accountsLoading || keywordsLoading
   const [keywords, setKeywords] = useState<Keyword[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
+  const [accountsLoaded, setAccountsLoaded] = useState(false)
+  const accountsInitialized = useRef(false)
   const [items, setItems] = useState<Item[]>([])
   const [selectedAccount, setSelectedAccount] = useState('')
   const [formAccountId, setFormAccountId] = useState('')
@@ -103,18 +110,26 @@ export function useKeywordPage() {
     if (!_hasHydrated || !isAuthenticated || !token) {
       return
     }
+    // 首次账号加载失败后的刷新先重试账号，成功后由初始化 effect 查询正确范围。
+    if (!accountsInitialized.current) {
+      await loadAccounts()
+      return
+    }
+    const requestId = ++keywordsRequestId.current
     try {
       setLoading(true)
       // selectedAccount为空字符串时查询全部账号
       const data = await getKeywords(selectedAccount || undefined)
+      if (requestId !== keywordsRequestId.current) return
       // 确保 data 是数组，防止后端返回非数组或请求失败时出错
       setKeywords(Array.isArray(data) ? data : [])
       setCurrentPage(1) // 重置分页
-    } catch {
+    } catch (error) {
+      if (requestId !== keywordsRequestId.current) return
       setKeywords([])
-      addToast({ type: 'error', message: '加载关键词列表失败' })
+      addToast({ type: 'error', message: getApiErrorMessage(error, '加载关键词列表失败') })
     } finally {
-      setLoading(false)
+      if (requestId === keywordsRequestId.current) setLoading(false)
     }
   }
 
@@ -122,36 +137,42 @@ export function useKeywordPage() {
     if (!_hasHydrated || !isAuthenticated || !token) {
       return
     }
+    pendingAccountLoads.current += 1
+    setAccountsLoading(true)
     try {
-      setLoading(true)
       const data = await getAccountDetails()
       setAccounts(data)
-      // 默认选择全部账号
-      if (!selectedAccount && data.length > 0) {
-        setSelectedAccount('')
+      // 首次加载时单账号默认选中，多账号保留“全部账号”；后续加载保留用户选择。
+      if (!accountsInitialized.current) {
+        setLoading(true)
+        accountsInitialized.current = true
+        setSelectedAccount(data.length === 1 ? data[0].id : '')
       }
-    } catch {
-      // ignore
+      setAccountsLoaded(true)
+    } catch (error) {
+      addToast({ type: 'error', message: getApiErrorMessage(error, '加载账号列表失败') })
+      if (!accountsInitialized.current) setLoading(false)
     } finally {
-      setLoading(false)
+      pendingAccountLoads.current -= 1
+      setAccountsLoading(pendingAccountLoads.current > 0)
     }
   }
 
   useEffect(() => {
     if (!_hasHydrated || !isAuthenticated || !token) return
     loadAccounts()
-    loadKeywords() // 初始加载全部账号的关键词
   }, [_hasHydrated, isAuthenticated, token])
 
   useEffect(() => {
-    if (!_hasHydrated || !isAuthenticated || !token) return
+    // 账号及默认选择就绪后再查关键词，避免初始“全部账号”请求覆盖单账号结果。
+    if (!accountsLoaded || !_hasHydrated || !isAuthenticated || !token) return
     loadKeywords()
     if (selectedAccount) {
       loadItems(selectedAccount)
     } else {
       setItems([])
     }
-  }, [selectedAccount])
+  }, [selectedAccount, accountsLoaded, _hasHydrated, isAuthenticated, token])
 
   useEffect(() => {
     if (!_hasHydrated || !isAuthenticated || !token || !isModalOpen) return

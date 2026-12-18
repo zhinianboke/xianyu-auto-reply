@@ -24,6 +24,7 @@ from common.models.xy_api_keyword_rule import (
     XYApiKeywordRule,
 )
 from common.models.xy_catalog_item import XYCatalogItem
+from common.models.user import User
 from common.schemas.api_keyword import (
     ApiKeywordBatchCreate,
     ApiKeywordConfig,
@@ -108,10 +109,11 @@ class ApiKeywordService:
         return cls._values_revision(cls._editable_values(rule))
 
     @staticmethod
-    def _detail(rule: XYApiKeywordRule, identifier: str) -> dict[str, Any]:
+    def _detail(rule: XYApiKeywordRule, identifier: str, owner_username: str | None = None) -> dict[str, Any]:
         """序列化配置，隐藏内部幂等标识，ID使用字符串避免前端精度丢失。"""
         return {
             "id": str(rule.id), "account_id": identifier, "keyword": rule.keyword,
+            "owner_username": owner_username,
             "item_id": rule.item_id or "",
             "url": rule.url, "method": rule.method, "timeout": rule.timeout,
             "headers": rule.headers or {}, "params": rule.params or {},
@@ -332,13 +334,13 @@ class ApiKeywordService:
             if identifier:
                 account_pk, _ = await self._account_scope(owner_id, identifier)
                 conditions.append(XYApiKeywordRule.account_id == account_pk)
-            base = select(XYApiKeywordRule, XYAccount.account_id).join(
+            base = select(XYApiKeywordRule, XYAccount.account_id, User.username).join(
                 XYAccount, XYAccount.id == XYApiKeywordRule.account_id,
-            ).where(*conditions)
+            ).outerjoin(User, User.id == XYAccount.owner_id).where(*conditions)
             total = (await self.session.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
             rows = (await self.session.execute(base.order_by(XYApiKeywordRule.id.desc())
                     .offset((page - 1) * page_size).limit(page_size))).all()
-            return {"list": [self._detail(rule, account_id) for rule, account_id in rows],
+            return {"list": [self._detail(rule, account_id, username) for rule, account_id, username in rows],
                     "total": total, "page": page, "page_size": page_size}
         except Exception:
             await self.session.rollback()

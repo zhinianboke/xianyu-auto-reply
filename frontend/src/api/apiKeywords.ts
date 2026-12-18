@@ -20,6 +20,7 @@ export interface ApiKeywordPayload {
 export interface ApiKeyword extends Omit<ApiKeywordPayload, 'request_id'> {
   id: string
   account_id: string
+  owner_username?: string | null
   created_at: string
   updated_at: string
   revision: string
@@ -39,6 +40,7 @@ export const isApiKeywordPage = (value: unknown): value is ApiKeywordPage => {
     && Array.isArray(page.list) && page.list.every(item => item
       && typeof item.id === 'string' && /^[1-9]\d*$/.test(item.id)
       && typeof item.account_id === 'string' && item.account_id.trim().length > 0
+      && (item.owner_username == null || typeof item.owner_username === 'string')
       && typeof item.keyword === 'string' && typeof item.url === 'string'
       && typeof item.method === 'string' && typeof item.created_at === 'string')
 }

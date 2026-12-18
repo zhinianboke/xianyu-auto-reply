@@ -4,15 +4,15 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { deleteApiKeyword, getApiKeywords, getApiKeywordOptions, getApiKeywordDeleteVersion, isApiKeywordPage, subscribeApiKeywordDeletes } from '@/api/apiKeywords'
 import type { ApiKeyword, ApiKeywordPage } from '@/api/apiKeywords'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
-import { Loading } from '@/components/common/Loading'
+import { ButtonLoading, Loading } from '@/components/common/Loading'
 import { Pager } from '@/components/common/Pager'
 import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { ApiKeywordFormModal } from './ApiKeywordFormModal'
 
-interface Props { accountId: string; revision: number }
+interface Props { accountId: string; revision: number; onLoadingChange?: (loading: boolean) => void }
 
-export function ApiKeywordList({ accountId, revision }: Props) {
+export function ApiKeywordList({ accountId, revision, onLoadingChange }: Props) {
   const { addToast } = useUIStore()
   const deleteVersion = useSyncExternalStore(subscribeApiKeywordDeletes, getApiKeywordDeleteVersion)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20 })
@@ -26,6 +26,11 @@ export function ApiKeywordList({ accountId, revision }: Props) {
   const [deleteTarget, setDeleteTarget] = useState<ApiKeyword | null>(null)
   const [deleting, setDeleting] = useState(false)
   const deleteSubmitting = useRef(false)
+
+  // 将当前列表的真实加载状态同步给页面刷新按钮，普通关键词的状态不混用。
+  useEffect(() => {
+    onLoadingChange?.(loading || deleting)
+  }, [loading, deleting, onLoadingChange])
 
   useEffect(() => {
     let active = true
@@ -45,6 +50,7 @@ export function ApiKeywordList({ accountId, revision }: Props) {
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
+    onLoadingChange?.(true)
     setErrorMessage('')
     getApiKeywords(accountId, pagination.page, pagination.pageSize, controller.signal).then(result => {
       if (controller.signal.aborted) return
@@ -61,9 +67,14 @@ export function ApiKeywordList({ accountId, revision }: Props) {
       if (pagination.page > lastPage) setPagination(current => ({ ...current, page: lastPage }))
     }).catch(error => {
       if (!controller.signal.aborted) setErrorMessage(getApiErrorMessage(error, '查询API关键词失败'))
-    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    }).finally(() => {
+      if (controller.signal.aborted) return
+      setLoading(false)
+      // 快响应可能合并 loading 的两次更新，仍须通知页面结束本次转圈。
+      onLoadingChange?.(deleteSubmitting.current)
+    })
     return () => controller.abort()
-  }, [accountId, pagination, revision, reload, deleteVersion])
+  }, [accountId, pagination, revision, reload, deleteVersion, onLoadingChange])
 
   /** 删除选中记录，真实展示业务及网络错误，成功后重新读取后端分页结果。 */
   const handleDelete = () => {
@@ -90,12 +101,15 @@ export function ApiKeywordList({ accountId, revision }: Props) {
     <div className="vben-card flex flex-col" style={{ height: 'calc(100vh - 340px)', minHeight: 320 }}>
       <div className="vben-card-header flex items-center justify-between gap-2">
         <h2 className="vben-card-title">API关键词列表</h2>
-        <button type="button" className="btn-ios-secondary" onClick={() => setReload(value => value + 1)} disabled={loading || deleting}>刷新</button>
+        <button type="button" className="btn-ios-secondary" onClick={() => setReload(value => value + 1)} disabled={loading || deleting} aria-busy={loading || deleting}>
+          {(loading || deleting) && <ButtonLoading />}{loading ? '加载中...' : deleting ? '删除中...' : '刷新'}
+        </button>
       </div>
       <div className="table-scroll flex-1 min-h-0 relative" aria-busy={loading || deleting}>
         {errorMessage ? <div className="p-6 text-center text-red-600 dark:text-red-400" role="alert">{errorMessage}</div> : <table className="table-ios">
-          <thead><tr><th>所属账号</th><th>触发关键字</th><th>商品范围</th><th>API地址</th><th>请求方法</th><th>超时（秒）</th><th>创建时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>所属用户</th><th>所属账号</th><th>触发关键字</th><th>商品范围</th><th>API地址</th><th>请求方法</th><th>超时（秒）</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>{data?.list.map(item => <tr key={item.id}>
+            <td>{item.owner_username || '-'}</td>
             <td>{item.account_id}</td>
             <td className="max-w-xs"><div className="truncate" title={item.keyword}>{item.keyword}</div></td>
             <td className="whitespace-nowrap">{item.item_id ? `商品 ${item.item_id}` : '通用关键词'}</td>
@@ -108,9 +122,9 @@ export function ApiKeywordList({ accountId, revision }: Props) {
               <button type="button" disabled={loading || deleting} onClick={() => setDeleteTarget(item)}
                 className="px-2 py-1 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed">删除</button>
             </div></td>
-          </tr>)}{!loading && data?.total === 0 && <tr><td colSpan={8} className="text-center py-12 text-slate-500">暂无API关键词</td></tr>}</tbody>
+          </tr>)}{!loading && data?.total === 0 && <tr><td colSpan={9} className="text-center py-12 text-slate-500">暂无API关键词</td></tr>}</tbody>
         </table>}
-        {(loading || deleting) && <div className="absolute inset-0 bg-white/75 dark:bg-slate-900/75 flex items-center justify-center"><Loading text={deleting ? '删除中...' : '加载中...'} /></div>}
+        {(loading || deleting) && <div role="status" className="absolute inset-0 z-20 bg-white/75 dark:bg-slate-900/75 flex items-center justify-center"><Loading text={deleting ? '删除中...' : '加载中...'} /></div>}
       </div>
       <Pager page={pagination.page} pageSize={pagination.pageSize} total={errorMessage ? 0 : data?.total || 0} loading={loading || deleting}
         onPageChange={page => setPagination(current => ({ ...current, page }))}
