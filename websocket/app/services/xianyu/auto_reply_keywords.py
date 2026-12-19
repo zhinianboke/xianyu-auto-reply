@@ -31,7 +31,7 @@ class AutoReplyKeywordsMixin:
         
         支持:
         - 商品ID优先匹配
-        - 图片、站外联系方式类型关键词
+        - 图片类型关键词
         - 变量替换
         
         Args:
@@ -110,21 +110,6 @@ class AutoReplyKeywordsMixin:
                                     reply_trace["reply_segments"] = self._build_text_reply_segments(image_reply)
                             return image_reply
 
-                        if kw_type == "external_contact":
-                            external_reply = await self._do_external_contact_default_reply(
-                                session=session,
-                                settings=kw,
-                                settings_item_id=None,
-                                chat_id=chat_id,
-                                send_user_id=send_user_id,
-                                reply_trace=reply_trace,
-                            )
-                            if external_reply:
-                                if reply_trace is not None:
-                                    reply_trace["matched_rule_type"] = "keyword_item_external_contact"
-                                return external_reply
-                            return "EMPTY_REPLY"
-                        
                         if not reply or not reply.strip():
                             logger.info(f"商品ID关键词 '{matched_keyword}' 回复内容为空,不进行回复")
                             return "EMPTY_REPLY"
@@ -186,21 +171,6 @@ class AutoReplyKeywordsMixin:
                                 reply_trace["reply_text"] = image_reply
                                 reply_trace["reply_segments"] = self._build_text_reply_segments(image_reply)
                         return image_reply
-
-                    if kw_type == "external_contact":
-                        external_reply = await self._do_external_contact_default_reply(
-                            session=session,
-                            settings=kw,
-                            settings_item_id=None,
-                            chat_id=chat_id,
-                            send_user_id=send_user_id,
-                            reply_trace=reply_trace,
-                        )
-                        if external_reply:
-                            if reply_trace is not None:
-                                reply_trace["matched_rule_type"] = "keyword_common_external_contact"
-                            return external_reply
-                        return "EMPTY_REPLY"
 
                     if not reply or not reply.strip():
                         logger.info(f"通用关键词 '{matched_keyword}' 回复内容为空,不进行回复")
@@ -273,11 +243,6 @@ class AutoReplyKeywordsMixin:
                     "type": rule_type,
                     "image_url": rule.image_url or "",
                     "item_title": item_title or "",
-                    "location_name": rule.location_name or "",
-                    "location_longitude": rule.location_longitude or "",
-                    "location_latitude": rule.location_latitude or "",
-                    "location_title": rule.location_title or "",
-                    "location_subtitle": rule.location_subtitle or "",
                 }
             )
         return keywords
@@ -288,9 +253,9 @@ class AutoReplyKeywordsMixin:
 
         Item-specific rules remain ahead of common rules because
         ``get_keyword_reply`` evaluates those scopes in separate loops. Within
-        either scope, images win over external-contact replies, then API and
-        text. A longer matching line is more specific and wins within the same
-        reply type. The original list index is the deterministic final tie
+        either scope, images win over API and text. A longer matching line is
+        more specific within the same reply type. The original list index is
+        the deterministic final tie
         breaker.
         """
         ranked: list[tuple[int, int, int, dict]] = []

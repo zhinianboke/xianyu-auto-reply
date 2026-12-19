@@ -164,7 +164,7 @@ export function KeywordImageModal({ model }: { model: ReturnType<typeof useKeywo
                     <div className="text-sm text-blue-700 dark:text-blue-300">
                       <p className="font-medium mb-1">说明：</p>
                       <ul className="list-disc list-inside space-y-0.5 text-xs">
-                        <li>同一范围内优先级：图片 &gt; 站外联系方式 &gt; 文本；商品级关键词整体优先于通用关键词</li>
+                        <li>商品级关键词整体优先于通用关键词；同一范围内图片关键词优先于文本关键词</li>
                         <li>用户发送匹配的关键词时，系统将回复上传的图片</li>
                         <li>图片将被转换为适合聊天的格式</li>
                       </ul>

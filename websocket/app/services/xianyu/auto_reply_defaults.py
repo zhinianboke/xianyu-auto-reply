@@ -73,16 +73,6 @@ class AutoReplyDefaultsMixin:
             reply_content = settings.get("reply_content", "")
             reply_image = settings.get("reply_image", "")
 
-            if reply_type == "external_contact":
-                return await self._do_external_contact_default_reply(
-                    session=session,
-                    settings=settings,
-                    settings_item_id=settings_item_id,
-                    chat_id=chat_id,
-                    send_user_id=send_user_id,
-                    reply_trace=reply_trace,
-                )
-
             # API 类型：调用外部接口获取回复内容，失败则不回复
             if reply_type == "api":
                 api_url = settings.get("api_url", "")
@@ -291,16 +281,11 @@ class AutoReplyDefaultsMixin:
                 logger.info(f"【{account_id}】使用商品级别默认回复，item_id={item_id}")
                 return {
                     "enabled": reply.enabled,
-                    "reply_type": getattr(reply, "reply_type", "text") or "text",
+                    "reply_type": self._normalize_default_reply_type(getattr(reply, "reply_type", "text")),
                     "reply_content": reply.reply_content or "",
                     "reply_image": reply.reply_image or "",
                     "api_url": getattr(reply, "api_url", "") or "",
                     "api_timeout": getattr(reply, "api_timeout", 80) or 80,
-                    "location_name": getattr(reply, "location_name", "") or "",
-                    "location_longitude": getattr(reply, "location_longitude", "") or "",
-                    "location_latitude": getattr(reply, "location_latitude", "") or "",
-                    "location_title": getattr(reply, "location_title", "") or "",
-                    "location_subtitle": getattr(reply, "location_subtitle", "") or "",
                     "reply_once": reply.reply_once,
                     "item_id": item_id,
                 }
@@ -317,19 +302,20 @@ class AutoReplyDefaultsMixin:
         logger.info(f"【{account_id}】使用账号级别默认回复")
         return {
             "enabled": reply.enabled,
-            "reply_type": getattr(reply, "reply_type", "text") or "text",
+            "reply_type": self._normalize_default_reply_type(getattr(reply, "reply_type", "text")),
             "reply_content": reply.reply_content or "",
             "reply_image": reply.reply_image or "",
             "api_url": getattr(reply, "api_url", "") or "",
             "api_timeout": getattr(reply, "api_timeout", 80) or 80,
-            "location_name": getattr(reply, "location_name", "") or "",
-            "location_longitude": getattr(reply, "location_longitude", "") or "",
-            "location_latitude": getattr(reply, "location_latitude", "") or "",
-            "location_title": getattr(reply, "location_title", "") or "",
-            "location_subtitle": getattr(reply, "location_subtitle", "") or "",
             "reply_once": reply.reply_once,
             "item_id": None,
         }
+
+    @staticmethod
+    def _normalize_default_reply_type(reply_type: str | None) -> str:
+        """将历史站外联系方式配置作为普通文本默认回复读取。"""
+        normalized = str(reply_type or "text").strip().lower()
+        return "text" if normalized == "external_contact" else normalized
 
     async def _check_user_replied(self, session: AsyncSession, account_id: str, user_id: str, item_id: Optional[str] = None) -> bool:
         """检查是否已回复过该用户

@@ -1,7 +1,7 @@
 /** 自动回复页面入口，普通关键词和API关键词分别保存。 */
 import { motion } from 'framer-motion'
 import { useState } from 'react'
-import { Plus, MapPin, Image, Download, Upload, RefreshCw, Trash2 } from 'lucide-react'
+import { Plus, Image, Download, Upload, RefreshCw, Trash2 } from 'lucide-react'
 import { Select } from '@/components/common/Select'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { ButtonLoading, PageLoading } from '@/components/common/Loading'
@@ -20,7 +20,7 @@ export function Keywords() {
   const [apiAccountId, setApiAccountId] = useState<string | null>(null)
   const [apiRevision, setApiRevision] = useState(0)
   const [apiLoading, setApiLoading] = useState(true)
-  const { loading, accounts, selectedAccount, setSelectedAccount, selectedKeywordIds, deleteConfirm, setDeleteConfirm, batchDeleteConfirm, setBatchDeleteConfirm, deleting, loadKeywords, openAddModal, openExternalContactModal, handleDelete, handleBatchDelete, openImageModal, importing, exporting, importInputRef, handleExport, handleImportButtonClick, handleImportFileChange } = model
+  const { loading, accounts, selectedAccount, setSelectedAccount, selectedKeywordIds, deleteConfirm, setDeleteConfirm, batchDeleteConfirm, setBatchDeleteConfirm, deleting, loadKeywords, openAddModal, handleDelete, handleBatchDelete, openImageModal, importing, exporting, importInputRef, handleExport, handleImportButtonClick, handleImportFileChange } = model
   const refreshLoading = tab === 'api' ? apiLoading : loading
 
   if (loading && accounts.length === 0) {
@@ -53,14 +53,6 @@ export function Keywords() {
           >
             <Plus className="w-4 h-4" />
             添加文本关键词
-          </button>
-          <button
-            type="button"
-            onClick={() => { setTab('normal'); openExternalContactModal() }}
-            className="btn-ios-primary"
-          >
-            <MapPin className="w-4 h-4" />
-            添加站外联系方式关键词
           </button>
           <button
             type="button"

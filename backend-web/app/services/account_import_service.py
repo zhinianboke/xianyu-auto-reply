@@ -376,13 +376,8 @@ class AccountImportService(AccountCardImportMixin, AccountSettingsImportMixin):
 
             if existing:
                 existing.reply_content = _parse_str(row.get("回复内容")) or existing.reply_content
-                existing.reply_type = _parse_str(row.get("回复类型")) or existing.reply_type
+                existing.reply_type = (_parse_str(row.get("回复类型")) or existing.reply_type or "text").lower()
                 existing.image_url = _parse_str(row.get("图片URL")) or existing.image_url
-                existing.location_name = _parse_str(row.get("定位名称")) or existing.location_name
-                existing.location_longitude = _parse_str(row.get("经度")) or existing.location_longitude
-                existing.location_latitude = _parse_str(row.get("纬度")) or existing.location_latitude
-                existing.location_title = _parse_str(row.get("位置标题")) or existing.location_title
-                existing.location_subtitle = _parse_str(row.get("位置副标题")) or existing.location_subtitle
                 existing.priority = _parse_int(row.get("优先级"), existing.priority)
                 existing.is_active = _parse_bool(row.get("启用"))
             else:
@@ -393,11 +388,6 @@ class AccountImportService(AccountCardImportMixin, AccountSettingsImportMixin):
                     reply_content=_parse_str(row.get("回复内容")) or None,
                     reply_type=_parse_str(row.get("回复类型")) or "text",
                     image_url=_parse_str(row.get("图片URL")) or None,
-                    location_name=_parse_str(row.get("定位名称")) or None,
-                    location_longitude=_parse_str(row.get("经度")) or None,
-                    location_latitude=_parse_str(row.get("纬度")) or None,
-                    location_title=_parse_str(row.get("位置标题")) or None,
-                    location_subtitle=_parse_str(row.get("位置副标题")) or None,
                     item_id=item_id,
                     priority=_parse_int(row.get("优先级"), 100),
                     is_active=_parse_bool(row.get("启用")),

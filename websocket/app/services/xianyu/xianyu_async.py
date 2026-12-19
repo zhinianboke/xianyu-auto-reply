@@ -34,7 +34,6 @@ from common.utils.xianyu_message_parser import (
 from common.utils.xianyu_official_accounts import (
     is_xianyu_official_robot_user,
     is_xianyu_system_notification_user,
-    message_targets_official_robot,
     normalize_goofish_user_id,
 )
 from app.services.xianyu.connection_manager import ConnectionManager, ConnectionState
@@ -2129,55 +2128,6 @@ class XianyuAsync:
                 "mode": "text",
                 "content": content,
                 "error_message": str(e),
-            }
-
-    async def send_raw_message(self, websocket, message: dict):
-        """将远程接口返回的完整 LWP JSON 原样转发到闲鱼 WebSocket。"""
-        if not isinstance(message, dict):
-            return {
-                "success": False,
-                "mode": "external_contact",
-                "error_message": "远程位置接口未返回有效消息报文",
-            }
-
-        if message_targets_official_robot(message):
-            error_message = "禁止向闲鱼官方机器人发送消息"
-            logger.warning(f"【{self.cookie_id}】{error_message}: mode=external_contact")
-            return {
-                "success": False,
-                "mode": "external_contact",
-                "error_message": error_message,
-            }
-
-        headers = message.get("headers")
-        raw_mid = headers.get("mid") if isinstance(headers, dict) else None
-        mid = str(raw_mid) if isinstance(raw_mid, str) or type(raw_mid) is int else None
-        send_future = None
-        try:
-            # 这里只序列化远程返回对象，不补充或修改任何 LWP 字段。
-            msg_str = json.dumps(message, ensure_ascii=False)
-            if mid:
-                send_future = self._lwp_responses.register(websocket, mid)
-
-            await websocket.send(msg_str)
-            logger.info(f"【{self.cookie_id}】已转发远程位置消息报文: mid={mid or 'unknown'}")
-            return {
-                "success": True,
-                "mode": "external_contact",
-                "mid": mid,
-                "send_future": send_future,
-            }
-        except asyncio.CancelledError:
-            self.discard_message_send_response(send_future, mid)
-            raise
-        except Exception as exc:
-            self.discard_message_send_response(send_future, mid)
-            logger.exception("【{}】转发远程位置消息报文失败: mid={}", self.cookie_id, mid)
-            return {
-                "success": False,
-                "mode": "external_contact",
-                "mid": mid,
-                "error_message": str(exc),
             }
 
     async def wait_send_reject_reason(

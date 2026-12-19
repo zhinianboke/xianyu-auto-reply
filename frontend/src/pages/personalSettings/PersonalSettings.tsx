@@ -8,7 +8,6 @@ import { FundFlowModal } from './FundFlowModal'
 import { RenewModal } from './RenewModal'
 import { PersonalBasicSettings } from './PersonalBasicSettings'
 import { PersonalFinanceModals } from './PersonalFinanceModals'
-import { LocationRemoteSettingsCard } from './LocationRemoteSettingsCard'
 import { TokenRemoteSettingsCard } from './TokenRemoteSettingsCard'
 import { usePersonalSettingsData } from './usePersonalSettingsData'
 import { usePersonalFinance } from './usePersonalFinance'
@@ -58,7 +57,6 @@ export function PersonalSettings() {
       </div>
       {remoteOpened && (
         <div className={activeTab === 'remote' ? 'space-y-4' : 'hidden'}>
-          <LocationRemoteSettingsCard />
           <TokenRemoteSettingsCard />
         </div>
       )}

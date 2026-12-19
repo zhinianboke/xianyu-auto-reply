@@ -34,7 +34,7 @@ class AutoReplyService(
     2. 检查消息过滤(跳过自动回复)
     3. 检查暂停状态
     4. 检查消息等待时间(去重)
-    5. 关键词匹配(支持商品ID优先、图片、站外联系方式及API类型)
+    5. 关键词匹配(支持商品ID优先、图片及API类型)
     6. AI回复
     7. 默认回复(支持只回复一次)
     """
@@ -83,7 +83,6 @@ class AutoReplyService(
 
     KEYWORD_REPLY_TYPE_PRIORITY = {
         "image": 30,
-        "external_contact": 20,
         "api_keyword": 15,
         "text": 10,
     }
@@ -137,7 +136,7 @@ class AutoReplyService(
     ) -> Optional[Any]:
         """获取自动回复(主入口)
         
-        按优先级: 商品级关键词 > 通用关键词；同一范围内图片 > 站外联系方式 > API > 文本；
+        按优先级: 商品级关键词 > 通用关键词；同一范围内图片 > API > 文本；
         未命中关键词后再依次尝试 AI 和默认回复
         
         Args:

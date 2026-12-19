@@ -8,8 +8,6 @@ import { useUIStore } from '@/store/uiStore'
 import { useAuthStore } from '@/store/authStore'
 import { getApiErrorMessage } from '@/utils/apiError'
 import type { Keyword, Account, Item } from '@/types'
-import { getUserSetting } from '@/api/settings'
-import { DEFAULT_LOCATION_TITLE, type LocationContactReplyValue } from '@/pages/common/LocationContactReplyFields'
 import { useKeywordImageForm } from './useKeywordImageForm'
 import { useKeywordTransfer } from './useKeywordTransfer'
 
@@ -59,14 +57,6 @@ export function useKeywordPage() {
   const [editingKeyword, setEditingKeyword] = useState<Keyword | null>(null)
   const [keywordText, setKeywordText] = useState('')
   const [replyText, setReplyText] = useState('')
-  const [replyType, setReplyType] = useState<'text' | 'external_contact'>('text')
-  const [location, setLocation] = useState<LocationContactReplyValue>({
-    location_name: '',
-    location_longitude: '',
-    location_latitude: '',
-    location_title: DEFAULT_LOCATION_TITLE,
-    location_subtitle: '',
-  })
   const [itemIdText, setItemIdText] = useState('')  // 绑定的商品ID（编辑时使用）
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([])  // 多选商品ID（新增时使用）
   const [itemSearchText, setItemSearchText] = useState('')  // 商品搜索
@@ -205,21 +195,10 @@ export function useKeywordPage() {
     setFormAccountId(selectedAccount)
     setKeywordText('')
     setReplyText('')
-    setReplyType('text')
-    setLocation({ location_name: '', location_longitude: '', location_latitude: '', location_title: DEFAULT_LOCATION_TITLE, location_subtitle: '' })
     setItemIdText('')
     setSelectedItemIds([])
     setItemSearchText('')
     setIsModalOpen(true)
-  }
-
-  const openExternalContactModal = () => {
-    if (!selectedAccount) {
-      addToast({ type: 'warning', message: '请先选择具体账号才能添加关键词' })
-      return
-    }
-    openAddModal()
-    setReplyType('external_contact')
   }
 
   const openEditModal = (keyword: Keyword) => {
@@ -239,14 +218,6 @@ export function useKeywordPage() {
     setFormAccountId(accountId)
     setKeywordText(keyword.keyword)
     setReplyText(keyword.reply)
-    setReplyType(keyword.type === 'external_contact' ? 'external_contact' : 'text')
-    setLocation({
-      location_name: keyword.location_name || '',
-      location_longitude: keyword.location_longitude || '',
-      location_latitude: keyword.location_latitude || '',
-      location_title: keyword.location_title || DEFAULT_LOCATION_TITLE,
-      location_subtitle: keyword.location_subtitle || '',
-    })
     setItemIdText(keyword.item_id || '')
     setIsModalOpen(true)
   }
@@ -273,26 +244,6 @@ export function useKeywordPage() {
       return
     }
 
-    if (replyType === 'external_contact') {
-      try {
-        const [urlResult, secretResult] = await Promise.all([
-          getUserSetting('location_chat.remote_url'),
-          getUserSetting('location_chat.remote_secret_key'),
-        ])
-        if (!urlResult.value?.trim() || !secretResult.value?.trim()) {
-          addToast({ type: 'warning', message: '请先到个人设置的远程URL配置中填写位置聊天配置的远程URL和秘钥' })
-          return
-        }
-      } catch {
-        addToast({ type: 'error', message: '无法读取个人设置，请先配置位置聊天远程URL和秘钥' })
-        return
-      }
-
-      if (!location.location_title.trim()) {
-        setLocation((current) => ({ ...current, location_title: DEFAULT_LOCATION_TITLE }))
-      }
-    }
-
     // 回复内容允许留空：留空表示命中关键词但不回复，用于屏蔽特定消息
 
     try {
@@ -315,9 +266,7 @@ export function useKeywordPage() {
             keyword: normalizedKeywordText,
             reply: replyText.trim(),
             item_id: itemIdText.trim(),
-            type: replyType,
-            ...location,
-            location_title: location.location_title.trim() || DEFAULT_LOCATION_TITLE,
+            type: 'text',
           }
         )
         if (result.success === false) {
@@ -344,9 +293,7 @@ export function useKeywordPage() {
           keyword: normalizedKeywordText,
           reply: replyText.trim(),
           item_id: itemId,
-          type: replyType,
-          ...location,
-          location_title: location.location_title.trim() || DEFAULT_LOCATION_TITLE,
+          type: 'text',
         } as Keyword))
         const result = await saveKeywords(submitAccountId, [...existingKeywords, ...newKeywords])
         if (result.success === false) {
@@ -470,5 +417,5 @@ export function useKeywordPage() {
   const imageForm = useKeywordImageForm(selectedAccount, loadKeywords)
   const transfer = useKeywordTransfer(selectedAccount, loadKeywords)
 
-  return { loading, setLoading, keywords, setKeywords, accounts, setAccounts, items, setItems, selectedAccount, setSelectedAccount, formAccountId, setFormAccountId, isModalOpen, setIsModalOpen, editingKeyword, setEditingKeyword, keywordText, setKeywordText, replyText, setReplyText, replyType, setReplyType, location, setLocation, itemIdText, setItemIdText, selectedItemIds, setSelectedItemIds, itemSearchText, setItemSearchText, saving, setSaving, isImagePreviewOpen, setIsImagePreviewOpen, previewImageUrl, setPreviewImageUrl, selectedKeywordIds, setSelectedKeywordIds, deleteConfirm, setDeleteConfirm, batchDeleteConfirm, setBatchDeleteConfirm, deleting, setDeleting, currentPage, setCurrentPage, pageSize, setPageSize, totalPages, paginatedKeywords, getKeywordAccountId, handlePageChange, handlePageSizeChange, loadKeywords, loadAccounts, loadItems, openAddModal, openExternalContactModal, openEditModal, handleSubmit, handleDelete, getKeywordUniqueId, toggleKeywordSelect, toggleSelectAllKeywords, handleBatchDelete, ...imageForm, ...transfer }
+  return { loading, setLoading, keywords, setKeywords, accounts, setAccounts, items, setItems, selectedAccount, setSelectedAccount, formAccountId, setFormAccountId, isModalOpen, setIsModalOpen, editingKeyword, setEditingKeyword, keywordText, setKeywordText, replyText, setReplyText, itemIdText, setItemIdText, selectedItemIds, setSelectedItemIds, itemSearchText, setItemSearchText, saving, setSaving, isImagePreviewOpen, setIsImagePreviewOpen, previewImageUrl, setPreviewImageUrl, selectedKeywordIds, setSelectedKeywordIds, deleteConfirm, setDeleteConfirm, batchDeleteConfirm, setBatchDeleteConfirm, deleting, setDeleting, currentPage, setCurrentPage, pageSize, setPageSize, totalPages, paginatedKeywords, getKeywordAccountId, handlePageChange, handlePageSizeChange, loadKeywords, loadAccounts, loadItems, openAddModal, openEditModal, handleSubmit, handleDelete, getKeywordUniqueId, toggleKeywordSelect, toggleSelectAllKeywords, handleBatchDelete, ...imageForm, ...transfer }
 }
