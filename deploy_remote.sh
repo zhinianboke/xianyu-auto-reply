@@ -64,6 +64,11 @@ MYSQL_PORT=3306
 MYSQL_DATABASE=xianyu_data
 MYSQL_USER=xianyu
 MYSQL_PASSWORD=xianyu@2026
+# MySQL 8 远程连接建议启用 TLS：将 CA 证书放到 xianyu_auto_reply/mysql/tls/ca.pem 后填写容器内路径
+# MYSQL_SSL_CA=/mysql-tls/ca.pem
+# MYSQL_SSL_CERT=/mysql-tls/client-cert.pem
+# MYSQL_SSL_KEY=/mysql-tls/client-key.pem
+# MYSQL_SSL_CHECK_HOSTNAME=true
 
 # 数据库连接池配置（三个服务峰值合计 2640）
 # 远程 MySQL 的 max_connections 必须大于该合计值并预留管理连接，建议不低于 4000
@@ -203,6 +208,10 @@ services:
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-xianyu_data}
+      - MYSQL_SSL_CA=${MYSQL_SSL_CA:-}
+      - MYSQL_SSL_CERT=${MYSQL_SSL_CERT:-}
+      - MYSQL_SSL_KEY=${MYSQL_SSL_KEY:-}
+      - MYSQL_SSL_CHECK_HOSTNAME=${MYSQL_SSL_CHECK_HOSTNAME:-false}
       - DB_POOL_SIZE=${BACKEND_DB_POOL_SIZE:-800}
       - DB_MAX_OVERFLOW=${BACKEND_DB_MAX_OVERFLOW:-60}
       - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-30}
@@ -274,6 +283,7 @@ services:
       - ./xianyu_auto_reply/logs/backend_web:/app/backend-web/logs
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/backups:/app/backups
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls:ro
     networks:
       - xianyu-network
     healthcheck:
@@ -295,6 +305,10 @@ services:
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-xianyu_data}
+      - MYSQL_SSL_CA=${MYSQL_SSL_CA:-}
+      - MYSQL_SSL_CERT=${MYSQL_SSL_CERT:-}
+      - MYSQL_SSL_KEY=${MYSQL_SSL_KEY:-}
+      - MYSQL_SSL_CHECK_HOSTNAME=${MYSQL_SSL_CHECK_HOSTNAME:-false}
       - DB_POOL_SIZE=${WEBSOCKET_DB_POOL_SIZE:-800}
       - DB_MAX_OVERFLOW=${WEBSOCKET_DB_MAX_OVERFLOW:-150}
       - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-30}
@@ -339,6 +353,7 @@ services:
       - ./xianyu_auto_reply/logs/websocket:/app/websocket/logs
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/browser_data:/app/browser_data
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls:ro
     networks:
       - xianyu-network
     depends_on:
@@ -363,6 +378,10 @@ services:
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-xianyu_data}
+      - MYSQL_SSL_CA=${MYSQL_SSL_CA:-}
+      - MYSQL_SSL_CERT=${MYSQL_SSL_CERT:-}
+      - MYSQL_SSL_KEY=${MYSQL_SSL_KEY:-}
+      - MYSQL_SSL_CHECK_HOSTNAME=${MYSQL_SSL_CHECK_HOSTNAME:-false}
       - DB_POOL_SIZE=${SCHEDULER_DB_POOL_SIZE:-800}
       - DB_MAX_OVERFLOW=${SCHEDULER_DB_MAX_OVERFLOW:-30}
       - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-30}
@@ -403,6 +422,7 @@ services:
       - ./xianyu_auto_reply/logs/scheduler:/app/scheduler/logs
       - ./xianyu_auto_reply/static:/app/static:ro
       - ./xianyu_auto_reply/backups:/app/backups
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls:ro
     networks:
       - xianyu-network
     depends_on:
@@ -476,6 +496,7 @@ echo ""
 
 # ========== 创建挂载目录 ==========
 mkdir -p \
+    "$WORK_DIR/xianyu_auto_reply/mysql/tls" \
     "$WORK_DIR/xianyu_auto_reply/logs/backend_web" \
     "$WORK_DIR/xianyu_auto_reply/logs/websocket" \
     "$WORK_DIR/xianyu_auto_reply/logs/scheduler" \
