@@ -1,7 +1,7 @@
 """四类广告统一付款及结算服务，支付宝回调与浏览器轮询共享幂等结算。"""
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from dateutil.relativedelta import relativedelta
 from loguru import logger
@@ -21,12 +21,21 @@ from app.services.zzcode_service import ZzcodeOrderResultUnknownError, ZzcodeSer
 from common.models.advertisement import Advertisement, AdStatus
 from common.models.fund_flow import FundFlow, FundFlowScene
 from common.models.recharge_order import RechargeOrder
-from common.models.user import User, UserRole
+from common.models.user import User
 from common.models.user_setting import UserSetting
 from common.schemas.common import ApiResponse
 from common.utils.payment_amount import normalize_zzcode_amount
 from common.utils.time_utils import get_beijing_now_naive
 from common.db.query_conditions import not_deleted
+
+
+def _decimal_storage_length(value: Decimal) -> int:
+    """计算 Decimal 使用定点格式保存时的字符数，避免超大指数造成大字符串分配。"""
+    if value.is_zero():
+        return 1
+    integer_digits = max(value.adjusted() + 1, 1)
+    fractional_digits = max(-value.as_tuple().exponent, 0)
+    return int(value.is_signed()) + integer_digits + (fractional_digits + 1 if fractional_digits else 0)
 
 
 class AdvertisementPaymentService:
@@ -193,7 +202,7 @@ class AdvertisementPaymentService:
         return ApiResponse(success=True, data=self._serialize_payment(order, ad.id))
 
     async def settle(self, order: RechargeOrder, ad_id: int | None = None) -> bool:
-        """结算已支付订单；调用方先锁广告再锁订单，随后锁管理员，成功后由调用方提交事务。"""
+        """结算已支付订单；调用方先锁广告再锁订单，随后锁申请用户和余额记录，成功后由调用方提交事务。"""
         if order.order_type != "ad" or order.status != "paid":
             raise ValueError("订单不是已支付的广告订单")
         target_id = order.ad_id if order.ad_id is not None else ad_id
@@ -215,36 +224,65 @@ class AdvertisementPaymentService:
             raise ValueError("广告支付订单金额无效，请联系管理员")
         if order.channel != CHANNEL_ZZCODE and amount != configured_amount:
             raise ValueError("支付金额与当前广告费用不匹配，请联系管理员")
-        # 仅历史未关联订单保留旧口径；管理员手动切换审核状态不应改变这项判断。
-        # 已关联订单仍以订单结算标记幂等，不用审核状态代替付款事实。
+        # 历史未关联订单沿用旧的广告激活口径；审核状态不改变付款事实和资金流水。
         legacy_pending = ad.legacy_payment_pending
         if legacy_pending is None:
             legacy_pending = ad.status == AdStatus.UNPAID
-        if order.ad_id is None and not legacy_pending:
-            order.ad_id = ad.id
-            order.ad_settled_at = get_beijing_now_naive()
-            logger.info("广告已生效，跳过重复结算：ad_id={} order_no={}", ad.id, order.order_no)
-            return True
-        admin = (await self.session.execute(select(User).where(User.role == UserRole.ADMIN)
-            .order_by(User.id).limit(1).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
-        if not admin:
-            raise ValueError("管理员账户不存在，广告付款结算失败")
-        setting = (await self.session.execute(select(UserSetting).where(
-            UserSetting.user_id == admin.id, UserSetting.key == "balance",
-        ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
-        before = Decimal(setting.value or "0") if setting else Decimal("0")
-        if not before.is_finite():
-            raise ValueError("管理员余额数据异常，广告付款结算失败，请联系管理员")
-        after = before + amount
-        if setting:
-            setting.value = str(after)
-        else:
-            self.session.add(UserSetting(user_id=admin.id, key="balance", value=str(after), description="用户余额"))
-        self.session.add(FundFlow(user_id=admin.id, scene=FundFlowScene.ADVERTISEMENT_INCOME.value,
-            type="income", amount=str(amount), balance_before=str(before),
-            balance_after=str(after), order_id=order.id, description=f"广告申请收入（广告ID:{ad.id} 标题:{ad.title}）"))
         if not isinstance(ad.months, int) or not 1 <= ad.months <= 120:
             raise ValueError("广告购买月数异常，请联系管理员")
+        flow_user_id = ad.user_id
+        owner_id = (await self.session.execute(
+            select(User.id).where(User.id == flow_user_id).with_for_update()
+        )).scalar_one_or_none()
+        if owner_id is None:
+            raise ValueError("广告申请用户不存在，付款结算失败")
+        setting = (await self.session.execute(select(UserSetting).where(
+            UserSetting.user_id == flow_user_id, UserSetting.key == "balance",
+        ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+        before = Decimal((setting.value if setting else "0") or "0")
+        if not before.is_finite():
+            raise ValueError("广告申请用户余额数据异常，付款结算失败，请联系管理员")
+        if before.is_zero():
+            before = Decimal("0")
+        if (
+            _decimal_storage_length(amount) > FundFlow.__table__.c.amount.type.length
+            or _decimal_storage_length(before) > FundFlow.__table__.c.balance_before.type.length
+        ):
+            raise ValueError("广告申请用户余额超出资金流水存储范围，付款结算失败，请联系管理员")
+        with localcontext() as context:
+            context.prec = max(
+                28,
+                max(before.adjusted(), amount.adjusted(), 0)
+                - min(before.as_tuple().exponent, amount.as_tuple().exponent, -2)
+                + 3,
+            )
+            credited = before + amount
+        if _decimal_storage_length(credited) > FundFlow.__table__.c.balance_after.type.length:
+            raise ValueError("广告申请用户余额超出资金流水存储范围，付款结算失败，请联系管理员")
+        amount_text = format(amount, "f")
+        before_text = format(before, "f")
+        credited_text = format(credited, "f")
+        self.session.add(FundFlow(
+            user_id=flow_user_id,
+            scene=FundFlowScene.ADVERTISEMENT_INCOME.value,
+            type="income",
+            amount=amount_text,
+            balance_before=before_text,
+            balance_after=credited_text,
+            order_id=order.id,
+            description=f"广告申请收入（广告ID:{ad.id} 标题:{ad.title}）",
+        ))
+        await self.session.flush()
+        self.session.add(FundFlow(
+            user_id=flow_user_id,
+            scene=FundFlowScene.ADVERTISEMENT_EXPENSE.value,
+            type="expense",
+            amount=amount_text,
+            balance_before=credited_text,
+            balance_after=before_text,
+            order_id=order.id,
+            description=f"广告申请支出（广告ID:{ad.id} 标题:{ad.title}）",
+        ))
         if legacy_pending and not ad.is_deleted:
             # 真实首笔付款仍从结算日计购买期限，但不把管理员选定的复核状态改回去。
             if ad.status == AdStatus.UNPAID:
@@ -298,7 +336,7 @@ class AdvertisementPaymentService:
             amount_key: 回调数据中的实付金额字段名。
             verify_amount: 是否要求实付金额严格等于订单金额，支付宝使用此模式。
         Returns:
-            无返回值；结算成功后提交订单、管理员余额和资金流水。
+            无返回值；结算成功后提交订单、申请用户双流水和广告状态。
         """
         if verify_amount:
             paid_amount = Decimal(str(notify_data.get(amount_key, '')))
@@ -314,7 +352,9 @@ class AdvertisementPaymentService:
         if order.status != 'paid':
             order.status = 'paid'
             order.paid_at = get_beijing_now_naive()
-        await self.settle(order)
+        settled = await self.settle(order)
+        if not settled:
+            raise ValueError("广告支付订单缺少可确认的广告关联，结算未完成")
         await self.session.commit()
 
     async def _settle_saved_zzcode_notify(

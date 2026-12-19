@@ -27,6 +27,7 @@ class FundFlowScene(str, Enum):
     MEMBERSHIP_RENEWAL = "membership_renewal"
     WITHDRAWAL = "withdrawal"
     ADVERTISEMENT_INCOME = "advertisement_income"
+    ADVERTISEMENT_EXPENSE = "advertisement_expense"
     CARD_COST = "card_cost"
     DOCK_COST = "dock_cost"
     DISTRIBUTION_FEE = "distribution_fee"
@@ -39,6 +40,7 @@ FUND_FLOW_SCENE_ITEMS = (
     (FundFlowScene.MEMBERSHIP_RENEWAL.value, "账户续期"),
     (FundFlowScene.WITHDRAWAL.value, "余额提现"),
     (FundFlowScene.ADVERTISEMENT_INCOME.value, "广告申请收入"),
+    (FundFlowScene.ADVERTISEMENT_EXPENSE.value, "广告申请支出"),
     (FundFlowScene.CARD_COST.value, "卡券成本结算"),
     (FundFlowScene.DOCK_COST.value, "对接成本结算"),
     (FundFlowScene.DISTRIBUTION_FEE.value, "分销手续费"),
