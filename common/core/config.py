@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, ip_network
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -77,6 +77,13 @@ class BaseConfig(BaseSettings):
     mysql_database: str = Field(default="xianyu_data")
     sync_driver: str = Field(default="mysql+pymysql")
     async_driver: str = Field(default="mysql+asyncmy")
+    # MySQL 8 默认使用 caching_sha2_password，非 TLS 连接下 asyncmy 0.3+ 默认禁止获取 RSA 公钥。
+    # 配置 CA 证书后启用 TLS（同时适用于 asyncmy 与 pymysql），避免认证失败；留空保持原有行为。
+    mysql_ssl_ca: str = Field(default="")
+    mysql_ssl_cert: str = Field(default="")
+    mysql_ssl_key: str = Field(default="")
+    # 内置 MySQL 自动签发的证书通常不含 Compose 服务名，默认不校验主机名；外部库可设为 true。
+    mysql_ssl_check_hostname: bool = Field(default=False)
 
     # 数据库连接池配置（账号数量较大时可通过环境变量调优）
     # MySQL max_connections 必须大于所有服务进程的连接峰值总和并预留管理连接。
@@ -162,19 +169,32 @@ class BaseConfig(BaseSettings):
     # 滑块滑动方式由系统设置 captcha.slider_mode 管理，并在每次滑块任务前刷新。
     # 真实鼠标方式仅适用于有图形桌面的 Windows 环境。
 
+    def _build_database_url(self, driver: str) -> str:
+        """构造数据库连接URL，并按需附加 TLS 参数。"""
+        password = quote_plus(self.mysql_password)
+        host = f"[{self.mysql_host}]" if ":" in self.mysql_host else self.mysql_host
+        url = f"{driver}://{self.mysql_user}:{password}@{host}:{self.mysql_port}/{self.mysql_database}"
+        if not self.mysql_ssl_ca:
+            return url
+        params = {
+            "ssl_ca": self.mysql_ssl_ca,
+            "ssl_check_hostname": str(self.mysql_ssl_check_hostname).lower(),
+        }
+        if self.mysql_ssl_cert:
+            params["ssl_cert"] = self.mysql_ssl_cert
+        if self.mysql_ssl_key:
+            params["ssl_key"] = self.mysql_ssl_key
+        return f"{url}?{urlencode(params)}"
+
     @property
     def database_url(self) -> str:
         """同步数据库连接URL"""
-        password = quote_plus(self.mysql_password)
-        host = f"[{self.mysql_host}]" if ":" in self.mysql_host else self.mysql_host
-        return f"{self.sync_driver}://{self.mysql_user}:{password}@{host}:{self.mysql_port}/{self.mysql_database}"
+        return self._build_database_url(self.sync_driver)
 
     @property
     def async_database_url(self) -> str:
         """异步数据库连接URL"""
-        password = quote_plus(self.mysql_password)
-        host = f"[{self.mysql_host}]" if ":" in self.mysql_host else self.mysql_host
-        return f"{self.async_driver}://{self.mysql_user}:{password}@{host}:{self.mysql_port}/{self.mysql_database}"
+        return self._build_database_url(self.async_driver)
 
     @property
     def redis_url(self) -> str:
