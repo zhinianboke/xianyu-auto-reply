@@ -837,10 +837,20 @@ services:
       - --default-time-zone=+08:00
     volumes:
       - ./xianyu_auto_reply/mysql/data:/var/lib/mysql
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls
     networks:
       - xianyu-network
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-xianyu@2026}"]
+      # 就绪后将 CA 证书发布到共享目录（仅公钥证书，私钥保留在数据目录），供应用建立 TLS 连接。
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysqladmin ping -h 127.0.0.1 -u root &&
+          test -s /var/lib/mysql/ca.pem &&
+          (test -s /mysql-tls/ca.pem && test /mysql-tls/ca.pem -nt /var/lib/mysql/ca.pem ||
+          (cp -f /var/lib/mysql/ca.pem /mysql-tls/ca.pem.tmp &&
+          chmod 644 /mysql-tls/ca.pem.tmp &&
+          mv -f /mysql-tls/ca.pem.tmp /mysql-tls/ca.pem))
       interval: 10s
       timeout: 5s
       retries: 10
@@ -884,6 +894,8 @@ services:
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-xianyu_data}
+      - MYSQL_SSL_CA=/mysql-tls/ca.pem
+      - MYSQL_SSL_CHECK_HOSTNAME=${MYSQL_SSL_CHECK_HOSTNAME:-false}
       - DB_POOL_SIZE=${BACKEND_DB_POOL_SIZE:-800}
       - DB_MAX_OVERFLOW=${BACKEND_DB_MAX_OVERFLOW:-60}
       - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-30}
@@ -953,6 +965,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/backend_web:/app/backend-web/logs
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls:ro
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/backups:/app/backups
     networks:
@@ -981,6 +994,8 @@ services:
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-xianyu_data}
+      - MYSQL_SSL_CA=/mysql-tls/ca.pem
+      - MYSQL_SSL_CHECK_HOSTNAME=${MYSQL_SSL_CHECK_HOSTNAME:-false}
       - DB_POOL_SIZE=${WEBSOCKET_DB_POOL_SIZE:-800}
       - DB_MAX_OVERFLOW=${WEBSOCKET_DB_MAX_OVERFLOW:-150}
       - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-30}
@@ -1023,6 +1038,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/websocket:/app/websocket/logs
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls:ro
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/browser_data:/app/browser_data
     networks:
@@ -1053,6 +1069,8 @@ services:
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-xianyu_data}
+      - MYSQL_SSL_CA=/mysql-tls/ca.pem
+      - MYSQL_SSL_CHECK_HOSTNAME=${MYSQL_SSL_CHECK_HOSTNAME:-false}
       - DB_POOL_SIZE=${SCHEDULER_DB_POOL_SIZE:-800}
       - DB_MAX_OVERFLOW=${SCHEDULER_DB_MAX_OVERFLOW:-30}
       - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-30}
@@ -1091,6 +1109,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/scheduler:/app/scheduler/logs
+      - ./xianyu_auto_reply/mysql/tls:/mysql-tls:ro
       - ./xianyu_auto_reply/static:/app/static:ro
       - ./xianyu_auto_reply/backups:/app/backups
     networks:
@@ -1190,6 +1209,7 @@ fi
 # ========== 创建挂载目录 ==========
 mkdir -p \
     "$WORK_DIR/xianyu_auto_reply/mysql/data" \
+    "$WORK_DIR/xianyu_auto_reply/mysql/tls" \
     "$WORK_DIR/xianyu_auto_reply/redis/data" \
     "$WORK_DIR/xianyu_auto_reply/logs/backend_web" \
     "$WORK_DIR/xianyu_auto_reply/logs/websocket" \
