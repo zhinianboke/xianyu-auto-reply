@@ -265,8 +265,10 @@ class AdvertisementService:
             return ApiResponse(success=False, code=40001, message=str(exc))
         affects_terms = (selected_type is not None and selected_type != ad.ad_type) or (
             "expire_date" in fields and selected_date != ad.expire_date)
-        if affects_terms and await payment_locked_ids(self.session, [ad.id], lock=True):
-            return ApiResponse(success=False, code=40001, message="广告已有支付订单，不能修改广告类型或到期日期")
+        changes_expire_date = "expire_date" in fields and selected_date != ad.expire_date
+        if affects_terms:
+            # 保留广告行→订单行的锁顺序，与支付回调串行；管理员仍可修正已下单广告的展示类型和到期日期。
+            await payment_locked_ids(self.session, [ad.id], lock=True)
         # 与付款结算保持同一锁顺序：先锁广告，必要时锁订单，最后复核管理员。
         admin_id = await authorization.lock_current()
         previous_status = ad.status
@@ -282,6 +284,8 @@ class AdvertisementService:
             ad.ad_type = selected_type
         if "expire_date" in fields:
             ad.expire_date = selected_date
+            if changes_expire_date:
+                ad.admin_expire_date_override = True
         if selected_status is not None:
             was_unpaid = previous_status == AdStatus.UNPAID
             if ad.legacy_payment_pending is None and was_unpaid != (selected_status == AdStatus.UNPAID):

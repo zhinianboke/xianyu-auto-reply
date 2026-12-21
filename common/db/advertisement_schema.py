@@ -54,6 +54,7 @@ async def ensure_advertisement_schema(conn) -> None:
     columns = (
         ("xy_advertisements", "is_deleted", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否删除：0-正常，1-已删除'"),
         ("xy_advertisements", "legacy_payment_pending", "TINYINT(1) DEFAULT NULL COMMENT '未关联旧订单的待付款口径：空=未人工切换，1=待付款，0=非待付款'"),
+        ("xy_advertisements", "admin_expire_date_override", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员是否手动指定到期日期'"),
         ("xy_recharge_orders", "ad_id", "BIGINT DEFAULT NULL COMMENT '广告付款关联广告ID'"),
         ("xy_recharge_orders", "ad_settled_at", "DATETIME DEFAULT NULL COMMENT '广告付款结算时间'"),
     )

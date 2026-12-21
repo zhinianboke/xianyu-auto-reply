@@ -12,6 +12,30 @@ import { BlacklistLevelModal } from './BlacklistLevelModal'
 import { useOrderFullSync } from './useOrderFullSync'
 import type { Order, Account } from '@/types'
 
+const getBeijingDate = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  return `${values.year}-${values.month}-${values.day}`
+}
+
+const createDefaultOrderFilters = (): OrderFilterParams => {
+  const today = getBeijingDate()
+  return {
+    search: null,
+    delivery_method: null,
+    is_bargain: null,
+    is_rated: null,
+    start_date: today,
+    end_date: today,
+    delivery_send_status: null,
+  }
+}
+
 // 列配置类型
 type ColumnKey = 'cookie_id' | 'order_id' | 'receiver' | 'item_id' | 'sku_info' | 'buyer_id' | 'buyer_fish_nick' | 'chat_id' | 'quantity' | 'amount' | 'status' | 'delivery_method' | 'delivery_send_status' | 'delivery_fail_reason' | 'is_bargain' | 'is_rated' | 'is_red_flower' | 'is_unregistered' | 'unregister_error_reason' | 'is_agent_order' | 'source' | 'placed_at' | 'created_at'
 
@@ -82,15 +106,7 @@ export function Orders() {
   const [ordersLoading, setOrdersLoading] = useState(false)
   
   // 筛选状态
-  const [filters, setFilters] = useState<OrderFilterParams>({
-    search: null,
-    delivery_method: null,
-    is_bargain: null,
-    is_rated: null,
-    start_date: null,
-    end_date: null,
-    delivery_send_status: null,
-  })
+  const [filters, setFilters] = useState<OrderFilterParams>(createDefaultOrderFilters)
 
   // 勾选状态
   const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set())
@@ -170,20 +186,12 @@ export function Orders() {
   
   // 重置筛选条件
   const handleResetFilters = () => {
-    const emptyFilters: OrderFilterParams = {
-      search: null,
-      delivery_method: null,
-      is_bargain: null,
-      is_rated: null,
-      start_date: null,
-      end_date: null,
-      delivery_send_status: null,
-    }
-    setFilters(emptyFilters)
+    const defaultFilters = createDefaultOrderFilters()
+    setFilters(defaultFilters)
     setSelectedAccount('')
     setSelectedStatus('')
     // 显式传入已清空的账号/状态，避免 setState 异步导致读到旧值
-    loadOrders(1, pageSize, emptyFilters, '', '')
+    loadOrders(1, pageSize, defaultFilters, '', '')
   }
   
   // 检查是否有筛选条件

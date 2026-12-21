@@ -1014,6 +1014,7 @@ class DatabaseInitializer:
                 total_amount VARCHAR(32) COMMENT '广告总金额',
                 is_deleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否删除：0-正常，1-已删除',
                 status ENUM('unpaid', 'pending', 'approved') DEFAULT 'unpaid' COMMENT '审核状态',
+                admin_expire_date_override TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员是否手动指定到期日期',
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
                 INDEX idx_user_id (user_id),

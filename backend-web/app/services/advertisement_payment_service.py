@@ -284,10 +284,11 @@ class AdvertisementPaymentService:
             description=f"广告申请支出（广告ID:{ad.id} 标题:{ad.title}）",
         ))
         if legacy_pending and not ad.is_deleted:
-            # 真实首笔付款仍从结算日计购买期限，但不把管理员选定的复核状态改回去。
+            # 真实首笔付款仍从结算日计购买期限；管理员手动指定后保留其到期日。
             if ad.status == AdStatus.UNPAID:
                 ad.status = AdStatus.APPROVED
-            ad.expire_date = get_beijing_now_naive().date() + relativedelta(months=ad.months)
+            if not ad.admin_expire_date_override:
+                ad.expire_date = get_beijing_now_naive().date() + relativedelta(months=ad.months)
         if ad.legacy_payment_pending is not None:
             ad.legacy_payment_pending = False
         order.ad_id, order.ad_settled_at = ad.id, get_beijing_now_naive()

@@ -60,3 +60,6 @@ class Advertisement(TimestampMixin, Base):
     legacy_payment_pending: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True, comment="未关联旧订单的待付款口径：空=未人工切换，1=待付款，0=非待付款",
     )
+    admin_expire_date_override: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0", comment="管理员是否手动指定到期日期",
+    )
