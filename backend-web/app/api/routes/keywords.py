@@ -327,8 +327,8 @@ async def delete_single_keyword(
     
     try:
         deleted = await keyword_service.delete_keyword(account, keyword, item_id or None, rule_id=rule_id)
-        if not deleted:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关键词不存在")
-        return ApiResponse(success=True, message="关键词删除成功")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"删除失败: {str(e)}")
+    if not deleted:
+        return ApiResponse(success=False, code=status.HTTP_404_NOT_FOUND, message="关键词不存在")
+    return ApiResponse(success=True, message="关键词删除成功")

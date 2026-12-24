@@ -1,6 +1,7 @@
 """闲鱼发货授权：核对选中卡券的逐级绑定及仅确认发货入口的真实货源。"""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from collections.abc import Mapping
 from typing import NamedTuple
 
@@ -17,6 +18,7 @@ from common.models.card_item_relation import CardItemRelation
 from common.models.dock_record import DockRecord
 from common.models.xy_order import XYOrder
 from common.services.agent_delivery_settlement import read_settlement_result
+from common.services.distribution_policy import is_distribution_enabled
 from common.services.card_access import CardAccess, CardAccessError
 from common.services.card_matcher import CardMatcher
 from common.services.delivery_utils import group_cards_by_source
@@ -65,6 +67,8 @@ async def require_delivery_dock_codes(
     """锁读对接链；传入商品时还核对该商品当前仍使用同一张代销卡券。"""
     if binding.source == "own" and binding.dock_id == 0:
         return
+    if not await is_distribution_enabled(session, lock=True):
+        raise CardAccessError("允许分销已关闭，已停止闲鱼代销订单发货")
     await CardAccess(session).validate_bindings(user_id, [{
         "card_id": binding.card_id, "source": binding.source, "dock_record_id": binding.dock_id,
     }], require_dock_codes=True)
@@ -125,6 +129,8 @@ async def _require_order_sources(
             if source is None:
                 raise CardAccessError("原代销订单的对接记录无效，无法确认发货")
             original_bindings[DeliveryCardBinding(audit.get("card_id"), source, audit["dock_record_id"])] = None
+        if original_bindings and not await is_distribution_enabled(session, lock=True):
+            raise CardAccessError("允许分销已关闭，已停止闲鱼代销订单发货")
         for original in original_bindings:
             if original != binding:
                 await require_delivery_dock_codes(session, user_id, original)
@@ -141,11 +147,10 @@ async def _require_order_sources(
     relation = CardItemRelation
     statement = select(relation.card_id, relation.source, relation.dock_record_id).where(
         relation.user_id == user_id, relation.item_id == resolved_item, not_deleted(relation),
-        or_(relation.source.in_(("dock_l1", "dock_l2")), relation.dock_record_id != 0),
+        or_(relation.source.is_(None), relation.source.in_(("dock_l1", "dock_l2")), relation.dock_record_id != 0),
     ).order_by(relation.id)
     spec_name = order.spec_name if order else None
     spec_value = order.spec_value if order else None
-    # 和普通选卡规格规则一致；卡券记录已缺失时仍保留关联以便拒绝。
     statement = statement.outerjoin(Card, Card.id == relation.card_id).add_columns(
         Card.id, Card.is_multi_spec, Card.spec_name, Card.spec_value,
     )
@@ -158,7 +163,6 @@ async def _require_order_sources(
         )]
     if not rows:
         return
-
     if (spec_name and spec_value) or not any(row.is_multi_spec for row in rows):
         cards = await CardMatcher(session).get_cards_by_item_id(
             resolved_item, spec_name, spec_value, user_id=user_id,
@@ -167,13 +171,31 @@ async def _require_order_sources(
         if selected is not None:
             await require_delivery_dock_codes(session, user_id, delivery_card_binding(selected), item_id=resolved_item)
             return
-
-    # 没有唯一选中的卡券（或订单规格尚未同步）时，逐项核对相关代销配置，不能默认放行。
+    if any((row.source or "own") in ("dock_l1", "dock_l2") or bool(row.dock_record_id) for row in rows):
+        if not await is_distribution_enabled(session, lock=True):
+            raise CardAccessError("允许分销已关闭，已停止闲鱼代销订单发货")
     for row in rows:
         await require_delivery_dock_codes(
             session, user_id, DeliveryCardBinding(row.card_id, row.source or "own", row.dock_record_id or 0),
             item_id=resolved_item,
         )
+
+
+async def require_order_distribution_enabled(
+    order_no: str, account_id: str, user_id: int, item_id: str | None,
+) -> None:
+    """校验仅确认发货入口的真实订单货源，识别为代销时要求总开关开启。"""
+    if not user_id:
+        raise DockDeliveryBlocked("订单所属用户无效，无法核对代销发货权限")
+    try:
+        async with async_session_maker() as session:
+            await _require_order_sources(session, order_no, account_id, user_id, item_id, None)
+            # _require_order_sources 对普通自营关联直接放行；仅代销关联会触发总开关校验。
+    except CardAccessError as exc:
+        raise DockDeliveryBlocked(str(exc)) from exc
+    except Exception as exc:
+        logger.opt(exception=exc).error("读取代销发货权限失败：订单={}，账号={}", order_no, account_id)
+        raise DockDeliveryBlocked("代销对接码校验失败，请稍后重试") from exc
 
 
 async def get_order_dock_delivery_error(
@@ -196,11 +218,34 @@ async def get_order_dock_delivery_error(
     return None
 
 
+@asynccontextmanager
+async def hold_order_dock_delivery(
+    order_no: str, account_id: str, user_id: int, item_id: str | None,
+    *, binding: DeliveryCardBinding | None = None,
+) -> None:
+    """锁住分销开关并复查来源，覆盖 WebSocket 实际发送，停用操作按发送顺序生效。"""
+    if not user_id:
+        raise DockDeliveryBlocked("订单所属用户无效，无法核对代销发货权限")
+    try:
+        async with async_session_maker() as session:
+            try:
+                await _require_order_sources(session, order_no, account_id, user_id, item_id, binding)
+            except CardAccessError as exc:
+                raise DockDeliveryBlocked(str(exc)) from exc
+            except Exception as exc:
+                logger.opt(exception=exc).error("读取代销发货权限失败：订单={}，账号={}", order_no, account_id)
+                raise DockDeliveryBlocked("代销对接码校验失败，请稍后重试") from exc
+            yield
+    except DockDeliveryBlocked:
+        raise
+
+
 async def require_order_dock_delivery(
     order_no: str, account_id: str, user_id: int, item_id: str | None,
     *, binding: DeliveryCardBinding | None = None,
 ) -> None:
-    """执行发货前短事务复查；拒绝时抛出明确原因，供分段发送和重试立即停止。"""
-    reason = await get_order_dock_delivery_error(order_no, account_id, user_id, item_id, binding=binding)
-    if reason:
-        raise DockDeliveryBlocked(reason)
+    """执行一次订单货源校验，不跨调用保留数据库锁。"""
+    async with hold_order_dock_delivery(
+        order_no, account_id, user_id, item_id, binding=binding,
+    ):
+        return

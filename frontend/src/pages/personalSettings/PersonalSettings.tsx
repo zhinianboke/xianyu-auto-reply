@@ -19,7 +19,7 @@ export function PersonalSettings() {
   const [remoteOpened, setRemoteOpened] = useState(false)
   const {
     loading, loadSettings, balance, renewPrice, showRenew, setShowRenew,
-    showFundFlowModal, setShowFundFlowModal, showRecharge, setShowRecharge, setExpireAt,
+    showFundFlowModal, setShowFundFlowModal, showRecharge, setShowRecharge, setExpireAt, rechargeEnabled,
     resetConfirmOpen, resettingDockCode, handleResetDockCode, setResetConfirmOpen,
     secretKeyResetConfirmOpen, resettingSecretKey, handleResetSecretKey, setSecretKeyResetConfirmOpen,
   } = settings
@@ -96,7 +96,7 @@ export function PersonalSettings() {
 
       {/* 充值弹窗 */}
       <RechargeModal
-        visible={showRecharge}
+        visible={showRecharge && rechargeEnabled}
         onClose={() => setShowRecharge(false)}
         onSuccess={loadSettings}
       />

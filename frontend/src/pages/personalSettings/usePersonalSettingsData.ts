@@ -27,6 +27,7 @@ export function usePersonalSettingsData() {
   const [expireAt, setExpireAt] = useState<string | null>(null)
   const [renewPrice, setRenewPrice] = useState('')
   const [withdrawFeeRate, setWithdrawFeeRate] = useState<string | null>(null)
+  const [rechargeEnabled, setRechargeEnabled] = useState(false)
   const [withdrawFeeError, setWithdrawFeeError] = useState('')
   const [showRenew, setShowRenew] = useState(false)
   const [showFundFlowModal, setShowFundFlowModal] = useState(false)
@@ -69,6 +70,7 @@ export function usePersonalSettingsData() {
     if (!_hasHydrated || !isAuthenticated || !token) return
     try {
       setLoading(true)
+      setRechargeEnabled(false)
       setWithdrawFeeRate(null)
       setWithdrawFeeError('')
       const result = await getUserSetting(BALANCE_KEY)
@@ -117,6 +119,7 @@ export function usePersonalSettingsData() {
         if (sysResult.success && sysResult.data) {
           setRenewPrice(String(sysResult.data[RENEW_MONTH_PRICE_KEY] ?? ''))
           const feeRate = sysResult.data['withdraw.fee_rate']
+          setRechargeEnabled(sysResult.data['withdraw.recharge_enabled'] === true)
           if (typeof feeRate === 'string') {
             setWithdrawFeeRate(feeRate.trim())
           } else {
@@ -354,6 +357,7 @@ export function usePersonalSettingsData() {
     expireAt,
     renewPrice,
     withdrawFeeRate,
+    rechargeEnabled,
     withdrawFeeError,
     showRenew,
     setShowRenew,

@@ -33,6 +33,7 @@ from app.services.xianyu.order_dock_delivery import (
     DeliveryCardBinding,
     DockDeliveryBlocked,
     get_order_dock_delivery_error,
+    hold_order_dock_delivery,
     require_order_dock_delivery,
 )
 
@@ -1350,6 +1351,14 @@ async def _agree_pickup_deliver_impl(xianyu_live, order_no: str):
     if not item_id:
         return {"success": False, "code": 200, "message": "订单缺少商品信息，无法发货，请联系卖家", "data": None}
 
+    from app.services.xianyu.order_dock_delivery import require_order_distribution_enabled
+    try:
+        await require_order_distribution_enabled(
+            order_no, snapshot['account_id'], snapshot['owner_id'], item_id,
+        )
+    except DockDeliveryBlocked as error:
+        return {"success": False, "code": 40003, "message": str(error), "data": None}
+
     # 先选卡（存在性校验）：无可用/非自有卡券则不触发确认发货，直接提示
     if xianyu_live.user_id != snapshot['owner_id'] or xianyu_live.cookie_id != snapshot['account_id']:
         return {"success": False, "code": 40003, "message": "订单与卖家账号归属不一致，无法发货", "data": None}
@@ -1527,7 +1536,7 @@ async def _deliver_order_impl(request: DeliverOrderRequest):
         selected_binding = DeliveryCardBinding(request.card_id, card_source, dock_record_id)
         is_dock_delivery = card_source in ('dock_l1', 'dock_l2')
         send_options = {"before_send": partial(
-            require_order_dock_delivery, request.order_no, account_id, order_owner_id, request.item_id,
+            hold_order_dock_delivery, request.order_no, account_id, order_owner_id, request.item_id,
             binding=selected_binding,
         )} if is_dock_delivery else {}
         is_bargain = bool(order_info.get('is_bargain'))

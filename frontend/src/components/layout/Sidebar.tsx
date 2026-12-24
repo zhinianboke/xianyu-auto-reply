@@ -40,19 +40,19 @@ interface SidebarProps {
 
 export function Sidebar({ systemName = '闲鱼管理系统' }: SidebarProps) {
   const { user } = useAuthStore()
-  const { hiddenMenuKeys, isExeMode } = useMenuVisibilityStore()
+  const { hiddenMenuKeys, isExeMode, isDistributionEnabled } = useMenuVisibilityStore()
   const { sidebarCollapsed, sidebarMobileOpen, setSidebarMobileOpen, setSidebarCollapsed } = useUIStore()
   const { currentVersion, fetchCurrentVersion } = useVersionStore()
   const location = useLocation()
   const navRef = useRef<HTMLElement>(null)
   const isAdmin = Boolean(user?.is_admin)
   const visibleMainNavItems = useMemo(
-    () => getVisibleNavEntries(mainNavItems, hiddenMenuKeys, isAdmin, isExeMode),
-    [hiddenMenuKeys, isAdmin, isExeMode]
+    () => getVisibleNavEntries(mainNavItems, hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled),
+    [hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled]
   )
   const visibleAdminNavItems = useMemo(
-    () => getVisibleNavEntries(adminNavItems, hiddenMenuKeys, isAdmin, isExeMode),
-    [hiddenMenuKeys, isAdmin, isExeMode]
+    () => getVisibleNavEntries(adminNavItems, hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled),
+    [hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled]
   )
   const visibleBottomNavItems = useMemo(
     () => getVisibleBottomNavItems(bottomNavItems, hiddenMenuKeys, isAdmin, isExeMode),

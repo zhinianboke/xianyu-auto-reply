@@ -2788,8 +2788,21 @@ class XianyuAsync:
             logger.debug(f"【{self.cookie_id}】发送图片WebSocket消息: {json.dumps(msg, ensure_ascii=False)[:500]}...")
             
             if before_send is not None:
-                await before_send()
-            await websocket.send(json.dumps(msg))
+                guard = before_send()
+                if hasattr(guard, "__aenter__"):
+                    async with guard:
+                        await websocket.send(json.dumps(msg))
+                elif await guard is False:
+                    return {
+                        "success": False,
+                        "mode": "image",
+                        "image_url": image_url,
+                        "error_message": "发送前校验未通过，已停止发送",
+                    }
+                else:
+                    await websocket.send(json.dumps(msg))
+            else:
+                await websocket.send(json.dumps(msg))
             logger.info(f"【{self.cookie_id}】发送图片消息成功: {cdn_url}")
             return {
                 "success": True,

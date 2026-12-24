@@ -133,7 +133,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, setAuth, clearAuth, token: storeToken, _hasHydrated,
     authRevision, isLoggingOut } = useAuthStore()
   const { loggingOut: disclaimerLoggingOut, handleLogout } = useLogout()
-  const { hiddenMenuKeys, isExeMode, setHiddenMenuKeys, setIsExeMode } = useMenuVisibilityStore()
+  const { hiddenMenuKeys, isExeMode, isDistributionEnabled, setHiddenMenuKeys, setIsExeMode, setIsDistributionEnabled } = useMenuVisibilityStore()
   const location = useLocation()
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking')
   const [disclaimerState, setDisclaimerState] = useState<'checking' | 'agreed' | 'pending'>('checking')
@@ -205,16 +205,19 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
               setDisclaimerSettings(normalizeDisclaimerSettings(settingsResult.data))
               setIsExeMode(Boolean(settingsResult.data['runtime.is_exe_mode']))
               setHiddenMenuKeys(getHiddenMenuKeysFromSettings(settingsResult.data))
+              setIsDistributionEnabled(settingsResult.data['distribution.enabled'] === true)
             } else {
               setDisclaimerSettings(normalizeDisclaimerSettings())
               setIsExeMode(false)
               setHiddenMenuKeys([])
+              setIsDistributionEnabled(false)
             }
           } catch {
             if (!isCurrent()) return
             setDisclaimerSettings(normalizeDisclaimerSettings())
             setIsExeMode(false)
             setHiddenMenuKeys([])
+            setIsDistributionEnabled(false)
           } finally {
             if (isCurrent()) setMenuState('ready')
           }
@@ -235,7 +238,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     void checkAuth()
     return () => { active = false }
   }, [_hasHydrated, isAuthenticated, storeToken, authRevision, isLoggingOut,
-    setAuth, clearAuth, setHiddenMenuKeys, setIsExeMode])
+    setAuth, clearAuth, setHiddenMenuKeys, setIsExeMode, setIsDistributionEnabled])
 
   // 同意免责声明
   const handleAgreeDisclaimer = async () => {
@@ -291,7 +294,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     )
   }
 
-  if (isPathBlockedForUser(location.pathname, hiddenMenuKeys, Boolean(user?.is_admin), isExeMode)) {
+  if (isPathBlockedForUser(location.pathname, hiddenMenuKeys, Boolean(user?.is_admin), isExeMode, isDistributionEnabled)) {
+    if (location.pathname.startsWith('/distribution/')) {
+      return <div className="flex min-h-[55vh] items-center justify-center p-6"><div role="status" className="vben-card max-w-lg text-center"><h1 className="text-lg font-semibold text-slate-900 dark:text-white">分销功能已关闭</h1><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">管理员关闭了分销功能，分销管理数据和操作目前不可用。</p></div></div>
+    }
     return <Navigate to={getMenuAccessFallbackPath(hiddenMenuKeys, Boolean(user?.is_admin), isExeMode)} replace />
   }
 

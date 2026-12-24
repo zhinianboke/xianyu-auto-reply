@@ -24,7 +24,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.distribution_ids import MAX_DISTRIBUTION_ID
-from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
+from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_available
 from app.services.pickup_resource_lock import lock_pickup_write
 from app.services.pickup_source_binding import (
     get_pickup_binding_error,
@@ -85,7 +85,7 @@ class PickupService:
             if not 1 <= dock_record_id <= MAX_DISTRIBUTION_ID:
                 return PickupResult(False, "提货失败：对接记录编号无效")
 
-            if not await is_agent_pickup_enabled(self.session):
+            if not await is_agent_pickup_available(self.session):
                 return PickupResult(False, AGENT_PICKUP_DISABLED_MESSAGE)
 
             # 2. 校验秘钥对应用户（先校验身份，避免无效秘钥占用合法用户的限流窗口）
@@ -208,7 +208,7 @@ class PickupService:
                 f"提货失败：{role_label}余额不足（当前余额 {balance}，本单需净支出 {shortfall}）",
             )
 
-        if not await is_agent_pickup_enabled(self.session, lock=True):
+        if not await is_agent_pickup_available(self.session, lock=True):
             return PickupResult(False, AGENT_PICKUP_DISABLED_MESSAGE)
 
         # 生成虚拟订单号

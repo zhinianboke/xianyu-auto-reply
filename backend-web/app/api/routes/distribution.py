@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
+from app.api.distribution_access import require_distribution_access
 from app.core.config import get_settings
 from app.schemas.distribution_ids import DistributionId
 from common.models.dock_record import DockRecord
@@ -25,7 +26,7 @@ from common.utils.auth_scope import resolve_owner_scope
 from common.utils.security import generate_secret_key as _generate_secret_key
 from app.services.agent_order_query_service import AgentOrderQueryService
 from app.services.agent_order_query_service import resolve_agent_order_source as _resolve_agent_order_source
-from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_enabled
+from app.services.agent_pickup_settings import AGENT_PICKUP_DISABLED_MESSAGE, is_agent_pickup_available
 from app.services.card_service import CardService
 from app.services.dock_code_binding_service import bind_source_dock_code
 from app.services.dock_record_service import DockRecordService
@@ -36,7 +37,7 @@ from app.services.pickup_service import PickupService
 from app.services.pickup_source_binding import get_pickup_link_binding_error
 
 from common.utils.time_utils import safe_isoformat
-router = APIRouter(tags=["分销管理"])
+router = APIRouter(tags=["分销管理"], dependencies=[Depends(require_distribution_access)])
 
 
 async def get_card_service(session: AsyncSession = Depends(deps.get_db_session)) -> CardService:
@@ -234,7 +235,7 @@ async def get_pickup_url(
     """
     response.headers["Cache-Control"] = "no-store"
     try:
-        if not await is_agent_pickup_enabled(session):
+        if not await is_agent_pickup_available(session):
             return ApiResponse(success=False, message=AGENT_PICKUP_DISABLED_MESSAGE)
     except SQLAlchemyError as exc:
         logger.opt(exception=exc).error("读取代理提货链接开关失败：dock_id={}", record_id)

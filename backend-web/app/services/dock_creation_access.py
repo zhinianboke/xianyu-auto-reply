@@ -9,6 +9,7 @@ from common.db.query_conditions import not_deleted
 from common.models.card import Card
 from common.models.dock_record import DockRecord
 from common.models.user import User, UserStatus
+from common.services.distribution_policy import is_distribution_enabled
 from common.services.dock_source_binding import get_dock_source_binding_error
 
 
@@ -29,6 +30,8 @@ async def require_dock_creation_access(
     Returns:
         授权成功时无返回值；失败时抛出明确中文业务错误。
     """
+    if not await is_distribution_enabled(session, lock=lock):
+        raise ValueError("允许分销已关闭，不能创建或使用新的分销对接")
     caller = await session.get(User, user_id)
     if caller is None or caller.status != UserStatus.ACTIVE:
         raise ValueError("用户已停用或不存在，无法创建对接")

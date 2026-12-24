@@ -19,10 +19,11 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from app.api import deps
+from app.api.distribution_access import require_distribution_access
 from app.services.card_dock_service import CardDockService
 from common.models.user import User
 
-router = APIRouter(prefix="/card-dock", tags=["分销卡券"])
+router = APIRouter(prefix="/card-dock", tags=["分销卡券"], dependencies=[Depends(require_distribution_access)])
 
 # Rate limiter: {user_id: [timestamps]}
 _purchase_rate_limit: dict[int, list[float]] = {}

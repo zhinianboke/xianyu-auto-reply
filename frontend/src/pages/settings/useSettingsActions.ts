@@ -34,7 +34,7 @@ type SettingsGetter = () => SystemSettings | null
 
 export function useSettingsActions(getSettings: SettingsGetter) {
   const { addToast } = useUIStore()
-  const { setHiddenMenuKeys } = useMenuVisibilityStore()
+  const { setHiddenMenuKeys, setIsDistributionEnabled } = useMenuVisibilityStore()
   const [savingKeys, setSavingKeys] = useState<Set<string>>(() => new Set())
 
   const persist = useCallback(async (payload: Partial<SystemSettings>, successMessage: string, failureMessage: string) => {
@@ -134,7 +134,8 @@ export function useSettingsActions(getSettings: SettingsGetter) {
 
   const saveWithdraw = useCallback(async () => {
     const settings = getSettings()
-    if (typeof settings?.['withdraw.disabled'] !== 'boolean') {
+    if (typeof settings?.['withdraw.disabled'] !== 'boolean'
+      || typeof settings?.['withdraw.recharge_enabled'] !== 'boolean') {
       addToast({ type: 'error', message: '未能读取提现设置，请刷新后重试' })
       return
     }
@@ -156,6 +157,7 @@ export function useSettingsActions(getSettings: SettingsGetter) {
     await run('withdraw', async () => {
       await persist({
         'withdraw.disabled': settings['withdraw.disabled'],
+        'withdraw.recharge_enabled': settings['withdraw.recharge_enabled'],
         'withdraw.notify_email': notifyEmail,
         'withdraw.min_amount': minAmount,
         'withdraw.fee_rate': feeRate,
@@ -203,16 +205,18 @@ export function useSettingsActions(getSettings: SettingsGetter) {
   }, [addToast, getSettings, persist, run])
 
   const saveAgentPickup = useCallback(async () => {
-    const enabled = getSettings()?.['distribution.pickup_link_enabled']
-    if (typeof enabled !== 'boolean') return
+    const settings = getSettings()
+    const pickupEnabled = settings?.['distribution.pickup_link_enabled']
+    const distributionEnabled = settings?.['distribution.enabled']
+    if (typeof pickupEnabled !== 'boolean' || typeof distributionEnabled !== 'boolean') return
     await run('agentPickup', async () => {
-      await persist(
-        { 'distribution.pickup_link_enabled': enabled },
-        '代理提货链接设置已生效',
-        '代理提货链接设置保存失败',
-      )
+      const saved = await persist({
+        'distribution.pickup_link_enabled': pickupEnabled,
+        'distribution.enabled': distributionEnabled,
+      }, '代理与分销设置已生效', '代理与分销设置保存失败')
+      if (saved) setIsDistributionEnabled(distributionEnabled)
     })
-  }, [getSettings, persist, run])
+  }, [getSettings, persist, run, setIsDistributionEnabled])
 
   const saveProxy = useCallback(async () => {
     const settings = getSettings()

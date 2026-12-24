@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.pickup_resource_lock import lock_pickup_read
 from common.models.system_setting import SystemSetting
+from common.services.distribution_policy import is_distribution_enabled
 
 
 AGENT_PICKUP_ENABLED_KEY = "distribution.pickup_link_enabled"
@@ -20,3 +21,10 @@ async def is_agent_pickup_enabled(session: AsyncSession, *, lock: bool = False) 
     if lock:
         stmt = lock_pickup_read(stmt, session)
     return await session.scalar(stmt) == "true"
+
+
+async def is_agent_pickup_available(session: AsyncSession, *, lock: bool = False) -> bool:
+    """同时核对分销总开关和代理提货链接开关。"""
+    if not await is_distribution_enabled(session, lock=lock):
+        return False
+    return await is_agent_pickup_enabled(session, lock=lock)

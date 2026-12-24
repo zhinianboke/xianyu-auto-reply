@@ -14,6 +14,7 @@ from common.models.user import User
 from common.schemas.common import ApiResponse
 from common.schemas.user import UserPublic, UserUpdate
 from common.utils.security import generate_secret_key as _generate_secret_key
+from common.services.distribution_policy import is_distribution_enabled
 from app.services.recharge_service import RechargeService
 from app.services.user_service import UserService
 from app.services.dock_lock_guard import require_supplier_unbind_allowed
@@ -89,8 +90,11 @@ async def change_password(
 async def get_dock_code(
     current_user: User = Depends(deps.get_current_active_user),
     user_service: UserService = Depends(deps.get_user_service),
+    session: AsyncSession = Depends(deps.get_db_session),
 ):
     """获取当前用户的对接码，若无则自动生成"""
+    if not await is_distribution_enabled(session):
+        raise HTTPException(status_code=403, detail="允许分销已关闭")
     if not current_user.dock_code:
         # 自动生成对接码
         for _ in range(10):  # 最多尝试10次避免冲突
@@ -121,6 +125,8 @@ async def reset_dock_code(
 
     user_id = current_user.id
     try:
+        if not await is_distribution_enabled(session, lock=True):
+            raise ValueError("允许分销已关闭，不能重置对接码")
         await require_supplier_unbind_allowed(session, user_id)
         for _ in range(10):
             try:
@@ -161,8 +167,11 @@ async def reset_dock_code(
 async def get_secret_key(
     current_user: User = Depends(deps.get_current_active_user),
     user_service: UserService = Depends(deps.get_user_service),
+    session: AsyncSession = Depends(deps.get_db_session),
 ):
     """获取当前用户的分销秘钥，若无则自动生成（32位随机字符，全局唯一）"""
+    if not await is_distribution_enabled(session):
+        raise HTTPException(status_code=403, detail="允许分销已关闭")
     if not current_user.secret_key:
         # 自动生成秘钥，最多尝试10次避免唯一约束冲突
         for _ in range(10):
@@ -185,6 +194,8 @@ async def reset_secret_key(
     user_service: UserService = Depends(deps.get_user_service),
 ) -> ApiResponse:
     """更换当前用户的分销秘钥，生成新的32位随机字符（全局唯一）"""
+    if not await is_distribution_enabled(user_service.session, lock=True):
+        return ApiResponse(success=False, code=40001, message="允许分销已关闭，不能重置分销秘钥")
     # 最多尝试10次避免唯一约束冲突
     for _ in range(10):
         key = _generate_secret_key()

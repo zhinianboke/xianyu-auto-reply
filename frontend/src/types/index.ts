@@ -312,6 +312,7 @@ export interface SystemSettings {
   'distribution.fee_type'?: string  // fixed-固定金额, percent-百分比
   'distribution.fee_rate'?: string
   'distribution.pickup_link_enabled'?: boolean
+  'distribution.enabled'?: boolean
   // 支付宝配置
   'alipay.app_id'?: string
   'alipay.private_key'?: string
@@ -328,6 +329,7 @@ export interface SystemSettings {
   'zzcode.pay_types'?: string
   // 提现配置
   'withdraw.disabled'?: boolean
+  'withdraw.recharge_enabled'?: boolean
   'withdraw.notify_email'?: string
   'withdraw.min_amount'?: string
   'withdraw.fee_rate'?: string

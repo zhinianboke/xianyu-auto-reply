@@ -10,7 +10,7 @@ from loguru import logger
 
 from app.services.xianyu.api_keyword_lock import api_keyword_order_lock
 from app.services.xianyu.api_keyword_trigger_guard import ApiKeywordTriggerGuard
-from app.services.xianyu.order_dock_delivery import DockDeliveryBlocked, require_order_dock_delivery
+from app.services.xianyu.order_dock_delivery import DockDeliveryBlocked, hold_order_dock_delivery, require_order_dock_delivery
 from app.services.xianyu.resource_manager import pause_manager
 from common.services.api_keyword_client import request_api_keyword
 from common.services.api_keyword_runtime import (
@@ -197,12 +197,14 @@ class ApiKeywordHandler:
                 await ensure_owned()
                 if await self._lookup_order(config, self.order["id"]) is None:
                     raise ValueError("订单状态已变化，已停止发送API结果，请核对订单")
-            if check_dock:
-                await require_order_dock_delivery(
-                    self.order["order_no"], self.order["account_id"], self.order["owner_id"], self.item_id,
-                )
             start = len(self.results)
-            await self._send(segment["content"], enforce_trigger=True)
+            if check_dock:
+                async with hold_order_dock_delivery(
+                    self.order["order_no"], self.order["account_id"], self.order["owner_id"], self.item_id,
+                ):
+                    await self._send(segment["content"], enforce_trigger=True)
+            else:
+                await self._send(segment["content"], enforce_trigger=True)
             current_results = self.results[start:]
             if not self.service._is_send_results_success(current_results):
                 raise ValueError(self.service._get_send_error_message(current_results) or "API结果发送失败")

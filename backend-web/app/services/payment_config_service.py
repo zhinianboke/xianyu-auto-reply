@@ -15,6 +15,7 @@ ZZCODE_PAY_TYPE_DICT = "zzcode_pay_type"
 ZZCODE_PAY_TYPES = ("alipay", "wxpay", "qqpay")
 VALID_ZZCODE_PAY_TYPES = set(ZZCODE_PAY_TYPES)
 WITHDRAW_DISABLED_KEY = "withdraw.disabled"
+USER_RECHARGE_ENABLED_KEY = "withdraw.recharge_enabled"
 
 
 def is_withdraw_disabled(value: str | None) -> bool:
@@ -35,6 +36,7 @@ PAYMENT_SETTING_DEFAULTS: dict[str, tuple[str, str]] = {
     "zzcode.notify_url": ("", "码支付异步通知地址"),
     "zzcode.return_url": ("", "码支付页面跳转地址"),
     "zzcode.pay_types": (CHANNEL_ALIPAY, "码支付开启的支付方式"),
+    USER_RECHARGE_ENABLED_KEY: ("false", "是否允许用户在个人设置中充值"),
 }
 
 
@@ -64,6 +66,11 @@ class PaymentConfigService:
         """返回当前支付渠道，非法历史值回落为支付宝当面付。"""
         channel = str((await self._load_settings()).get("payment.channel") or "").strip().lower()
         return channel if channel in VALID_CHANNELS else CHANNEL_ALIPAY
+
+    async def is_user_recharge_enabled(self) -> bool:
+        """读取个人余额充值开关；缺失或非明确开启时默认禁止。"""
+        settings = await self._load_settings()
+        return str(settings.get(USER_RECHARGE_ENABLED_KEY) or "").strip().lower() == "true"
 
     async def get_alipay_config(self) -> dict[str, str]:
         """返回支付宝服务所需配置。"""

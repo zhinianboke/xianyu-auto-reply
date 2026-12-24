@@ -24,6 +24,7 @@ from common.schemas.common import ApiResponse
 from common.schemas.system_setting import RemoteTokenTestRequest
 from common.utils.image_utils import image_manager
 from common.utils.time_utils import safe_isoformat
+from common.services.distribution_policy import is_distribution_enabled
 
 router = APIRouter(tags=["用户设置"])
 
@@ -123,6 +124,8 @@ async def update_user_setting(
         key = validate_personal_setting_write_key(key)
     except ValueError as exc:
         return ApiResponse(success=False, code=40001, message=str(exc))
+    if key == CARD_SECRET_KEY_SETTING and not await is_distribution_enabled(session, lock=True):
+        return ApiResponse(success=False, code=40001, message="允许分销已关闭，不能修改对接卡密秘钥")
     stmt = select(UserSetting).where(
         UserSetting.user_id == current_user.id,
         UserSetting.key == key,
@@ -165,6 +168,8 @@ async def delete_user_setting(
         key = validate_personal_setting_write_key(key)
     except ValueError as exc:
         return ApiResponse(success=False, code=40001, message=str(exc))
+    if key == CARD_SECRET_KEY_SETTING and not await is_distribution_enabled(session, lock=True):
+        return ApiResponse(success=False, code=40001, message="允许分销已关闭，不能删除对接卡密秘钥")
     stmt = delete(UserSetting).where(
         UserSetting.user_id == current_user.id,
         UserSetting.key == key,
@@ -191,6 +196,9 @@ async def create_card_secret_key(
 
     校验：若当前用户已存在对接卡密秘钥，则禁止重复创建，提示联系管理员重置。
     """
+    if not await is_distribution_enabled(session):
+        return ApiResponse(success=False, code=40001, message="允许分销已关闭，不能创建对接卡密秘钥")
+
     # 1. 先校验是否已存在对接卡密秘钥，已存在则禁止创建
     stmt = select(UserSetting).where(
         UserSetting.user_id == current_user.id,

@@ -102,7 +102,6 @@ class AgreePickupService:
         ok, message, order = await self._load_and_validate(order_no, order_id)
         if not ok:
             return False, message, None
-
         real_order_no = order.order_no
 
         # 幂等快速路径：已同意且已有内容，直接回显，不再触发发货

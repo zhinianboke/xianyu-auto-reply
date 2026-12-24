@@ -4,12 +4,13 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
+from app.api.distribution_access import require_distribution_access
 from app.schemas.distribution_ids import DistributionId
 from app.services.dock_creation_access import require_dock_preflight_access
 from common.models.user import User
 from common.schemas.common import ApiResponse
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_distribution_access)])
 
 
 @router.get("/dock-access", response_model=ApiResponse)

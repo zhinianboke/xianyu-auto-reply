@@ -53,7 +53,7 @@ import type { SettingsTab } from './settingsTypes'
 export function Settings() {
   const { addToast } = useUIStore()
   const { isAuthenticated, token, _hasHydrated, user } = useAuthStore()
-  const { isExeMode, setHiddenMenuKeys, setIsExeMode } = useMenuVisibilityStore()
+  const { isExeMode, setHiddenMenuKeys, setIsExeMode, setIsDistributionEnabled } = useMenuVisibilityStore()
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<SettingsTab>('basic')
   const [settings, setSettings] = useState<SystemSettings | null>(null)
@@ -78,6 +78,7 @@ export function Settings() {
       }
       applyThemeSettings(result.data)
       setSettings(result.data)
+      setIsDistributionEnabled(result.data['distribution.enabled'] === true)
       setIsExeMode(Boolean(result.data['runtime.is_exe_mode']))
       setHiddenMenuKeys(getHiddenMenuKeysFromSettings(result.data))
       await qrcodes.loadQrcodes()
@@ -86,7 +87,7 @@ export function Settings() {
     } finally {
       setLoading(false)
     }
-  }, [_hasHydrated, addToast, isAuthenticated, qrcodes.loadQrcodes, setHiddenMenuKeys, setIsExeMode, token, user?.is_admin])
+  }, [_hasHydrated, addToast, isAuthenticated, qrcodes.loadQrcodes, setHiddenMenuKeys, setIsExeMode, setIsDistributionEnabled, token, user?.is_admin])
 
   useEffect(() => {
     if (!_hasHydrated || !isAuthenticated || !token) return
@@ -211,9 +212,11 @@ export function Settings() {
       />}
 
       {activeTab === 'agent' && <AgentSettingsTab
-        enabled={settings?.['distribution.pickup_link_enabled']}
+        pickupEnabled={settings?.['distribution.pickup_link_enabled']}
+        distributionEnabled={settings?.['distribution.enabled']}
         saving={actions.saving('agentPickup')}
-        onChange={(enabled) => setSettings((current) => current ? { ...current, 'distribution.pickup_link_enabled': enabled } : null)}
+        onChangePickup={(enabled) => setSettings((current) => current ? { ...current, 'distribution.pickup_link_enabled': enabled } : null)}
+        onChangeDistribution={(enabled) => setSettings((current) => current ? { ...current, 'distribution.enabled': enabled } : null)}
         onSave={() => void actions.saveAgentPickup()}
       />}
 

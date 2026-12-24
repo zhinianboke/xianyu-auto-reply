@@ -34,6 +34,7 @@ from app.services.xianyu.order_dock_delivery import (
     DockDeliveryBlocked,
     delivery_card_binding,
     get_order_dock_delivery_error,
+    hold_order_dock_delivery,
     require_delivery_dock_codes,
     require_order_dock_delivery,
     select_automatic_delivery_card,
@@ -247,8 +248,17 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
         result = None
         for attempt in range(max_retries + 1):
             if before_send is not None:
-                await before_send()
-            result = await self.send_msg(current_ws, chat_id, send_user_id, content)
+                guard = before_send()
+                if hasattr(guard, "__aenter__"):
+                    async with guard:
+                        result = await self.send_msg(current_ws, chat_id, send_user_id, content)
+                elif await guard is False:
+                    return {"success": False, "mode": "text", "content": content,
+                            "error_message": "发送前校验未通过，已停止发送"}
+                else:
+                    result = await self.send_msg(current_ws, chat_id, send_user_id, content)
+            else:
+                result = await self.send_msg(current_ws, chat_id, send_user_id, content)
             if isinstance(result, dict) and result.get("success"):
                 if attempt > 0:
                     logger.info(f"【{self.cookie_id}】消息重试第{attempt}次发送成功: {content[:30]}...")
@@ -1333,7 +1343,7 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                     try:
                         send_ok = await self._send_text_with_separator(
                             websocket, chat_id, send_user_id, pickup_text, msg_time=msg_time, user_url=user_url,
-                            before_send=partial(require_order_dock_delivery, order_id, self.cookie_id, self.parent.user_id, item_id),
+                            before_send=partial(hold_order_dock_delivery, order_id, self.cookie_id, self.parent.user_id, item_id),
                         )
                     except DockDeliveryBlocked as error:
                         await self._update_delivery_fail_reason(order_id, str(error))
@@ -1535,7 +1545,7 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                     if blocked_send_reason:
                         configuration_break = True
                         delivery_stop_reason = blocked_send_reason
-                    if agent_deliveries and not blocked_send_reason:
+                    if agent_deliveries:
                         agent_content = form_delivery_content or "\n---\n".join(delivery_contents)
                         try:
                             async with async_session_maker() as record_session:
@@ -1617,7 +1627,7 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                         # 已取内容留在订单中，不能在对接码撤销后发送或重新取卡。
                         suppressed_send = blocked_send_reason or settlement_fail_reason
                         send_options = {"before_send": partial(
-                            require_order_dock_delivery, order_id, self.cookie_id, self.parent.user_id, item_id,
+                            hold_order_dock_delivery, order_id, self.cookie_id, self.parent.user_id, item_id,
                             binding=agent_binding,
                         )} if agent_binding else {}
                         any_send_failed = bool(suppressed_send)
@@ -2264,6 +2274,21 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
         仅跳过模式守卫，仍须通过对接码校验。delivery_binding 为服务端实际选中的卡券来源。
         """
         try:
+            async with hold_order_dock_delivery(
+                order_id, self.cookie_id, self.parent.user_id, item_id,
+                binding=delivery_binding,
+            ):
+                return await self._auto_confirm_with_distribution_lock(
+                    order_id, item_id, retry_count, trade_text, force, delivery_binding,
+                )
+        except DockDeliveryBlocked as error:
+            return {"success": False, "dock_binding_blocked": True, "error": str(error), "order_id": order_id}
+
+    async def _auto_confirm_with_distribution_lock(
+        self, order_id, item_id, retry_count, trade_text, force, delivery_binding,
+    ):
+        """持有代销总开关锁调用确认发货服务，内部重试沿用外层锁。"""
+        try:
             if self.is_only_send_card_enabled() and not force:
                 logger.warning(
                     f"【{self.cookie_id}】只发卡券模式已开启，拒绝调用确认发货接口: order_id={order_id}"
@@ -2311,6 +2336,8 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
 
                 return result
 
+        except DockDeliveryBlocked as error:
+            return {"success": False, "dock_binding_blocked": True, "error": str(error), "order_id": order_id}
         except Exception as e:
             logger.error(f"【{self.cookie_id}】确认发货模块调用失败: {self._safe_str(e)}")
             return {"error": f"确认发货模块调用失败: {self._safe_str(e)}", "order_id": order_id}
@@ -2322,6 +2349,21 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
         force=True 用于「同意后发货」买家在提货页点击「同意」后的显式发货动作：
         仅跳过模式守卫，仍须通过对接码校验。delivery_binding 为服务端实际选中的卡券来源。
         """
+        try:
+            async with hold_order_dock_delivery(
+                order_id, self.cookie_id, self.parent.user_id, item_id,
+                binding=delivery_binding,
+            ):
+                return await self._auto_freeshipping_with_distribution_lock(
+                    order_id, item_id, buyer_id, retry_count, force, delivery_binding,
+                )
+        except DockDeliveryBlocked as error:
+            return {"success": False, "dock_binding_blocked": True, "error": str(error), "order_id": order_id}
+
+    async def _auto_freeshipping_with_distribution_lock(
+        self, order_id, item_id, buyer_id, retry_count, force, delivery_binding,
+    ):
+        """持有代销总开关锁调用免拼发货服务，内部重试沿用外层锁。"""
         try:
             if self.is_only_send_card_enabled() and not force:
                 logger.warning(
@@ -2370,6 +2412,8 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
 
                 return result
 
+        except DockDeliveryBlocked as error:
+            return {"success": False, "dock_binding_blocked": True, "error": str(error), "order_id": order_id}
         except Exception as e:
             logger.error(f"【{self.cookie_id}】免拼发货模块调用失败: {self._safe_str(e)}")
             return {"error": f"免拼发货模块调用失败: {self._safe_str(e)}", "order_id": order_id}
@@ -3046,7 +3090,7 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
         """
         card_source = card.get('card_source', 'own')
         dock_record_id = card.get('dock_record_id')
-        
+
         # 自有卡券不需要校验；代销卡券缺少对接记录不能放行。
         if card_source == 'own' and not dock_record_id:
             return True

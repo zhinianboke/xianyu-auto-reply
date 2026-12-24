@@ -4,16 +4,42 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from common.models.card import Card
+from common.models.card_item_relation import CardItemRelation
+from common.models.dock_record import DockRecord
 from common.services.card_access import CardAccess
 from common.services.card_matcher import CardMatcher
 from common.db.query_conditions import not_deleted
+from common.services.distribution_policy import is_distribution_enabled
 
 
 class CardMutationMixin:
     """提供卡券写入方法，由 CardService 统一持有数据库会话。"""
+
+    async def _require_distribution_cards_deletable(self, cards: list[Card]) -> None:
+        """分销关闭时阻止删除会级联软删分销记录的卡券。"""
+        card_ids = [card.id for card in cards]
+        if not card_ids:
+            return
+        has_distribution_card = any(bool(card.is_dockable) for card in cards)
+        if not has_distribution_card:
+            has_distribution_card = await self.session.scalar(
+                select(DockRecord.id).where(DockRecord.card_id.in_(card_ids)).limit(1)
+            ) is not None
+        if not has_distribution_card:
+            has_distribution_card = await self.session.scalar(
+                select(CardItemRelation.id).where(
+                    CardItemRelation.card_id.in_(card_ids),
+                    or_(
+                        CardItemRelation.source.in_(("dock_l1", "dock_l2")),
+                        CardItemRelation.dock_record_id.is_not(None) & (CardItemRelation.dock_record_id != 0),
+                    ),
+                ).limit(1)
+            ) is not None
+        if has_distribution_card and not await is_distribution_enabled(self.session, lock=True):
+            raise ValueError("允许分销已关闭，不能删除存在分销对接关系的卡券")
 
     async def check_card_duplicate(
         self,
@@ -104,6 +130,9 @@ class CardMutationMixin:
         Raises:
             ValueError: 卡券重复时抛出
         """
+        if is_dockable and not await is_distribution_enabled(self.session, lock=True):
+            raise ValueError("允许分销已关闭，不能新建可对接卡券")
+
         if item_id:
             item_id = (await CardAccess(self.session).require_items([item_id], user_id))[0]
 
@@ -162,6 +191,10 @@ class CardMutationMixin:
             ValueError: 卡券重复时抛出
         """
         card = (await CardAccess(self.session).require_cards([card_id], user_id, lock=True))[0]
+
+        if kwargs.get("is_dockable") is True and not bool(card.is_dockable):
+            if not await is_distribution_enabled(self.session, lock=True):
+                raise ValueError("允许分销已关闭，不能启用卡券对接")
 
         # 获取更新后的值（如果没有传入则使用原值）
         new_name = kwargs.get("name", card.name)
@@ -228,6 +261,7 @@ class CardMutationMixin:
     async def batch_delete_cards(self, card_ids: List[int], user_id: int) -> int:
         """先整组验证并锁定自有卡券，再软删除；返回实际删除数量，无权限时整组拒绝。"""
         cards = await CardAccess(self.session).require_cards(card_ids, user_id, lock=True)
+        await self._require_distribution_cards_deletable(cards)
         matcher = CardMatcher(self.session)
         for card in cards:
             rel_count = await matcher.delete_relations_by_card_id(card.id, user_id)
@@ -271,6 +305,9 @@ class CardMutationMixin:
         Returns:
             {"card_id": 新建卡券ID, "bindCount": 绑定商品数}
         """
+        if is_dockable and not await is_distribution_enabled(self.session, lock=True):
+            raise ValueError("允许分销已关闭，不能新建可对接卡券")
+
         if use_no_logistics_form and card_type != "text":
             raise ValueError("无需邮寄表单发货仅支持固定文字卡券")
 

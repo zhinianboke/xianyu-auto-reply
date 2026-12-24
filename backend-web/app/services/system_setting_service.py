@@ -18,6 +18,7 @@ from app.services.agent_pickup_settings import AGENT_PICKUP_ENABLED_KEY
 from app.services.payment_config_service import (
     PAYMENT_SETTING_DEFAULTS,
     WITHDRAW_DISABLED_KEY,
+    USER_RECHARGE_ENABLED_KEY,
     is_withdraw_disabled,
 )
 from common.models.system_setting import SystemSetting
@@ -90,8 +91,10 @@ DEFAULT_SYSTEM_SETTINGS: dict[str, tuple[str, str | None]] = {
     **PAYMENT_SETTING_DEFAULTS,
     **RECHARGE_REGISTRATION_DEFAULTS,
     WITHDRAW_DISABLED_KEY: ("true", "是否禁止提交新的提现申请"),
+    USER_RECHARGE_ENABLED_KEY: ("false", "是否允许用户在个人设置中充值"),
     WITHDRAW_FEE_RATE_KEY: ("", "提现手续费百分比（%），最多两位小数，留空表示未配置"),
     AGENT_PICKUP_ENABLED_KEY: ("false", "是否开启代理提货链接（仅适用于 Backend-Web）"),
+    "distribution.enabled": ("false", "是否允许使用分销管理、代销提货及代销订单发货"),
     "disclaimer.title": ("免责声明", "系统免责声明标题"),
     "disclaimer.content": (DEFAULT_DISCLAIMER_CONTENT, "系统免责声明正文"),
     "disclaimer.checkbox_text": ("我已阅读并同意以上免责声明", "免责声明勾选提示文案"),
@@ -163,6 +166,8 @@ NO_ESCAPE_KEYS = {
     "smtp_use_ssl",
     "distribution.fee_type",
     "distribution.fee_rate",
+    "distribution.enabled",
+    AGENT_PICKUP_ENABLED_KEY,
     "alipay.app_id",
     "alipay.private_key",
     "alipay.alipay_public_key",
@@ -182,6 +187,7 @@ NO_ESCAPE_KEYS = {
     "withdraw.notify_email",
     "withdraw.min_amount",
     WITHDRAW_DISABLED_KEY,
+    USER_RECHARGE_ENABLED_KEY,
     WITHDRAW_FEE_RATE_KEY,
     "log.retention_days",
     "account.face_verify_timeout_disable",
@@ -309,6 +315,9 @@ class SystemSettingService:
         )
         settings[WITHDRAW_DISABLED_KEY] = (
             "true" if is_withdraw_disabled(settings.get(WITHDRAW_DISABLED_KEY)) else "false"
+        )
+        settings[USER_RECHARGE_ENABLED_KEY] = (
+            "true" if str(settings.get(USER_RECHARGE_ENABLED_KEY) or "").strip().lower() == "true" else "false"
         )
         password_login_mode = str(settings.get("password_login.mode") or "").strip().lower()
         settings["password_login.mode"] = (

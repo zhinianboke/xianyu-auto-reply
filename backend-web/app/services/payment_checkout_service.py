@@ -41,6 +41,8 @@ class PaymentCheckoutService:
 
     async def create_recharge_order(self, user_id: int, amount: str, pay_type: str | None = None) -> dict[str, Any]:
         """按管理员启用的渠道创建充值订单，并返回二维码或支付链接。"""
+        if not await self.config.is_user_recharge_enabled():
+            return {"success": False, "code": 40001, "message": "当前暂未开放用户充值", "data": None}
         try:
             parsed = Decimal(amount.strip())
             if not parsed.is_finite() or parsed <= 0:

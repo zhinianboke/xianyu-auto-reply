@@ -220,13 +220,19 @@ export function getHideableFirstLevelMenuOptions(excludedMenuKeys: string[] = []
   return hideableFirstLevelMenuOptions.filter((option) => !excludedMenuKeys.includes(option.key))
 }
 
-export function getVisibleNavEntries(entries: NavEntry[], hiddenMenuKeys: string[], isAdmin: boolean, isExeMode: boolean = false): NavEntry[] {
+export function getVisibleNavEntries(entries: NavEntry[], hiddenMenuKeys: string[], isAdmin: boolean, isExeMode: boolean = false, isDistributionEnabled: boolean = true): NavEntry[] {
   const forcedHiddenMenuKeys = getExeForcedHiddenMenuKeys(isExeMode)
   return entries.filter((entry) => {
+    if (entry.key === 'admin-fund-flows' && !isDistributionEnabled) {
+      return false
+    }
     if (forcedHiddenMenuKeys.includes(entry.key)) {
       return false
     }
     if (entry.adminOnly && !isAdmin) {
+      return false
+    }
+    if (entry.key === 'distribution' && !isDistributionEnabled) {
       return false
     }
     if (!isAdmin && hiddenMenuKeys.includes(entry.key)) {
@@ -291,7 +297,7 @@ export function findTopLevelMenuKeyByPath(path: string): string | null {
   return getTopLevelMenuEntryByPath(path)?.key || null
 }
 
-export function isPathBlockedForUser(path: string, hiddenMenuKeys: string[], isAdmin: boolean, isExeMode: boolean = false): boolean {
+export function isPathBlockedForUser(path: string, hiddenMenuKeys: string[], isAdmin: boolean, isExeMode: boolean = false, isDistributionEnabled: boolean = true): boolean {
   if (isExeBlockedPath(path, isExeMode)) {
     return true
   }
@@ -301,12 +307,20 @@ export function isPathBlockedForUser(path: string, hiddenMenuKeys: string[], isA
     return false
   }
 
+  if (path.startsWith('/admin/fund-flows') && !isDistributionEnabled) {
+    return true
+  }
+
   const forcedHiddenMenuKeys = getExeForcedHiddenMenuKeys(isExeMode)
   if (forcedHiddenMenuKeys.includes(topLevelEntry.key)) {
     return true
   }
 
   if (topLevelEntry.adminOnly && !isAdmin) {
+    return true
+  }
+
+  if (topLevelEntry.key === 'distribution' && !isDistributionEnabled) {
     return true
   }
 

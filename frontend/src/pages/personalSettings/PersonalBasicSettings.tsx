@@ -29,6 +29,7 @@ export function PersonalBasicSettings({ settings, finance }: PersonalBasicSettin
     user,
     balance,
     withdrawFeeRate,
+    rechargeEnabled,
     withdrawFeeError,
     expireAt,
     setShowRenew,
@@ -169,11 +170,13 @@ export function PersonalBasicSettings({ settings, finance }: PersonalBasicSettin
               结算记录
             </button>
             <button
-              onClick={() => setShowRecharge(true)}
+              onClick={() => { if (rechargeEnabled) setShowRecharge(true) }}
+              disabled={!rechargeEnabled}
+              title={rechargeEnabled ? undefined : '当前暂未开放用户充值'}
               className="btn-ios-primary text-sm"
             >
               <Plus className="w-4 h-4" />
-              余额充值
+              {rechargeEnabled ? '余额充值' : '暂未开放充值'}
             </button>
           </div>
         </div>

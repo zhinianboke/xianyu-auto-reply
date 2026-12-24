@@ -120,6 +120,7 @@ function SecretTextarea({ label, value, visible, onToggle, onChange }: { label: 
 interface CardProps { settings: SystemSettings | null; update: (key: string, value: unknown) => void; saving: boolean; onSave: () => void }
 function WithdrawCard({ settings, update, saving, onSave }: CardProps) {
   const unavailable = typeof settings?.['withdraw.disabled'] !== 'boolean'
+    || typeof settings?.['withdraw.recharge_enabled'] !== 'boolean'
   return (
     <div className="vben-card relative" aria-busy={saving}>
       {saving && (
@@ -150,6 +151,25 @@ function WithdrawCard({ settings, update, saving, onSave }: CardProps) {
                 aria-describedby="withdraw-disabled-description"
                 checked={settings?.['withdraw.disabled'] !== false}
                 onChange={(event) => update('withdraw.disabled', event.target.checked)}
+              />
+              <span className="switch-slider" />
+            </label>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <label htmlFor="withdraw-recharge-enabled" className="font-medium text-slate-900 dark:text-slate-100">允许充值</label>
+              <p id="withdraw-recharge-enabled-description" className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                默认关闭。开启后允许用户在个人设置中创建余额充值订单；关闭不影响广告申请付款。
+              </p>
+            </div>
+            <label className="switch-ios shrink-0">
+              <input
+                id="withdraw-recharge-enabled"
+                type="checkbox"
+                role="switch"
+                aria-describedby="withdraw-recharge-enabled-description"
+                checked={settings?.['withdraw.recharge_enabled'] === true}
+                onChange={(event) => update('withdraw.recharge_enabled', event.target.checked)}
               />
               <span className="switch-slider" />
             </label>

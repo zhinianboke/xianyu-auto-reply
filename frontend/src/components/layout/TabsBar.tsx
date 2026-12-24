@@ -187,7 +187,7 @@ export function TabsBar() {
   const location = useLocation()
   const navigate = useNavigate()
   const { user } = useAuthStore()
-  const { hiddenMenuKeys, isExeMode } = useMenuVisibilityStore()
+  const { hiddenMenuKeys, isExeMode, isDistributionEnabled } = useMenuVisibilityStore()
   const { tabs, activeTab, addTab, removeTab, removeTabsToRight, removeTabsToLeft, removeAllTabs, setActiveTab } = useTabsStore()
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({
     visible: false,
@@ -197,7 +197,7 @@ export function TabsBar() {
   })
   const menuRef = useRef<HTMLDivElement>(null)
   const isAdmin = Boolean(user?.is_admin)
-  const visibleTabs = tabs.filter((tab) => !hiddenAliasPaths.has(tab.path) && !isPathBlockedForUser(tab.path, hiddenMenuKeys, isAdmin, isExeMode))
+  const visibleTabs = tabs.filter((tab) => !hiddenAliasPaths.has(tab.path) && !isPathBlockedForUser(tab.path, hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled))
 
   // 监听路由变化，自动添加标签
   useEffect(() => {
@@ -214,7 +214,7 @@ export function TabsBar() {
   }, [location.pathname])
 
   useEffect(() => {
-    const blockedTabs = tabs.filter((tab) => tab.path !== '/dashboard' && (hiddenAliasPaths.has(tab.path) || isPathBlockedForUser(tab.path, hiddenMenuKeys, isAdmin, isExeMode)))
+    const blockedTabs = tabs.filter((tab) => tab.path !== '/dashboard' && (hiddenAliasPaths.has(tab.path) || isPathBlockedForUser(tab.path, hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled)))
     if (blockedTabs.length === 0) {
       return
     }
@@ -226,7 +226,7 @@ export function TabsBar() {
     if (blockedTabs.some((tab) => tab.path === activeTab)) {
       navigate(getMenuAccessFallbackPath(hiddenMenuKeys, isAdmin, isExeMode))
     }
-  }, [tabs, hiddenMenuKeys, isAdmin, isExeMode, activeTab, navigate, removeTab])
+  }, [tabs, hiddenMenuKeys, isAdmin, isExeMode, isDistributionEnabled, activeTab, navigate, removeTab])
 
   // 点击其他地方关闭右键菜单
   useEffect(() => {

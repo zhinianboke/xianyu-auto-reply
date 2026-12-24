@@ -151,18 +151,22 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
   const [saving, setSaving] = useState(false)
   const [feeRate, setFeeRate] = useState('')
   const [feeType, setFeeType] = useState('fixed')
+  const [distributionEnabled, setDistributionEnabled] = useState<boolean | undefined>(undefined)
+  const isEditMode = cardId !== null
 
   // 获取系统设置中的分销手续费
   useEffect(() => {
+    setDistributionEnabled(undefined)
     getSystemSettings().then(res => {
       if (res.success && res.data) {
         setFeeRate(res.data['distribution.fee_rate'] as string || '0')
         setFeeType(res.data['distribution.fee_type'] as string || 'fixed')
+        setDistributionEnabled(res.data['distribution.enabled'] === true)
+      } else {
+        addToast({ type: 'error', message: '读取分销设置失败，当前卡券不可开启对接' })
       }
-    })
-  }, [])
-
-  const isEditMode = cardId !== null
+    }).catch(error => addToast({ type: 'error', message: getApiErrorMessage(error, '读取分销设置失败，当前卡券不可开启对接') }))
+  }, [addToast])
 
   // 更新表单字段
   const updateField = <K extends keyof CardFormData>(field: K, value: CardFormData[K]) => {
@@ -285,7 +289,7 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
       delay_seconds: formData.delaySeconds,
       use_no_logistics_form: formData.type === 'text' && formData.useNoLogisticsForm,
       price: formData.price.trim() || null,
-      is_dockable: formData.isDockable,
+      is_dockable: formData.isDockable && (distributionEnabled === true || (isEditMode && formData.isDockable)),
       fee_payer: formData.isDockable ? formData.feePayer : null,
       min_price: formData.isDockable ? (formData.minPrice.trim() || null) : null,
       dock_visibility: formData.isDockable ? formData.dockVisibility : null,
@@ -591,6 +595,7 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
                   <input
                     type="checkbox"
                     checked={formData.isDockable}
+                    disabled={saving || (!formData.isDockable && distributionEnabled !== true)}
                     onChange={(e) => {
                       updateField('isDockable', e.target.checked)
                       if (!e.target.checked) {
@@ -605,6 +610,11 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
                 </label>
               </div>
             </div>
+            {distributionEnabled === false && (
+              <p className="-mt-3 text-xs text-amber-700 dark:text-amber-300">
+                分销功能已关闭，不能新建或开启卡券对接；现有对接可关闭。
+              </p>
+            )}
 
             {/* 对接类型 - 勾选可对接时显示 */}
             {formData.isDockable && (
