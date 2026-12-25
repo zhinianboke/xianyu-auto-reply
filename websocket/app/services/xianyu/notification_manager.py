@@ -11,9 +11,14 @@
 import time
 import hashlib
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from loguru import logger
+from sqlalchemy import select
 
+from common.db.account_notification_query import query_account_notifications
 from common.db.compat import db_manager
+from common.db.session import async_session_maker
+from common.models.xy_account import XYAccount
 from common.utils.notification_cooldown import get_notification_cooldown
 from common.utils.notification_utils import parse_notification_config
 from common.utils.notification_dispatch import dispatch_notification
@@ -224,7 +229,7 @@ class NotificationManager:
 
     async def send_token_refresh_notification(self, error_message: str, notification_type: str = "token_refresh",
                                              chat_id: str = None, attachment_path: str = None, 
-                                             verification_url: str = None):
+                                             verification_url: str = None, *, expected_owner_id: int | None = None):
         """发送Token刷新异常通知
         
         Args:
@@ -233,9 +238,11 @@ class NotificationManager:
             chat_id: 聊天ID（可选）
             attachment_path: 附件路径（可选）
             verification_url: 验证链接（可选）
+            expected_owner_id: 通知入队前确定的账号归属；后台人脸通知必须传入。
         """
         reservation = None
         notification_sent = False
+        cooldown_key = notification_type if expected_owner_id is None else f"owner:{expected_owner_id}:{notification_type}"
         try:
             # 检查是否是正常的令牌过期，跳过通知
             if self._is_normal_token_expiry(error_message):
@@ -248,15 +255,38 @@ class NotificationManager:
             else:
                 cooldown_time = self.notification_cooldown
 
-            reservation = self._cooldown.reserve(notification_type, cooldown_time)
+            reservation = self._cooldown.reserve(cooldown_key, cooldown_time)
             if reservation is None:
                 logger.warning("相同账号状态通知正在发送或处于冷却期内，跳过重复发送")
                 return
 
-            notifications = db_manager.get_account_notifications(self.cookie_id, notify_type='account')
+            remark = ""
+            if expected_owner_id is not None:
+                # 重新核对入队时归属，不将旧人脸验证链接或截图发到账号的新归属方。
+                # 人脸验证及账号异常通知也需覆盖停用账号。
+                async with async_session_maker() as session:
+                    notifications = await query_account_notifications(
+                        session, self.cookie_id, "account", expected_owner_id=expected_owner_id, require_active=False,
+                    )
+                    if notifications:
+                        try:
+                            remark = (await session.scalar(select(XYAccount.remark).where(
+                                XYAccount.account_id == self.cookie_id, XYAccount.owner_id == expected_owner_id,
+                            ))) or ""
+                        except Exception:
+                            logger.exception("读取账号通知备注失败：账号={}", self.cookie_id)
+            else:
+                notifications = db_manager.get_account_notifications(self.cookie_id, notify_type='account')
+                if notifications:
+                    try:
+                        account_details = db_manager.get_cookie_details(self.cookie_id)
+                        if account_details:
+                            remark = account_details.get("remark") or ""
+                    except Exception:
+                        logger.exception("读取账号通知备注失败：账号={}", self.cookie_id)
 
             if not notifications:
-                logger.warning("未配置消息通知，跳过Token刷新通知")
+                logger.warning("未找到符合账号归属与订阅条件的渠道，跳过Token刷新通知：账号={}", self.cookie_id)
                 return
 
             # 构造通知消息 - 根据通知类型使用不同标题
@@ -282,15 +312,6 @@ class NotificationManager:
             # 获取通知标题
             notification_title = notification_title_map.get(notification_type, "🔔 系统通知")
             
-            # 获取账号备注
-            remark = ""
-            try:
-                account_details = db_manager.get_cookie_details(self.cookie_id)
-                if account_details:
-                    remark = account_details.get("remark") or ""
-            except Exception as e:
-                logger.warning(f"获取账号详情失败: {e}")
-
             account_desc = f"{self.cookie_id}({remark})" if remark else self.cookie_id
 
             # 根据不同情况构建通知消息
@@ -320,6 +341,7 @@ class NotificationManager:
                     "verification_info": f"验证链接: {verification_url}" if verification_url else "",
                     "time": time.strftime('%Y-%m-%d %H:%M:%S'),
                 },
+                expected_owner_id=expected_owner_id,
             )
 
             if notification_sent:
@@ -329,7 +351,7 @@ class NotificationManager:
         except Exception as e:
             logger.exception(f"处理Token刷新通知失败: {self._safe_str(e)}")
         finally:
-            self._cooldown.finish(notification_type, reservation, notification_sent)
+            self._cooldown.finish(cooldown_key, reservation, notification_sent)
 
     def _is_normal_token_expiry(self, error_message: str) -> bool:
         """检查是否是正常的令牌过期"""
@@ -377,14 +399,36 @@ class NotificationManager:
                 return True
         return False
 
+    async def _get_current_account_channel(self, owner_id: int, channel_id: int) -> dict | None:
+        """按账号原归属查询指定通知渠道，退出会话后再发送。"""
+        async with async_session_maker() as session:
+            current = await query_account_notifications(
+                session, self.cookie_id, "account", expected_owner_id=owner_id, require_active=False,
+            )
+        return next((item for item in current if item['channel_id'] == channel_id), None)
+
+    async def _can_retry_account_channel(self, owner_id: int, channel: dict) -> bool:
+        """退避结束后重新校验原渠道，配置变化时不再重发旧验证通知。"""
+        channel_id = channel['channel_id']
+        try:
+            current = await self._get_current_account_channel(owner_id, channel_id)
+        except Exception:
+            logger.exception("账号通知重试校验失败：账号={} 渠道ID={}", self.cookie_id, channel_id)
+            return False
+        return current is not None and all(
+            current[key] == channel[key] for key in ('id', 'channel_type', 'channel_config')
+        )
+
     async def _send_to_channels(self, notifications: list, message: str, attachment_path: str = None,
-                                template_type: str = None, template_context: dict = None) -> bool:
+                                template_type: str = None, template_context: dict = None,
+                                *, expected_owner_id: int | None = None) -> bool:
         """发送通知到各个渠道
         
         Args:
             notifications: 通知配置列表
             message: 通知消息
             attachment_path: 附件路径（可选）
+            expected_owner_id: 后台账号通知的原归属；指定时每次分发前重新核对当前绑定和渠道。
             
         Returns:
             是否成功发送
@@ -394,22 +438,29 @@ class NotificationManager:
         for notification in notifications:
             if not notification.get('enabled', True):
                 continue
-
-            channel_type = notification.get('channel_type')
-            channel_config = notification.get('channel_config')
-            
-            logger.info(f"📱 通知渠道: {channel_type}, 配置: {channel_config}")
-
+            channel_id = notification.get('channel_id')
             try:
+                retry_options = {}
+                if expected_owner_id is not None:
+                    # 前一渠道重试期间可能已停用本渠道或转移账号；不使用最初读取的配置发送。
+                    notification = await self._get_current_account_channel(expected_owner_id, channel_id)
+                    if notification is None:
+                        logger.info("已跳过失效的账号通知渠道：账号={} 渠道ID={}", self.cookie_id, channel_id)
+                        continue
+                    retry_options['before_retry'] = partial(self._can_retry_account_channel, expected_owner_id, notification)
+
+                channel_type = notification.get('channel_type')
+                channel_config = notification.get('channel_config')
+                logger.info("通知渠道开始发送：账号={} 渠道ID={} 类型={}", self.cookie_id, channel_id, channel_type)
                 config_data = parse_notification_config(channel_config)
-                logger.info(f"📱 解析后配置: {config_data}")
                 success = await dispatch_notification(
                     channel_type, config_data, message, attachment_path,
                     notification_type=template_type, template_context=template_context,
+                    **retry_options,
                 )
                 notification_sent = notification_sent or success
 
-            except Exception as notify_error:
-                logger.error(f"发送通知失败 ({notification.get('channel_name', 'Unknown')}): {self._safe_str(notify_error)}")
+            except Exception:
+                logger.exception("通知渠道执行失败：账号={} 渠道ID={}", self.cookie_id, channel_id)
 
         return notification_sent

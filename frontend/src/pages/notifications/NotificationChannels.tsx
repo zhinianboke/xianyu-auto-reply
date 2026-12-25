@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import type { FormEvent } from 'react'
 import { RefreshCw, X, Loader2 } from 'lucide-react'
 import { getNotificationChannelPage, deleteNotificationChannel, updateNotificationChannel, testNotificationChannel, addNotificationChannel } from '@/api/notifications'
@@ -17,7 +17,7 @@ import type { NotificationChannel, NotifyType } from '@/types'
 
 export function NotificationChannels() {
   const { addToast } = useUIStore()
-  const { isAuthenticated, token, _hasHydrated } = useAuthStore()
+  const { isAuthenticated, token, _hasHydrated, authRevision } = useAuthStore()
   const canLoad = _hasHydrated && isAuthenticated && Boolean(token)
   const { options: notifyTypeOptions, loading: notifyTypesLoading, error: notifyTypesError, reload: reloadNotifyTypes } = useNotificationTypeOptions(canLoad)
   const allNotifyTypes = notifyTypeOptions.map((option) => option.value)
@@ -40,6 +40,8 @@ export function NotificationChannels() {
   const [formEnabled, setFormEnabled] = useState(true)
   const [saving, setSaving] = useState(false)
   const [operatingChannelId, setOperatingChannelId] = useState<string | null>(null)
+  const [testingChannelIds, setTestingChannelIds] = useState<ReadonlySet<string>>(() => new Set())
+  const testControllers = useRef(new Map<string, AbortController>())
 
   const [deleteConfirm, setDeleteConfirm] = useState<{ open: boolean; id: string | null }>({ open: false, id: null })
   const [deleting, setDeleting] = useState(false)
@@ -97,19 +99,36 @@ export function NotificationChannels() {
     }
   }
 
+  useEffect(() => {
+    const controllers = testControllers.current
+    setTestingChannelIds(new Set())
+    return () => {
+      for (const controller of controllers.values()) controller.abort()
+      controllers.clear()
+    }
+  }, [authRevision])
+
   const handleTest = async (id: string) => {
-    setOperatingChannelId(id)
+    const controllers = testControllers.current
+    if (controllers.has(id)) return
+    const controller = new AbortController()
+    controllers.set(id, controller)
+    setTestingChannelIds(new Set(controllers.keys()))
     try {
-      const result = await testNotificationChannel(id)
+      const result = await testNotificationChannel(id, controller.signal)
+      if (controller.signal.aborted) return
       if (result.success) {
         addToast({ type: 'success', message: '测试消息发送成功' })
       } else {
         addToast({ type: 'error', message: result.message || '测试失败' })
       }
     } catch (reason) {
-      addToast({ type: 'error', message: getApiErrorMessage(reason, '测试失败') })
+      if (!controller.signal.aborted) addToast({ type: 'error', message: getApiErrorMessage(reason, '测试失败') })
     } finally {
-      setOperatingChannelId(null)
+      if (controllers.get(id) === controller) {
+        controllers.delete(id)
+        setTestingChannelIds(new Set(controllers.keys()))
+      }
     }
   }
 
@@ -320,6 +339,7 @@ export function NotificationChannels() {
         typeCounts={typeCounts}
         notifyTypesUnavailable={notifyTypesLoading || Boolean(notifyTypesError)}
         operatingChannelId={operatingChannelId}
+        testingChannelIds={testingChannelIds}
         onCreate={openConfigModal}
         onToggle={handleToggleEnabled}
         onTest={handleTest}

@@ -20,6 +20,8 @@ from typing import Optional
 from loguru import logger
 from sqlalchemy import select
 
+from app.services.xianyu.login_notification_dispatcher import submit_login_notification
+from app.services.xianyu.notification_manager import NotificationManager
 from common.db.session import async_session_maker
 from common.models.system_setting import SystemSetting
 from common.models.token_cache import TokenCache
@@ -1669,25 +1671,27 @@ class CookieTokenManager:
             logger.info(f"【{self.cookie_id}】开始使用{browser_mode}浏览器进行密码登录刷新Cookie...")
             logger.info(f"【{self.cookie_id}】使用账号: {username}")
             
-            # 在进入线程前捕获事件循环
+            # 在进入线程前捕获事件循环及本实例的账号归属。
             main_loop = asyncio.get_running_loop()
+            notification_owner_id = self.parent.user_id
             
-            # 同步回调函数（在工作线程中调用）
             def notification_callback_sync(message: str, screenshot_path: str = None, verification_url: str = None):
-                try:
-                    future = asyncio.run_coroutine_threadsafe(
-                        self.send_token_refresh_notification(
-                            error_message=message,
-                            notification_type="token_refresh",
-                            chat_id=None,
-                            attachment_path=screenshot_path,
-                            verification_url=verification_url
-                        ),
-                        main_loop
-                    )
-                    future.result(timeout=10)  # 等待最多10秒
-                except Exception as e:
-                    logger.warning(f"【{self.cookie_id}】发送通知失败: {e}")
+                """由浏览器线程提交人脸通知，不等待网络发送或重试。"""
+                if notification_owner_id is None or notification_owner_id <= 0:
+                    logger.error("【{}】人脸通知未提交：缺少有效账号归属", self.cookie_id)
+                    return
+                submit_login_notification(
+                    main_loop,
+                    self.cookie_id,
+                    screenshot_path,
+                    lambda attachment: NotificationManager(self.cookie_id).send_token_refresh_notification(
+                        error_message=message,
+                        notification_type="token_refresh",
+                        attachment_path=attachment,
+                        verification_url=verification_url,
+                        expected_owner_id=notification_owner_id,
+                    ),
+                )
             
             # 把构造函数和登录都放到线程中，避免阻塞事件循环
             def _do_password_login():

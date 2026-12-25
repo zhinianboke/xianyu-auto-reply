@@ -31,6 +31,7 @@ from app.core.config import get_settings
 from app.core.public_error_response import PublicDatabaseErrorMiddleware
 from app.core.qrcode_files import STATIC_ROOT, QrcodeStaticFiles
 from app.services.db_backup_log_service import DbBackupLogService
+from app.services.notification_test_jobs import stop_notification_tests
 from app.services.order_full_sync_service import start_order_full_sync_jobs, stop_order_full_sync_jobs
 from app.services.system_setting_service import SystemSettingService
 from common.core.request_origin_log import RequestOriginLoggingMiddleware
@@ -177,6 +178,7 @@ async def lifespan(app: FastAPI):
     finally:
         try:
             logger.info(f"{settings.project_name} 关闭中...")
+            await complete_before_cancellation(stop_notification_tests(), operation="停止网页通知连接测试")
             await complete_before_cancellation(stop_order_full_sync_jobs(), operation="停止网页全量订单同步")
 
             # 停止所有在线聊天IM会话

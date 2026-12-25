@@ -72,7 +72,7 @@ class AutoReplyChatMixin:
                 skip_notify_keywords = await self.get_filter_keywords('skip_notify')
                 should_skip_notification = self.should_skip_notify(send_message, skip_notify_keywords)
                 if not should_skip_notification:
-                    await self._send_notification(
+                    self._queue_notification(
                         send_user_name=send_user_name,
                         send_user_id=send_user_id,
                         send_message=send_message,
@@ -92,7 +92,7 @@ class AutoReplyChatMixin:
                 skip_notify_keywords = await self.get_filter_keywords('skip_notify')
                 should_skip_notification = self.should_skip_notify(send_message, skip_notify_keywords)
                 if not should_skip_notification:
-                    await self._send_notification(
+                    self._queue_notification(
                         send_user_name=send_user_name,
                         send_user_id=send_user_id,
                         send_message=send_message,
@@ -115,7 +115,7 @@ class AutoReplyChatMixin:
                     skip_notify_keywords = await self.get_filter_keywords('skip_notify')
                     should_skip_notification = self.should_skip_notify(send_message, skip_notify_keywords)
                     if not should_skip_notification:
-                        await self._send_notification(
+                        self._queue_notification(
                             send_user_name=send_user_name,
                             send_user_id=send_user_id,
                             send_message=send_message,
@@ -344,7 +344,7 @@ class AutoReplyChatMixin:
                 # API文本已发出，但回执等待期间被人工暂停，确认阶段仍记为跳过。
                 log_payload.update(process_status="skipped", decision_reason="chat_paused_after_delay")
             
-            # 7. 发送消息通知(检查是否需要跳过)
+            # 7. 受理消息通知(检查是否需要跳过)，不等待渠道发送或重试。
             skip_notify_keywords = await self.get_filter_keywords('skip_notify')
             should_skip_notification = self.should_skip_notify(send_message, skip_notify_keywords)
             self._merge_log_context(
@@ -354,7 +354,7 @@ class AutoReplyChatMixin:
             )
             
             if not should_skip_notification:
-                await self._send_notification(
+                notification_queued = self._queue_notification(
                     send_user_name=send_user_name,
                     send_user_id=send_user_id,
                     send_message=send_message,
@@ -362,6 +362,7 @@ class AutoReplyChatMixin:
                     item_id=item_id,
                     msg_time=msg_time,
                 )
+                self._merge_log_context(log_payload, notification_queued=notification_queued)
             
         except asyncio.CancelledError:
             if ai_waiting_to_send:

@@ -6,21 +6,22 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Callable
 from typing import Any, Dict
 from urllib.parse import quote
 
 import aiohttp
 from loguru import logger
 
+from common.utils.notification_retry import NOTIFICATION_TIMEOUT_SECONDS, retry_notification
 from common.utils.time_utils import get_beijing_now_naive
 
 
-async def _response_succeeded(response, channel: str, field: str, expected: object, request_body: dict) -> bool:
+async def _response_succeeded(response, channel: str, field: str, expected: object) -> bool:
     """检查HTTP和渠道业务码；无效JSON或缺失状态字段均按失败处理。"""
-    body = await response.text()
     try:
-        payload = json.loads(body)
-    except (json.JSONDecodeError, TypeError):
+        payload = json.loads(await response.text())
+    except (json.JSONDecodeError, UnicodeDecodeError, LookupError):
         payload = None
     ok = (
         response.status == 200 and isinstance(payload, dict)
@@ -29,12 +30,50 @@ async def _response_succeeded(response, channel: str, field: str, expected: obje
     if ok:
         logger.info("通知发送成功：channel={}", channel)
     else:
+        code = payload.get(field) if isinstance(payload, dict) else None
         logger.error(
-            "通知发送失败：channel={}, method={}, url={}, request_headers={}, request_body={}, status={}, response_headers={}, response_body={}",
-            channel, response.request_info.method, str(response.request_info.real_url),
-            dict(response.request_info.headers), request_body, response.status, dict(response.headers), body,
+            "通知发送失败：channel={}，HTTP 状态={}，业务状态={}",
+            channel, response.status, code if type(code) in (int, bool) else "缺失或格式不符",
         )
     return ok
+
+
+async def _send_http_notification(
+    method: str, url: str, data: dict, channel: str,
+    field: str | None = None, expected: object = None, *, headers: dict | None = None,
+    prepare_attempt: Callable[[str, dict], tuple[str, dict]] | None = None,
+) -> bool:
+    """发送 HTTP 通知，复用会话，按渠道既有判据确认成功并重试实际发送失败。"""
+    timeout = aiohttp.ClientTimeout(total=NOTIFICATION_TIMEOUT_SECONDS, ceil_threshold=float("inf"))
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        # 新版 aiohttp 默认对 PUT 等幂等方法补发一次断开的连接；统一由外层计数。
+        if hasattr(session, "_retry_connection"):
+            session._retry_connection = False
+
+        async def send_once() -> bool:
+            """执行单次请求并读取结果；无效地址由外层报告，不重复尝试。"""
+            attempt_url, attempt_data = prepare_attempt(url, data) if prepare_attempt else (url, data)
+            try:
+                # 不自动跟随 30x，确保一次尝试只发送一次，也避免将渠道凭据转发到跳转地址。
+                async with session.request(
+                    method, attempt_url, json=attempt_data, headers=headers, allow_redirects=False,
+                ) as response:
+                    if 300 <= response.status < 400:
+                        logger.error("通知地址发生重定向：渠道={}，HTTP 状态={}，请配置最终地址", channel, response.status)
+                        raise ValueError("通知服务地址发生重定向，请配置最终地址")
+                    if field is not None:
+                        return await _response_succeeded(response, channel, field, expected)
+                    if 200 <= response.status < 300:
+                        logger.info("Webhook通知发送成功")
+                        return True
+                    logger.error("Webhook通知发送失败：method={}，HTTP 状态={}", method, response.status)
+            except aiohttp.InvalidURL:
+                raise ValueError("通知服务地址无效") from None
+            except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+                logger.error("通知请求异常：渠道={}，方法={}，异常类型={}", channel, method, type(exc).__name__)
+            return False
+
+        return await retry_notification(channel, send_once)
 
 
 async def send_dingtalk_notification(config_data: Dict[str, Any], message: str) -> bool:
@@ -56,16 +95,18 @@ async def send_dingtalk_notification(config_data: Dict[str, Any], message: str) 
             logger.warning("📱 钉钉通知配置为空")
             return False
 
-        # 如果有加签密钥，生成签名
-        if secret:
+        def prepare_attempt(url: str, payload: dict) -> tuple[str, dict]:
+            """使用本次尝试时间生成钉钉签名，不累积上次请求参数。"""
+            if not secret:
+                return url, payload
             timestamp = str(round(time.time() * 1000))
             secret_enc = secret.encode('utf-8')
             string_to_sign = f'{timestamp}\n{secret}'
             string_to_sign_enc = string_to_sign.encode('utf-8')
             hmac_code = hmac.new(secret_enc, string_to_sign_enc, digestmod=hashlib.sha256).digest()
             sign = quote(base64.b64encode(hmac_code).decode('utf-8'), safe='')
-            separator = '&' if '?' in webhook_url else '?'
-            webhook_url += f'{separator}timestamp={timestamp}&sign={sign}'
+            separator = '&' if '?' in url else '?'
+            return f'{url}{separator}timestamp={timestamp}&sign={sign}', payload
 
         # 钉钉 Markdown 会合并普通单换行；补两个尾随空格以保留模板排版。
         normalized_message = str(message or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -82,9 +123,8 @@ async def send_dingtalk_notification(config_data: Dict[str, Any], message: str) 
             }
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(webhook_url, json=data, timeout=10) as response:
-                return await _response_succeeded(response, "钉钉", "errcode", 0, data)
+        return await _send_http_notification("POST", webhook_url, data, "钉钉", "errcode", 0,
+                                             prepare_attempt=prepare_attempt)
 
     except Exception as e:
         logger.error(f"📱 发送钉钉通知异常: {e}")
@@ -109,30 +149,27 @@ async def send_feishu_notification(config_data: Dict[str, Any], message: str) ->
             logger.warning("📱 飞书通知 - Webhook URL配置为空")
             return False
 
-        timestamp = str(int(time.time()))
-        sign = ""
-
-        if secret:
+        def prepare_attempt(url: str, payload: dict) -> tuple[str, dict]:
+            """使用本次尝试时间生成飞书签名，不修改共享正文。"""
+            timestamp = str(int(time.time()))
+            payload = {**payload, "timestamp": timestamp}
+            if not secret:
+                return url, payload
             string_to_sign = f'{timestamp}\n{secret}'
             hmac_code = hmac.new(
                 string_to_sign.encode('utf-8'),
                 ''.encode('utf-8'),
                 digestmod=hashlib.sha256
             ).digest()
-            sign = base64.b64encode(hmac_code).decode('utf-8')
+            payload["sign"] = base64.b64encode(hmac_code).decode('utf-8')
+            return url, payload
 
         data = {
             "msg_type": "text",
             "content": {"text": message},
-            "timestamp": timestamp
         }
-
-        if sign:
-            data["sign"] = sign
-
-        async with aiohttp.ClientSession() as session:
-            async with session.post(webhook_url, json=data, timeout=10) as response:
-                return await _response_succeeded(response, "飞书", "code", 0, data)
+        return await _send_http_notification("POST", webhook_url, data, "飞书", "code", 0,
+                                             prepare_attempt=prepare_attempt)
 
     except Exception as e:
         logger.error(f"📱 发送飞书通知异常: {e}")
@@ -168,9 +205,7 @@ async def send_bark_notification(config_data: Dict[str, Any], message: str) -> b
         if url:
             data["url"] = url
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(api_url, json=data, timeout=10) as response:
-                return await _response_succeeded(response, "Bark", "code", 200, data)
+        return await _send_http_notification("POST", api_url, data, "Bark", "code", 200)
 
     except Exception as e:
         logger.error(f"📱 发送Bark通知异常: {e}")
@@ -198,18 +233,7 @@ async def send_webhook_notification(config_data: Dict[str, Any], message: str) -
             "timestamp": get_beijing_now_naive().strftime("%Y-%m-%d %H:%M:%S"),
             "source": "xianyu-auto-reply",
         }
-        async with aiohttp.ClientSession() as session:
-            async with session.request(http_method, webhook_url, json=data, headers=headers, timeout=10) as response:
-                body = await response.text()
-                if 200 <= response.status < 300:
-                    logger.info("Webhook通知发送成功")
-                    return True
-                logger.error(
-                    "Webhook通知发送失败：method={}, url={}, request_headers={}, request_body={}, status={}, response_headers={}, response_body={}",
-                    http_method, webhook_url, dict(response.request_info.headers), data,
-                    response.status, dict(response.headers), body,
-                )
-        return False
+        return await _send_http_notification(http_method, webhook_url, data, "Webhook", headers=headers)
     except Exception:
         logger.exception("Webhook通知发送异常")
         return False
@@ -228,9 +252,7 @@ async def send_wechat_notification(config_data: Dict[str, Any], message: str) ->
             "text": {"content": message}
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(webhook_url, json=data, timeout=10) as response:
-                return await _response_succeeded(response, "企业微信", "errcode", 0, data)
+        return await _send_http_notification("POST", webhook_url, data, "企业微信", "errcode", 0)
 
     except Exception as e:
         logger.error(f"📱 发送微信通知异常: {e}")
@@ -268,9 +290,7 @@ async def send_pushplus_notification(config_data: Dict[str, Any], message: str) 
         if topic:
             data["topic"] = topic
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(api_url, json=data, timeout=10) as response:
-                return await _response_succeeded(response, "PushPlus", "code", 200, data)
+        return await _send_http_notification("POST", api_url, data, "PushPlus", "code", 200)
 
     except Exception as e:
         logger.error(f"📱 发送PushPlus通知异常: {e}")
@@ -293,9 +313,7 @@ async def send_telegram_notification(config_data: Dict[str, Any], message: str) 
             'text': message,
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(api_url, json=data, timeout=10) as response:
-                return await _response_succeeded(response, "Telegram", "ok", True, data)
+        return await _send_http_notification("POST", api_url, data, "Telegram", "ok", True)
 
     except Exception as e:
         logger.error(f"📱 发送Telegram通知异常: {e}")

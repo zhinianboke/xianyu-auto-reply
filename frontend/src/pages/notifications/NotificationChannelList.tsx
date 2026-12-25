@@ -2,7 +2,7 @@
  * 通知渠道类型选择与已配置渠道列表。
  */
 import { motion } from 'framer-motion'
-import { Bell, Plus, Settings } from 'lucide-react'
+import { Bell, Loader2, Plus, Settings } from 'lucide-react'
 import type { NotificationChannel } from '@/types'
 import { channelTypeLabels, channelTypes } from './notificationChannelConfig'
 import type { ChannelType } from './notificationChannelConfig'
@@ -12,6 +12,7 @@ interface NotificationChannelListProps {
   typeCounts: Record<string, number>
   notifyTypesUnavailable: boolean
   operatingChannelId: string | null
+  testingChannelIds: ReadonlySet<string>
   onCreate: (type: ChannelType) => void
   onToggle: (channel: NotificationChannel) => void
   onTest: (id: string) => void
@@ -24,6 +25,7 @@ export function NotificationChannelList({
   typeCounts,
   notifyTypesUnavailable,
   operatingChannelId,
+  testingChannelIds,
   onCreate,
   onToggle,
   onTest,
@@ -90,7 +92,10 @@ export function NotificationChannelList({
           </div>
           <div className="vben-card-body">
             <div className="table-scroll divide-y divide-slate-100 dark:divide-slate-700">
-              {channels.map((channel) => (
+              {channels.map((channel) => {
+                const testing = testingChannelIds.has(channel.id)
+                const busy = testing || operatingChannelId === channel.id
+                return (
                 <div key={channel.id} className="flex flex-wrap gap-3 items-center justify-between py-3">
                   <div className="flex items-center gap-3">
                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${channel.enabled
@@ -108,7 +113,7 @@ export function NotificationChannelList({
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => onToggle(channel)}
-                      disabled={operatingChannelId === channel.id}
+                      disabled={busy}
                       title={channel.enabled ? '点击禁用' : '点击启用'}
                       className={`text-xs px-2 py-0.5 rounded transition-colors ${channel.enabled
                         ? 'bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-400 hover:bg-green-200 dark:hover:bg-green-800'
@@ -116,14 +121,15 @@ export function NotificationChannelList({
                     >
                       {operatingChannelId === channel.id ? '处理中...' : channel.enabled ? '启用' : '禁用'}
                     </button>
-                    <button disabled={operatingChannelId === channel.id} onClick={() => onTest(channel.id)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
-                      {channel.type === 'bark' ? '连接测试' : '测试'}
+                    <button disabled={busy} aria-busy={testing} onClick={() => onTest(channel.id)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">
+                      {testing ? <><Loader2 className="inline h-3 w-3 animate-spin" /> 测试中…</> : channel.type === 'bark' ? '连接测试' : '测试'}
                     </button>
-                    <button disabled={operatingChannelId === channel.id} onClick={() => onEdit(channel)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">编辑</button>
-                    <button disabled={operatingChannelId === channel.id} onClick={() => onDelete(channel.id)} className="text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-50">删除</button>
+                    <button disabled={busy} onClick={() => onEdit(channel)} className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">编辑</button>
+                    <button disabled={busy} onClick={() => onDelete(channel.id)} className="text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-50">删除</button>
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         </div>

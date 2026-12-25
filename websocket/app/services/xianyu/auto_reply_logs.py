@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import time
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
+from sqlalchemy import select
 
-from common.db.compat import db_manager
+from app.services.xianyu.chat_notification_queue import chat_notification_queue
+from common.db.account_notification_query import query_account_notifications
+from common.db.session import async_session_maker
+from common.models.xy_account import XYAccount
 from common.utils.notification_utils import parse_notification_config
 from common.utils.notification_dispatch import dispatch_notification
 from common.utils.time_utils import get_beijing_now_naive
@@ -261,6 +266,21 @@ class AutoReplyLogsMixin:
 
         return send_results
 
+    def _queue_notification(
+        self, send_user_name: str, send_user_id: str, send_message: str,
+        chat_id: str, item_id: str, msg_time: str,
+    ) -> bool:
+        """受理通过过滤的聊天通知，返回是否入队，不等待网络。"""
+        owner_id = getattr(self.xianyu_instance, "user_id", None)
+        if owner_id is None:
+            logger.error("聊天通知未发送：账号={} 会话={} 原因=缺少账号归属", self.cookie_id, chat_id)
+            return False
+        return chat_notification_queue.submit(
+            self.cookie_id, chat_id,
+            partial(self._send_notification, send_user_name, send_user_id, send_message,
+                    chat_id, item_id, msg_time, owner_id=owner_id),
+        )
+
     async def _send_notification(
         self,
         send_user_name: str,
@@ -269,6 +289,7 @@ class AutoReplyLogsMixin:
         chat_id: str,
         item_id: str,
         msg_time: str,
+        *, owner_id: int,
     ) -> None:
         """发送消息通知
         
@@ -279,24 +300,26 @@ class AutoReplyLogsMixin:
             chat_id: 会话ID
             item_id: 商品ID
             msg_time: 消息时间
+            owner_id: WebSocket 收到消息时的账号归属
         """
         try:
             
-            # 获取账号的通知配置(使用get_account_notifications方法)
-            # 这里只发聊天消息，必须带上类型，否则只订阅「账号状态」的渠道也会被聊天刷屏
-            notifications = db_manager.get_account_notifications(self.cookie_id, notify_type='chat')
+            # 只读取账号原归属的聊天订阅；离开数据库会话后再等待网络和重试。
+            async with async_session_maker() as session:
+                notifications = await query_account_notifications(
+                    session, self.cookie_id, "chat", expected_owner_id=owner_id,
+                )
+                remark = ""
+                if notifications:
+                    try:
+                        remark = (await session.scalar(select(XYAccount.remark).where(
+                            XYAccount.account_id == self.cookie_id, XYAccount.owner_id == owner_id,
+                        ))) or ""
+                    except Exception:
+                        logger.exception("聊天通知读取备注失败，继续使用账号标识：账号={} 会话={}", self.cookie_id, chat_id)
             if not notifications:
-                logger.info(f"【{self.cookie_id}】未配置消息通知，跳过通知发送")
+                logger.info("聊天通知未发送：账号={} 会话={} 未找到原归属下的有效聊天订阅", self.cookie_id, chat_id)
                 return
-            
-            # 获取账号备注
-            remark = ""
-            try:
-                account_details = db_manager.get_cookie_details(self.cookie_id)
-                if account_details:
-                    remark = account_details.get("remark") or ""
-            except Exception as e:
-                logger.warning(f"获取账号详情失败: {e}")
 
             # 构建通知内容
             account_desc = f"{self.cookie_id}({remark})" if remark else self.cookie_id
@@ -322,27 +345,32 @@ class AutoReplyLogsMixin:
             
             # 发送通知到各渠道
             for notification in notifications:
+                channel_type = notification.get('channel_type', '')
                 try:
                     # 检查通知是否启用
                     if not notification.get('enabled', True):
                         continue
                     
-                    channel_type = notification.get('channel_type', '')
                     channel_config = notification.get('channel_config', {}) or {}
                     
                     # 使用公共通知工具函数
                     
                     config_data = parse_notification_config(channel_config)
-                    await dispatch_notification(
+                    sent = await dispatch_notification(
                         channel_type,
                         config_data,
                         notification_content,
                         notification_type="chat",
                         template_context=template_context,
                     )
+                    if not sent:
+                        logger.error(
+                            "聊天通知发送失败：账号={} 会话={} 渠道ID={} 类型={}",
+                            self.cookie_id, chat_id, notification.get('channel_id'), channel_type,
+                        )
 
-                except Exception as e:
-                    logger.error(f"【{self.cookie_id}】发送{channel_type}通知失败: {e}")
+                except Exception:
+                    logger.exception("聊天通知发送异常：账号={} 会话={} 类型={}", self.cookie_id, chat_id, channel_type)
                     
-        except Exception as e:
-            logger.error(f"【{self.cookie_id}】发送消息通知失败: {e}")
+        except Exception:
+            logger.exception("聊天通知处理失败：账号={} 会话={}", self.cookie_id, chat_id)

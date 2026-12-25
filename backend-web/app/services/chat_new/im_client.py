@@ -24,6 +24,7 @@ from .im_token import (
 )
 from .im_transport import (
     HEARTBEAT_INTERVAL as HEARTBEAT_INTERVAL,
+    IM_RATE_LIMIT_CODE,
     REQUEST_TIMEOUT as REQUEST_TIMEOUT,
     SUCCESS_LWP_CODES,
     TOKEN_INVALID_LWP_CODES as TOKEN_INVALID_LWP_CODES,
@@ -261,7 +262,7 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
         self, start_timestamp: Optional[int] = None, limit: int = 20
     ) -> Dict[str, Any]:
         """
-        获取会话列表（含流控自动重试）
+        获取一页会话列表；流控响应直接交给上层，避免短时间重复请求。
 
         Args:
             start_timestamp: 开始时间戳，首页传None(使用MAX_SAFE_INTEGER)，翻页传nextCursor
@@ -273,34 +274,15 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
         if start_timestamp is None:
             start_timestamp = 9007199254740991  # Number.MAX_SAFE_INTEGER
 
-        max_retries = 3
-        for attempt in range(max_retries):
-            def _build():
-                mid = generate_mid()
-                return mid, {
-                    "lwp": "/r/Conversation/listNewestPagination",
-                    "headers": {"mid": mid},
-                    "body": [start_timestamp, limit],
-                }
+        def _build():
+            mid = generate_mid()
+            return mid, {
+                "lwp": "/r/Conversation/listNewestPagination",
+                "headers": {"mid": mid},
+                "body": [start_timestamp, limit],
+            }
 
-            # code=400 时会先刷新 Token 重连再重试一次（查询幂等，可安全重试）
-            response = await self._send_and_wait_with_retry(_build)
-            body = response.get("body", {})
-
-            # 检查是否被流控
-            if isinstance(body, dict) and body.get("code") == "400600001":
-                wait_sec = (attempt + 1) * 2
-                logger.warning(
-                    f"【{self.account_id}】会话列表被流控，"
-                    f"{wait_sec}秒后重试（{attempt + 1}/{max_retries}）"
-                )
-                await asyncio.sleep(wait_sec)
-                continue
-
-            return body
-
-        # 重试耗尽，返回最后一次结果
-        return body
+        return await self._query_history_page(_build)
 
     async def get_messages(
         self,
@@ -333,9 +315,19 @@ class GoofishImClient(ImTokenMixin, ImTransportMixin):
                 "body": [full_cid, False, start_timestamp, limit, False],
             }
 
-        # code=400 时会先刷新 Token 重连再重试一次（查询幂等，可安全重试）
-        response = await self._send_and_wait_with_retry(_build)
-        return response.get("body", {})
+        return await self._query_history_page(_build)
+
+    async def _query_history_page(self, build_message) -> Dict[str, Any]:
+        """查询会话或消息的一页，统一识别外层和业务体的流控，不重发流控请求。"""
+        response = await self._send_and_wait_with_retry(build_message)
+        body = response.get("body")
+        body_code = body.get("code") if isinstance(body, dict) else None
+        code = response.get("code")
+        if IM_RATE_LIMIT_CODE in (str(code), str(body_code)):
+            raise ImRequestRejected("闲鱼 IM 历史查询被流控", code, body_code=body_code)
+        if not isinstance(body, dict):
+            raise ValueError("聊天历史响应异常，请重试")
+        return body
 
     async def send_text_message(
         self, cid: str, to_user_id: str, text: str

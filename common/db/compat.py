@@ -16,6 +16,7 @@ from sqlalchemy import select, update, delete, and_, text, func
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from common.db.session import async_session_maker
+from common.db.account_notification_query import query_account_notifications
 from common.core.config import get_settings
 from common.models.xy_account import XYAccount
 from common.models.risk_control_log import XYRiskControlLog
@@ -29,10 +30,8 @@ from common.models.confirm_receipt_message import ConfirmReceiptMessage
 from common.models.user_setting import UserSetting
 from common.models.system_setting import SystemSetting
 from common.utils.time_utils import get_beijing_now, get_beijing_now_naive
-from common.services.notification_types import resolve_stored_notification_types
 from common.services.card_matcher import CardMatcher
 from common.services.card_consumption_errors import CardConsumptionConfigurationError
-from common.utils.notification_config import parse_notification_config
 from common.db.query_conditions import not_deleted
 
 
@@ -1094,80 +1093,9 @@ class DBManagerCompat:
         Returns:
             通知配置列表
         """
-        from common.models.notification_channel import NotificationChannel
-        from common.models.message_notification import MessageNotification
-        
         async def _query(session_maker):
             async with session_maker() as session:
-                stmt = select(
-                    MessageNotification, NotificationChannel
-                ).join(
-                    NotificationChannel,
-                    MessageNotification.channel_id == NotificationChannel.id
-                ).where(
-                    MessageNotification.account_identifier == cookie_id,
-                    not_deleted(MessageNotification),
-                    MessageNotification.owner_id == NotificationChannel.owner_id,
-                    NotificationChannel.enabled == True,
-                    not_deleted(NotificationChannel),
-                ).order_by(
-                    MessageNotification.channel_id,
-                    MessageNotification.enabled.desc(),
-                    MessageNotification.id.desc(),
-                )
-                
-                result = await session.execute(stmt)
-                rows = result.all()
-                
-                notifications = []
-                seen_binding_keys = set()
-                for notification, channel in rows:
-                    binding_key = (notification.owner_id, notification.account_pk, channel.id)
-                    if notify_type and not notification.enabled:
-                        continue
-                    # 绑定级订阅（账号+渠道），空值视为全开，兼容历史数据
-                    subscribed = getattr(notification, "notify_types", None)
-                    allowed_types, subscription_fallback = resolve_stored_notification_types(subscribed)
-                    if subscription_fallback:
-                        logger.warning(
-                            "通知绑定类型配置异常，已按全类型兼容：notification_id={}, raw={}",
-                            notification.id,
-                            subscribed,
-                        )
-                    if notify_type:
-                        if notify_type not in allowed_types:
-                            continue
-                        # 渠道级开关（存在渠道 config 的 notify_types 里）：两级都允许才推
-                        try:
-                            cfg = parse_notification_config(channel.config_payload)
-                        except ValueError:
-                            logger.exception("通知渠道配置格式错误，跳过该渠道：channel_id={}", channel.id)
-                            continue
-                        raw = cfg.get("notify_types")
-                        channel_types, channel_fallback = resolve_stored_notification_types(raw)
-                        if channel_fallback:
-                            logger.warning(
-                                "通知渠道类型配置异常，已按全类型兼容：channel_id={}, raw={}",
-                                channel.id,
-                                raw,
-                            )
-                        if notify_type not in channel_types:
-                            continue
-                        # 先匹配事件，再按渠道去重；不同历史绑定的类型均可继续触发。
-                        if binding_key in seen_binding_keys:
-                            continue
-                        seen_binding_keys.add(binding_key)
-                    notifications.append({
-                        'id': notification.id,
-                        'channel_id': channel.id,
-                        'enabled': notification.enabled,
-                        'notify_types': ",".join(allowed_types),
-                        'channel_name': channel.name,
-                        'channel_type': channel.channel_type,
-                        'channel_config': channel.config_payload
-                    })
-                
-                return notifications
+                return await query_account_notifications(session, cookie_id, notify_type)
         
         try:
             notifications = self._run_async(_query)

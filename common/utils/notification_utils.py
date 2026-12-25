@@ -20,6 +20,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from common.services.email_log_service import record_email_log
 from common.utils.notification_config import parse_notification_config
+from common.utils.notification_retry import NOTIFICATION_TIMEOUT_SECONDS, retry_notification
 # 保留公共导出路径，HTTP渠道独立维护，避免单个文件超过500行。
 from common.utils.notification_http import (
     send_bark_notification,
@@ -32,6 +33,10 @@ from common.utils.notification_http import (
 )
 
 _SMTP_TLS_VALUE = TypeAdapter(bool)
+
+
+class _SMTPPartialDelivery(smtplib.SMTPRecipientsRefused):
+    """部分收件人已接收，不能向同一收件人列表再投递。"""
 
 
 def _send_smtp_message_blocking(
@@ -52,9 +57,9 @@ def _send_smtp_message_blocking(
     try:
         # 1) 建立连接
         if smtp_port == 465:
-            server = smtplib.SMTP_SSL(smtp_server, smtp_port, timeout=30)
+            server = smtplib.SMTP_SSL(smtp_server, smtp_port, timeout=NOTIFICATION_TIMEOUT_SECONDS)
         else:
-            server = smtplib.SMTP(smtp_server, smtp_port, timeout=30)
+            server = smtplib.SMTP(smtp_server, smtp_port, timeout=NOTIFICATION_TIMEOUT_SECONDS)
 
         # 2) EHLO（部分服务器要求显式 EHLO 才接受后续命令）
         step = "ehlo"
@@ -75,7 +80,7 @@ def _send_smtp_message_blocking(
         refused = server.send_message(msg)
         # smtplib在部分收件人被拒绝时返回字典而不抛异常，不能据此报告全部成功。
         if refused:
-            raise smtplib.SMTPRecipientsRefused(refused)
+            raise _SMTPPartialDelivery(refused)
     except Exception as exc:
         # 在异常对象上记录失败步骤，便于上层中文日志识别
         try:
@@ -107,7 +112,7 @@ async def send_email_notification(
 
     将阻塞的 smtplib 调用放到线程池中执行，避免阻塞 asyncio 事件循环；
     分步记录错误，区分认证失败、服务器主动断开、连接失败等情况；
-    遇到 SMTPServerDisconnected 这种瞬态错误时尝试重试一次。
+    网络异常和 SMTP 临时拒绝按公共策略重试，只记录最终审计结果。
 
     Args:
         config_data: 通知渠道邮件配置
@@ -203,10 +208,11 @@ async def send_email_notification(
             except Exception as e:
                 logger.error(f"📱 添加邮件附件失败: {e}")
 
-        # 阻塞 SMTP 调用放到线程池，避免阻塞事件循环
-        # SMTPServerDisconnected 多为瞬态，允许一次重试
-        last_exc: Optional[BaseException] = None
-        for attempt in range(2):
+        last_error = "邮件通知发送失败"
+
+        async def send_once() -> bool:
+            """等待 SMTP 线程完成本次发送，不在上次操作仍运行时重试。"""
+            nonlocal last_error
             try:
                 await asyncio.to_thread(
                     _send_smtp_message_blocking,
@@ -217,62 +223,38 @@ async def send_email_notification(
                     msg,
                     smtp_use_tls,
                 )
-                logger.info(f"📱 邮件通知发送成功: {recipient_email}")
-                await _record(True, f"邮件通知发送成功: {recipient_email}")
                 return True
-            except smtplib.SMTPServerDisconnected as exc:
-                last_exc = exc
-                step = getattr(exc, "_smtp_step", "unknown")
-                if attempt == 0:
-                    logger.warning(
-                        f"📱 邮件服务器在[{step}]步骤主动断开连接，准备重试一次: {exc}"
-                    )
-                    await asyncio.sleep(1)
-                    continue
-                logger.error(
-                    f"📱 邮件服务器在[{step}]步骤连接被关闭: {exc}; "
-                    f"请确认 SMTP 端口与加密方式匹配 "
-                    f"(465=SSL, 587=STARTTLS, 25=不加密)，"
-                    f"以及邮箱是否开启 SMTP 服务、授权码是否正确"
-                )
-                await _record(False, f"邮件服务器在[{step}]步骤连接被关闭: {exc}")
-                return False
-            except smtplib.SMTPAuthenticationError as exc:
-                logger.error(
-                    f"📱 邮件通知认证失败: {exc}; "
-                    f"请检查邮箱用户名与授权码是否正确（多数邮箱要求使用授权码而非登录密码）"
-                )
-                await _record(False, f"邮件通知认证失败: {exc}")
-                return False
-            except smtplib.SMTPConnectError as exc:
-                logger.error(
-                    f"📱 邮件服务器连接失败: {exc}; "
-                    f"请检查 smtp_server={smtp_server!r}, smtp_port={smtp_port} 是否可达"
-                )
-                await _record(False, f"邮件服务器连接失败: {exc}")
-                return False
+            except _SMTPPartialDelivery:
+                raise
             except smtplib.SMTPRecipientsRefused as exc:
-                reason = f"邮件通知存在被拒绝的收件人，其他收件人可能已接收: {exc.recipients}"
-                logger.exception(reason)
-                await _record(False, reason)
-                return False
-            except smtplib.SMTPException as exc:
-                step = getattr(exc, "_smtp_step", "unknown")
-                logger.error(f"📱 SMTP 协议错误[{step}]: {exc}")
-                await _record(False, f"SMTP 协议错误[{step}]: {exc}")
-                return False
-            except (OSError, TimeoutError) as exc:
-                step = getattr(exc, "_smtp_step", "unknown")
-                logger.error(f"📱 邮件网络错误[{step}]: {exc}")
-                await _record(False, f"邮件网络错误[{step}]: {exc}")
-                return False
-        # 理论上不会走到这里
-        if last_exc is not None:
-            logger.error(f"📱 发送邮件通知重试后仍失败: {last_exc}")
-            await _record(False, f"发送邮件通知重试后仍失败: {last_exc}")
-        return False
+                # send_message 抛出的全拒发生于 RCPT 阶段，未进入 DATA，可以重试临时拒绝。
+                if not exc.recipients or not all(400 <= code < 500 for code, _ in exc.recipients.values()):
+                    raise
+                last_error = f"SMTP 暂时拒绝全部收件人: {exc}"
+            except smtplib.SMTPResponseException as exc:
+                if not 400 <= exc.smtp_code < 500:
+                    raise
+                last_error = f"SMTP 临时拒绝[{getattr(exc, '_smtp_step', 'unknown')}]: {exc}"
+            except smtplib.SMTPServerDisconnected as exc:
+                last_error = f"邮件服务器连接中断[{getattr(exc, '_smtp_step', 'unknown')}]: {exc}"
+            except smtplib.SMTPException:
+                # 未分类的协议错误不能确认可重试。
+                raise
+            except OSError as exc:
+                last_error = f"邮件网络错误[{getattr(exc, '_smtp_step', 'unknown')}]: {exc}"
+            logger.error("📱 {}", last_error)
+            return False
+
+        sent = await retry_notification("邮件", send_once)
 
     except Exception as e:
-        logger.error(f"📱 发送邮件通知异常: {e}")
-        await _record(False, f"发送邮件通知异常: {e}")
-        return False
+        last_error = f"发送邮件通知异常[{getattr(e, '_smtp_step', 'unknown')}]: {e}"
+        logger.exception("📱 {}", last_error)
+        sent = False
+
+    if sent:
+        logger.info("📱 邮件通知发送成功: {}", recipient_email)
+        await _record(True, f"邮件通知发送成功: {recipient_email}")
+    else:
+        await _record(False, last_error)
+    return sent

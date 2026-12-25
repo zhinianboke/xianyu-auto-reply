@@ -20,6 +20,7 @@ from .push_message_parser import PushMessageParser
 REQUEST_TIMEOUT = 20
 HEARTBEAT_INTERVAL = 15
 SUCCESS_LWP_CODES = (200, "200")
+IM_RATE_LIMIT_CODE = "400600001"
 # Token/注册状态失效时，服务器返回没有业务原因的 400 响应。
 TOKEN_INVALID_LWP_CODES = (400, "400")
 
@@ -34,9 +35,15 @@ class ImRequestRejected(Exception):
     继承 Exception，原有 `except Exception` 的调用方行为不变。
     """
 
-    def __init__(self, message: str, code: Any):
+    def __init__(self, message: str, code: Any, *, body_code: Any = None):
         super().__init__(message)
         self.code = code
+        self.body_code = body_code
+
+    @property
+    def is_rate_limited(self) -> bool:
+        """区分上游流控与需要刷新 Token 的拒绝。"""
+        return IM_RATE_LIMIT_CODE in (str(self.code), str(self.body_code))
 
 
 class ImTransportMixin:
@@ -221,7 +228,8 @@ class ImTransportMixin:
             return await self._send_and_wait(mid, msg, timeout=timeout)
         except (ImRequestRejected, ImConnectionClosed) as e:
             is_token_400 = (
-                isinstance(e, ImRequestRejected) and e.code in TOKEN_INVALID_LWP_CODES
+                isinstance(e, ImRequestRejected) and not e.is_rate_limited and
+                e.code in TOKEN_INVALID_LWP_CODES
             )
             if not is_token_400 and not isinstance(e, ImConnectionClosed):
                 raise
@@ -338,6 +346,7 @@ class ImTransportMixin:
                         ImRequestRejected(
                             "闲鱼 IM 请求未成功，请稍后重试",
                             code,
+                            body_code=body.get("code") if isinstance(body, dict) else None,
                         )
                     )
             return

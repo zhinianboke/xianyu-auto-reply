@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
 from common.models.user import User
@@ -25,6 +26,7 @@ from app.services.notification_service import (
     NotificationTemplateValidationError,
     NotificationTypeValidationError,
 )
+from app.services.notification_test_jobs import read_notification_test, submit_notification_test
 
 channels_router = APIRouter(prefix="/notification-channels", tags=["notifications"])
 messages_router = APIRouter(prefix="/message-notifications", tags=["notifications"])
@@ -95,10 +97,12 @@ async def delete_notification_channel(
 async def test_notification_channel(
     channel_id: int,
     http_request: Request,
+    background: bool = Query(False, description="是否返回测试任务并通过查询接口获取最终结果"),
     current_user: User = Depends(deps.get_current_active_user),
     service: NotificationChannelService = Depends(deps.get_notification_channel_service),
+    session: AsyncSession = Depends(deps.get_db_session),
 ) -> ApiResponse:
-    """测试通知渠道"""
+    """先验证渠道归属，兼容同步旧客户端，网页使用后台测试。"""
     # 获取渠道信息
     channel = await service.get_channel(current_user.id, channel_id)
     if not channel:
@@ -106,10 +110,49 @@ async def test_notification_channel(
     
     channel_type = channel.channel_type
     channel_config = channel.config_payload
+    channel_name = channel.name
+    owner_id = current_user.id
+    client_ip = get_client_ip(http_request)
+    # 接口后续只等待发送结果，释放本请求共享的只读鉴权和渠道查询会话。
+    await session.close()
+
+    async def send_test() -> ApiResponse:
+        """后台只使用已读取的渠道配置，不访问请求会话或 ORM 对象。"""
+        return await _send_notification_channel_test(channel_name, channel_type, channel_config, owner_id, client_ip)
+
+    result = await submit_notification_test(owner_id, channel_id, send_test, background=background)
+    if channel_type == "email" and not result.success and result.code in (429, 40901):
+        try:
+            recipient = parse_notification_config(channel_config).get("recipient_email")
+        except ValueError:
+            recipient = None
+        await record_email_log(
+            recipient_email=recipient if isinstance(recipient, str) else "",
+            trigger_operation=EMAIL_OPERATION_NOTIFICATION_CHANNEL_TEST,
+            success=False, owner_id=owner_id, client_ip=client_ip, result_message=result.message,
+        )
+    return result
+
+
+@channels_router.get("/{channel_id}/test/{job_id}", response_model=ApiResponse)
+async def get_notification_channel_test(
+    channel_id: int,
+    job_id: str,
+    current_user: User = Depends(deps.get_current_active_user),
+) -> ApiResponse:
+    """读取当前用户的通知测试进度或最终结果。"""
+    return read_notification_test(current_user.id, channel_id, job_id)
+
+
+async def _send_notification_channel_test(
+    channel_name: str, channel_type: str, channel_config: dict | str | None,
+    owner_id: int, client_ip: str | None,
+) -> ApiResponse:
+    """发送一条测试通知，沿用相同的分发器和邮件审计。"""
     
     # 构造测试消息
     test_message = f"🔔 通知渠道测试\n\n" \
-                   f"渠道名称: {channel.name}\n" \
+                   f"渠道名称: {channel_name}\n" \
                    f"渠道类型: {channel_type}\n" \
                    f"测试时间: {get_beijing_now_naive().strftime('%Y-%m-%d %H:%M:%S')}\n\n" \
                    f"如果您收到此消息，说明通知渠道配置正确！"
@@ -124,18 +167,18 @@ async def test_notification_channel(
                     recipient_email="",
                     trigger_operation=EMAIL_OPERATION_NOTIFICATION_CHANNEL_TEST,
                     success=False,
-                    owner_id=current_user.id,
-                    client_ip=get_client_ip(http_request),
+                    owner_id=owner_id,
+                    client_ip=client_ip,
                     result_message=f"邮件通知渠道配置解析失败: {error}",
                 )
             raise
-        logger.info(f"📱 测试通知渠道: {channel_type}, 配置: {config_data}")
+        logger.info("测试通知渠道：type={}，owner_id={}", channel_type, owner_id)
         
         ok = await dispatch_notification(
             channel_type, config_data, test_message,
-            owner_id=current_user.id,
+            owner_id=owner_id,
             trigger_operation=EMAIL_OPERATION_NOTIFICATION_CHANNEL_TEST,
-            client_ip=get_client_ip(http_request),
+            client_ip=client_ip,
         )
         if not ok:
             return ApiResponse(
@@ -143,12 +186,12 @@ async def test_notification_channel(
                 message="通知发送失败，请检查渠道配置及服务端发送日志", data=None,
             )
 
-        logger.info(f"📱 测试通知发送成功: {channel.name}")
+        logger.info("测试通知发送成功：{}", channel_name)
         return ApiResponse(success=True, message="测试消息发送成功")
         
-    except Exception as e:
-        logger.exception(f"📱 测试通知发送失败: {str(e)}")
-        return ApiResponse(success=False, code=40001, message=f"发送失败: {str(e)}", data=None)
+    except Exception:
+        logger.exception("测试通知发送失败：type={}，owner_id={}", channel_type, owner_id)
+        return ApiResponse(success=False, code=40001, message="通知发送失败，请检查渠道配置及服务端发送日志")
 
 
 @messages_router.get("")

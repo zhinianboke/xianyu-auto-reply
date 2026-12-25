@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.redis_client import get_redis_client
 from common.models.xy_account import XYAccount
+from common.utils.rate_limit_message import normalize_rate_limit_message
 from common.utils.xianyu_utils import generate_sign, trans_cookies
 
 # Redis缓存键前缀
@@ -34,6 +35,14 @@ USER_QUERY_URL = f"https://h5api.m.goofish.com/h5/{USER_QUERY_API}/4.0/"
 
 # 最大令牌过期重试次数
 MAX_TOKEN_RETRY = 1
+
+
+class BuyerInfoQueryError(Exception):
+    """买家资料查询未成功，区别于成功但没有资料。"""
+
+
+class BuyerInfoRateLimited(BuyerInfoQueryError):
+    """上游拒绝买家资料查询，调用方应暂停本批。"""
 
 
 async def get_user_info(
@@ -54,7 +63,9 @@ async def get_user_info(
         db: 数据库会话（用于更新cookie）
 
     Returns:
-        {"avatar": "头像URL", "nick": "昵称"} 或 None
+        {"avatar": "头像URL", "nick": "昵称"} 或 None；None 表示成功但没有资料。
+    Raises:
+        BuyerInfoQueryError: 上游查询失败，包含限流子类型。
     """
     # 1. 检查 Redis 缓存
     cache_key = f"{AVATAR_CACHE_PREFIX}{cid}"
@@ -198,6 +209,12 @@ async def _fetch_user_info_from_api(
                 headers=headers,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as response:
+                if not is_owner and response.status == 429:
+                    logger.warning("【{}】查询买家资料被限流: cid={}, HTTP 429", account_id, cid)
+                    raise BuyerInfoRateLimited()
+                if not is_owner and response.status >= 400:
+                    logger.warning("【{}】查询买家资料失败: cid={}, HTTP {}", account_id, cid, response.status)
+                    raise BuyerInfoQueryError("闲鱼买家资料查询失败，请稍后重试")
                 res_json = await response.json()
 
                 # 处理响应中的 set-cookie，合并更新到数据库
@@ -209,6 +226,15 @@ async def _fetch_user_info_from_api(
 
                 ret = res_json.get("ret", [])
                 ret_str = ret[0] if ret else ""
+
+                if not is_owner and isinstance(ret, list):
+                    rate_message = normalize_rate_limit_message(None, 429)
+                    if rate_message and any(
+                        rate_message in (normalize_rate_limit_message(item) or "")
+                        for item in ret if isinstance(item, str)
+                    ):
+                        logger.warning("【{}】查询买家资料被限流: cid={}, ret={}", account_id, cid, ret)
+                        raise BuyerInfoRateLimited()
 
                 # 成功
                 if "SUCCESS" in ret_str:
@@ -237,13 +263,21 @@ async def _fetch_user_info_from_api(
 
                 # Session过期等其他错误
                 logger.warning(f"【{account_id}】查询用户信息失败: {ret_str}")
+                if not is_owner:
+                    raise BuyerInfoQueryError("闲鱼买家资料查询失败，请稍后重试")
                 return None
 
-    except aiohttp.ClientError as e:
+    except BuyerInfoQueryError:
+        raise
+    except (aiohttp.ClientError, TimeoutError) as e:
         logger.warning(f"【{account_id}】查询用户信息网络失败: {e}")
+        if not is_owner:
+            raise BuyerInfoQueryError("查询买家资料网络异常，请稍后重试") from e
         return None
     except Exception as e:
         logger.warning(f"【{account_id}】查询用户信息异常: {e}")
+        if not is_owner:
+            raise BuyerInfoQueryError("查询买家资料失败，请稍后重试") from e
         return None
 
 

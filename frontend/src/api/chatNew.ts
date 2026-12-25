@@ -5,8 +5,24 @@
  * 以及 WebSocket 实时消息推送连接
  */
 import { del, get, post, put } from '@/utils/request'
+import { ApiBusinessError } from '@/utils/apiError'
 
 const PREFIX = '/api/v1/chat-new'
+
+/** 统一历史分页格式；兼容后端透传的十进制整数字符串，不把无效响应当作末页。 */
+function normalizeHistoryPagination(data: { hasMore: unknown; nextCursor: unknown }) {
+  const flag = data.hasMore
+  const hasMore = flag === true || flag === 1 || flag === '1'
+  if (!hasMore && flag !== false && flag !== 0 && flag !== '0') {
+    throw new Error('聊天分页状态异常，请重试')
+  }
+  const rawCursor = data.nextCursor
+  const cursor = typeof rawCursor === 'string' && /^[0-9]+$/.test(rawCursor)
+    ? Number(rawCursor) : rawCursor
+  const nextCursor = typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null
+  if (hasMore && nextCursor === null) throw new Error('聊天分页游标异常，请重试补偿')
+  return { hasMore, nextCursor }
+}
 
 
 // ==================== 类型定义 ====================
@@ -122,14 +138,13 @@ export const getConversations = async (
 
   const res = await get<{
     success: boolean
+    code?: number
     message?: string
-    data: { conversations: Conversation[]; hasMore: boolean; nextCursor: number | null }
+    data: { conversations: Conversation[]; hasMore: unknown; nextCursor: unknown } | null
   }>(`${PREFIX}/conversations/${accountId}?${params.toString()}`)
-  if (!res.success) throw new Error(res.message || '获取会话列表失败')
-  const data = res.data || { conversations: [], hasMore: false, nextCursor: null }
-  // 后端 hasMore 可能返回数字 0/1，强制转为布尔值避免 React 渲染出 "0"
-  data.hasMore = !!data.hasMore
-  return data
+  if (!res.success) throw new ApiBusinessError(res.message || '获取会话列表失败', res.code)
+  if (!Array.isArray(res.data?.conversations)) throw new Error('会话列表响应异常，请重试')
+  return { conversations: res.data.conversations, ...normalizeHistoryPagination(res.data) }
 }
 
 /** 发送文本消息 */
@@ -174,11 +189,15 @@ export const queryUserInfos = async (
   accountId: string,
   queries: { userId: string; cid: string }[],
 ): Promise<Record<string, UserInfoResult>> => {
-  const res = await post<{ success: boolean; data: Record<string, UserInfoResult> }>(
+  const res = await post<{ success: boolean; code?: number; message?: string; data: Record<string, UserInfoResult> | null }>(
     `${PREFIX}/avatars/${accountId}`,
     { queries },
   )
-  return res.data || {}
+  if (!res.success) throw new ApiBusinessError(res.message || '查询买家资料失败', res.code)
+  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
+    throw new Error('买家资料响应异常，请重试')
+  }
+  return res.data
 }
 
 export const recallMessage = (
@@ -235,11 +254,13 @@ export const getMessages = async (
 
   const res = await get<{
     success: boolean
+    code?: number
     message?: string
-    data: { messages: ChatMessage[]; hasMore: boolean; nextCursor: number | null }
+    data: { messages: ChatMessage[]; hasMore: unknown; nextCursor: unknown } | null
   }>(`${PREFIX}/messages/${accountId}/${cid}?${params.toString()}`)
-  if (!res.success) throw new Error(res.message || '获取聊天记录失败')
-  return res.data || { messages: [], hasMore: false, nextCursor: null }
+  if (!res.success) throw new ApiBusinessError(res.message || '获取聊天记录失败', res.code)
+  if (!Array.isArray(res.data?.messages)) throw new Error('聊天记录响应异常，请重试')
+  return { messages: res.data.messages, ...normalizeHistoryPagination(res.data) }
 }
 
 export const getCustomerOrders = async (

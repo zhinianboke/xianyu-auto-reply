@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
-from urllib.parse import quote
 
 from loguru import logger
 from sqlalchemy import delete, select
@@ -24,7 +24,6 @@ from common.db.session import async_session_maker
 from common.models.listing_monitor_item import ListingMonitorItem
 from common.models.listing_monitor_log import ListingMonitorLog
 from common.models.listing_monitor_task import ListingMonitorTask
-from common.models.notification_channel import NotificationChannel
 from common.models.xy_account import XYAccount
 from common.services.account_cooldown import DEFAULT_COOLDOWN_SECONDS, account_cooldown_manager
 from common.services.listing_monitor_dedup import has_owner_ordered_item
@@ -32,7 +31,14 @@ from common.services.listing_monitor_filters import (
     enrich_from_detail,
     matches_text_filters,
 )
-from common.services.notification_dispatcher import send_monitor_item_notification
+from app.services.scheduler.listing_monitor_notifications import (
+    ListingMonitorNotificationBatch,
+    ListingMonitorNotificationLookupError,
+    ListingMonitorNotifications,
+    ListingMonitorNotificationsBusy,
+    PENDING_NOTIFICATION_RESULT,
+    format_monitor_notification_result,
+)
 from common.services.collect_account_loader import merge_task_and_fallback_account_ids
 from common.services.monitor_remote_risk_client import solve_remote_risk
 from common.services.monitor_remote_risk_config import (
@@ -44,6 +50,7 @@ from common.services.xianyu_mtop import fetch_proxy_from_api
 from common.services.xianyu_order_client import XianyuOrderClient
 from common.services.xianyu_detail_client import XianyuItemDetailClient
 from common.services.xianyu_search_client import XianyuSearchClient, parse_search_item
+from common.utils.async_cleanup import complete_before_cancellation
 from common.utils.cookie_refresh import merge_cookies, update_account_cookies_in_db
 from common.utils.time_utils import BEIJING_TZ, get_beijing_now_naive
 from common.db.query_conditions import not_deleted
@@ -114,6 +121,7 @@ class ListingMonitorTaskService:
     def __init__(self, task_name: str = "商品监控任务"):
         self.task_name = task_name
         self._lock = asyncio.Lock()
+        self._notifications = ListingMonitorNotifications()
 
     async def execute(self, force: bool = False, trigger_type: str = "auto"):
         """执行商品监控任务：遍历所有启用的监控任务并采集。
@@ -154,7 +162,10 @@ class ListingMonitorTaskService:
             logger.info(f"【{self.task_name}】启用任务 {len(tasks)} 个，本次执行 {len(due_tasks)} 个")
             for index, task in enumerate(due_tasks):
                 try:
-                    await self._process_task(task, trigger_type=trigger_type)
+                    async with self._notifications.reserve(task) as batch:
+                        await self._process_task(task, batch, trigger_type=trigger_type)
+                except ListingMonitorNotificationsBusy as exc:
+                    logger.warning("【{}】任务 {} 未开始采集：{}", self.task_name, task.id, exc)
                 except Exception as exc:  # noqa: BLE001
                     logger.error(f"【{self.task_name}】监控任务 {task.id} 执行异常: {exc}")
                 # 任务间隔，避免请求过密
@@ -188,11 +199,20 @@ class ListingMonitorTaskService:
             if not task:
                 return {"success": False, "message": "监控任务不存在、已删除或未启用"}
             try:
-                await self._process_task(task, trigger_type=trigger_type)
-                return {"success": True, "message": "采集已执行"}
+                async with self._notifications.reserve(task) as batch:
+                    queued = await self._process_task(task, batch, trigger_type=trigger_type)
+                message = "采集已执行，通知在后台发送，请查看执行日志" if queued else "采集已执行"
+                return {"success": True, "message": message}
+            except ListingMonitorNotificationsBusy as exc:
+                return {"success": False, "message": str(exc)}
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"【{self.task_name}】手动执行任务 {task_id} 异常: {exc}")
                 return {"success": False, "message": f"采集执行失败: {exc}"}
+
+    async def close(self) -> None:
+        """等当前采集交接完成，再停止并排空通知审计。"""
+        async with self._lock:
+            await self._notifications.close()
 
     @staticmethod
     def _is_due(task: ListingMonitorTask, now_naive: datetime) -> bool:
@@ -360,7 +380,9 @@ class ListingMonitorTaskService:
                             rank[aid] = idx
         return rank
 
-    async def _process_task(self, task: ListingMonitorTask, trigger_type: str = "auto"):
+    async def _process_task(
+        self, task: ListingMonitorTask, batch: ListingMonitorNotificationBatch | None, trigger_type: str = "auto",
+    ) -> bool:
         """处理单个监控任务：采集 + 入库 + 写日志 + 更新执行时间。"""
         sort_field, sort_value = _MONITOR_SORT_MAP.get(task.monitor_type, _MONITOR_SORT_MAP["listing"])
         accounts = await self._resolve_and_load_accounts(task)
@@ -533,39 +555,67 @@ class ListingMonitorTaskService:
         fetched_count = len(all_items)
         all_items = await self._filter_items(task, all_items, accounts, task_proxy)
         matched_count = len(all_items)
-        inserted_count, updated_count, new_items = await self._upsert_items(task, all_items)
-        notified_count = await self._notify_new_items(task, new_items)
 
-        if status == "success" and not message:
-            message = (
-                f"采集{pages_collected}页，获取{fetched_count}，筛选匹配{matched_count}，"
-                f"新增{inserted_count}，更新{updated_count}，通知成功{notified_count}次"
-            )
+        async def finalize_collection() -> tuple[int, int, bool]:
+            """入库和登记发送连续完成，避免正常关停丢掉已提交的新增商品。"""
+            inserted_count, updated_count, new_items = await self._upsert_items(task, all_items)
+            result_message = message
+            if status == "success" and not result_message:
+                result_message = (
+                    f"采集{pages_collected}页，获取{fetched_count}，筛选匹配{matched_count}，"
+                    f"新增{inserted_count}，更新{updated_count}"
+                )
+            # 本次用过远程过风控则在日志说明中体现，便于在监控日志页直接看到效果。
+            if remote_risk_passed or remote_risk_failed or remote_risk_limited:
+                result_message += f"；远程过风控成功{remote_risk_passed}次、失败{remote_risk_failed}次"
+                if remote_risk_limited:
+                    result_message += f"（已达本次上限{_MAX_REMOTE_RISK_CALLS_PER_RUN}次，其余账号按冷却换号处理）"
+            async with AsyncExitStack() as reservations:
+                admitted = batch
+                unsent_reason = ""
+                if new_items and admitted is None:
+                    try:
+                        admitted = await reservations.enter_async_context(
+                            self._notifications.reserve(task, after_collection=True),
+                        )
+                    except (ListingMonitorNotificationsBusy, ListingMonitorNotificationLookupError) as exc:
+                        # 商品已经入库，通知失败不能改写采集结果。
+                        unsent_reason = str(exc)
+                        logger.warning("【{}】任务 {}：{}", self.task_name, task.id, unsent_reason)
+                queued = bool(new_items and admitted is not None)
+                notification_result = PENDING_NOTIFICATION_RESULT if queued else unsent_reason
+                try:
+                    log_id = await self._write_log(
+                        task=task,
+                        account_id=used_account_id,
+                        used_account_ids=sorted(used_account_ids),
+                        pages=pages_collected,
+                        fetched=fetched_count,
+                        inserted=inserted_count,
+                        updated=updated_count,
+                        status=status,
+                        message=format_monitor_notification_result(result_message, notification_result)
+                        if notification_result else result_message,
+                        trigger_type=trigger_type,
+                    )
+                    if admitted is not None:
+                        admitted.log_id = log_id
+                finally:
+                    # 日志写入异常仍报告给调用方；有占位的通知继续提交。
+                    if admitted is not None and new_items:
+                        self._notifications.submit(admitted, task, new_items, result_message)
+            await self._update_last_run(task.id)
+            return inserted_count, updated_count, queued
 
-        # 本次用过远程过风控则在日志说明中体现，便于在监控日志页直接看到效果
-        if remote_risk_passed or remote_risk_failed or remote_risk_limited:
-            message = f"{message}；远程过风控成功{remote_risk_passed}次、失败{remote_risk_failed}次"
-            if remote_risk_limited:
-                message = f"{message}（已达本次上限{_MAX_REMOTE_RISK_CALLS_PER_RUN}次，其余账号按冷却换号处理）"
-
-        await self._write_log(
-            task=task,
-            account_id=used_account_id,
-            used_account_ids=sorted(used_account_ids),
-            pages=pages_collected,
-            fetched=fetched_count,
-            inserted=inserted_count,
-            updated=updated_count,
-            status=status,
-            message=message,
-            trigger_type=trigger_type,
+        inserted_count, updated_count, queued = await complete_before_cancellation(
+            finalize_collection(), operation=f"完成商品监控采集 {task.id}",
         )
-        await self._update_last_run(task.id)
 
         logger.info(
             f"【{self.task_name}】任务 {task.id}({task.keyword}/{task.monitor_type}) 完成："
             f"账号={used_account_id}，页数={pages_collected}，获取={fetched_count}，新增={inserted_count}，更新={updated_count}，状态={status}"
         )
+        return queued
 
     async def _filter_items(
         self,
@@ -759,65 +809,6 @@ class ListingMonitorTaskService:
             await session.commit()
         return inserted, updated, new_items
 
-    async def _notify_new_items(self, task: ListingMonitorTask, items: List[dict]) -> int:
-        """仅对本次首次入库的匹配商品推送已启用渠道。
-
-        历史任务若保存了渠道 ID，继续只向这些渠道推送；新任务未指定渠道时，
-        默认使用任务所属用户的全部已启用渠道。这样即使前端不再展示任务级
-        渠道选择器，商品监控通知仍能复用“通知渠道”页面的现有配置。
-        """
-        channel_ids = [int(value) for value in (task.notification_channel_ids or []) if str(value).isdigit()]
-        if not items:
-            return 0
-        if not channel_ids and task.owner_id is None:
-            logger.warning("【{}】任务没有所属用户，无法安全选择默认通知渠道", task.keyword)
-            return 0
-        async with async_session_maker() as session:
-            stmt = select(NotificationChannel).where(NotificationChannel.enabled.is_(True))
-            if channel_ids:
-                stmt = stmt.where(NotificationChannel.id.in_(channel_ids))
-            if task.owner_id is not None:
-                stmt = stmt.where(NotificationChannel.owner_id == task.owner_id)
-            channels = list((await session.execute(stmt)).scalars().all())
-            # 历史任务可能仍引用已经删除或停用的渠道。任务级渠道选择器已从
-            # 前端移除，此时回退到该用户当前启用的渠道，避免任务永久静默。
-            if not channels and channel_ids and task.owner_id is not None:
-                fallback_stmt = select(NotificationChannel).where(
-                    NotificationChannel.enabled.is_(True),
-                    NotificationChannel.owner_id == task.owner_id,
-                )
-                channels = list((await session.execute(fallback_stmt)).scalars().all())
-
-        success_count = 0
-        for item in items:
-            item_id = str(item.get("item_id") or "")
-            # 搜索接口的 targetUrl 可能是跳转协议、跟踪地址甚至首页。
-            # 通知中始终使用可直接打开的标准商品详情页，避免发送首页链接。
-            item_url = (
-                f"https://www.goofish.com/item?id={quote(item_id, safe='')}"
-                if item_id
-                else str(item.get("target_url") or "").strip()
-            )
-            context = {
-                "task_name": task.keyword,
-                "task_id": task.id,
-                "keyword": task.keyword,
-                "item_id": item_id,
-                "title": item.get("title") or "未知",
-                "price": item.get("price") or "未知",
-                "area": item.get("area") or "未知",
-                "seller_nick": item.get("seller_nick") or "未知",
-                "seller_credit": item.get("seller_credit_label") or "未知",
-                "free_shipping": "是" if item.get("is_free_shipping") is True else "否/未知",
-                "tags": item.get("tags") or "",
-                "item_url": item_url,
-                "time": get_beijing_now_naive().strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            for channel in channels:
-                if await send_monitor_item_notification(channel, context, owner_id=task.owner_id):
-                    success_count += 1
-        return success_count
-
     async def _direct_order_item(
         self,
         item: ListingMonitorItem,
@@ -981,27 +972,27 @@ class ListingMonitorTaskService:
         status: str,
         message: str,
         trigger_type: str = "auto",
-    ):
+    ) -> int:
         """写入一条监控执行日志。"""
         async with async_session_maker() as session:
-            session.add(
-                ListingMonitorLog(
-                    monitor_task_id=task.id,
-                    owner_id=task.owner_id,
-                    monitor_type=task.monitor_type,
-                    keyword=task.keyword,
-                    trigger_type=trigger_type,
-                    account_id=account_id,
-                    used_account_ids=list(used_account_ids or []),
-                    pages=pages,
-                    fetched_count=fetched,
-                    inserted_count=inserted,
-                    updated_count=updated,
-                    status=status,
-                    message=(message or "")[:1000],
-                )
+            log = ListingMonitorLog(
+                monitor_task_id=task.id,
+                owner_id=task.owner_id,
+                monitor_type=task.monitor_type,
+                keyword=task.keyword,
+                trigger_type=trigger_type,
+                account_id=account_id,
+                used_account_ids=list(used_account_ids or []),
+                pages=pages,
+                fetched_count=fetched,
+                inserted_count=inserted,
+                updated_count=updated,
+                status=status,
+                message=(message or "")[:1000],
             )
+            session.add(log)
             await session.commit()
+            return log.id
 
     async def _update_last_run(self, task_id: int):
         """更新监控任务最近执行时间。"""

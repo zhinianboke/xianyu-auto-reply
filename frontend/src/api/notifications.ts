@@ -1,4 +1,6 @@
 import { get, post, put, del } from '@/utils/request'
+import { isAxiosError } from 'axios'
+import { useAuthStore } from '@/store/authStore'
 import type { ApiResponse, NotificationChannel, MessageNotification, NotifyType } from '@/types'
 
 const CHANNEL_PREFIX = '/api/v1/notification-channels'
@@ -126,9 +128,69 @@ export const deleteNotificationChannel = (channelId: string): Promise<ApiRespons
   return del(`${CHANNEL_PREFIX}/${channelId}`)
 }
 
-// 测试通知渠道
-export const testNotificationChannel = (channelId: string): Promise<ApiResponse> => {
-  return post(`${CHANNEL_PREFIX}/${channelId}/test`)
+interface NotificationTestProgress {
+  job_id: string
+  status: 'pending'
+}
+
+function isCompletedNotificationTest(result: ApiResponse | null | undefined): boolean {
+  // 兼容旧服务同步测试成功；只有已知的发送成功回执才能展示成功提示。
+  return result?.success === true && result.code === 200 && result.data === null
+    && result.message === '测试消息发送成功'
+}
+
+function waitForNotificationTestPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return }
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, 3000)
+    signal.addEventListener('abort', finish, { once: true })
+  })
+}
+
+// 发送及重试在后端执行，单次网页请求仍沿用公共超时。
+export const testNotificationChannel = async (channelId: string, signal: AbortSignal): Promise<ApiResponse> => {
+  const path = `${CHANNEL_PREFIX}/${channelId}/test`
+  const expectedAuthRevision = useAuthStore.getState().authRevision
+  const config = { expectedAuthRevision, signal }
+  const unconfirmed = { success: false, message: '暂时无法确认通知测试结果，请查看服务端日志' }
+  let submission: ApiResponse<NotificationTestProgress>
+  try {
+    submission = await post<ApiResponse<NotificationTestProgress>>(path, undefined, {
+      ...config, params: { background: true },
+    })
+  } catch (error) {
+    // 受理响应丢失时不重新提交，避免重复推送。
+    if (isAxiosError(error) && (!error.response || error.response.status >= 500)) return unconfirmed
+    throw error
+  }
+  if (submission?.success === false || isCompletedNotificationTest(submission)) return submission
+  if (submission?.success !== true || submission.data?.status !== 'pending'
+    || typeof submission.data.job_id !== 'string' || !submission.data.job_id) return unconfirmed
+
+  const statusPath = `${path}/${encodeURIComponent(submission.data.job_id)}`
+  let pollFailures = 0
+  // SMTP 的 50 秒是单次套接字操作时限，没有固定的整轮 10 分钟上限。
+  while (!signal.aborted) {
+    await waitForNotificationTestPoll(signal)
+    if (signal.aborted) break
+    try {
+      const result = await get<ApiResponse<NotificationTestProgress>>(statusPath, config)
+      if (result?.success === false || isCompletedNotificationTest(result)) return result
+      if (result?.success !== true || result.data?.status !== 'pending'
+        || result.data.job_id !== submission.data.job_id) return unconfirmed
+      pollFailures = 0
+    } catch (error) {
+      if (signal.aborted) break
+      if (!isAxiosError(error) || (error.response && error.response.status < 500)) throw error
+      if (++pollFailures >= 3) return unconfirmed
+    }
+  }
+  return unconfirmed
 }
 
 // ========== 消息通知 ==========

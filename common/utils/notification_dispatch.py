@@ -7,6 +7,7 @@ from __future__ import annotations
 from loguru import logger
 
 from common.utils.bark_notification import prepare_bark_chat_notification
+from common.utils.notification_retry import NotificationRetryCheck, notification_retry_scope
 from common.utils.notification_template import render_notification_template
 from common.utils.notification_utils import (
     send_bark_notification,
@@ -28,6 +29,7 @@ async def dispatch_notification(
     *,
     notification_type: str | None = None,
     template_context: dict | None = None,
+    before_retry: NotificationRetryCheck | None = None,
     **email_context,
 ) -> bool:
     """按渠道调用公共发送函数，返回实际结果。
@@ -39,6 +41,7 @@ async def dispatch_notification(
         attachment_path: 邮件附件路径。
         notification_type: 指定后按对应类型渲染正文。
         template_context: 正文及 Bark 聊天样式使用的上下文。
+        before_retry: 可选的发送条件校验，返回失败时停止重试。
         email_context: 邮件日志所需的用户、操作与客户端IP信息。
     Returns:
         仅第三方发送函数确认成功时返回True；不支持的渠道抛出明确错误。
@@ -62,13 +65,14 @@ async def dispatch_notification(
             config, message = prepare_bark_chat_notification(config, message, context)
         message = render_notification_template(config, notification_type, context, message)
 
-    if channel_type == "email":
-        success = await send_email_notification(config, message, attachment_path, **email_context)
-    else:
-        sender = senders.get(channel_type)
-        if sender is None:
-            raise ValueError(f"不支持的通知渠道类型：{channel_type}")
-        success = await sender(config, message)
+    with notification_retry_scope(before_retry):
+        if channel_type == "email":
+            success = await send_email_notification(config, message, attachment_path, **email_context)
+        else:
+            sender = senders.get(channel_type)
+            if sender is None:
+                raise ValueError(f"不支持的通知渠道类型：{channel_type}")
+            success = await sender(config, message)
     if not success:
         logger.error("通知渠道发送失败：channel_type={}", channel_type)
     return bool(success)

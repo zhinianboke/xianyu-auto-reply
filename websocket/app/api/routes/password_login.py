@@ -26,6 +26,8 @@ from sqlalchemy import update
 from common.models.token_cache import TokenCache
 from common.utils.time_utils import get_beijing_now_naive
 from app.api.deps import require_internal_auth
+from app.services.xianyu.login_notification_dispatcher import submit_login_notification
+from app.services.xianyu.notification_manager import NotificationManager
 
 router = APIRouter(
     prefix="/password-login", tags=["密码登录"],
@@ -103,7 +105,8 @@ def _run_password_login_sync(
     account: str,
     password: str,
     show_browser: bool,
-    user_id: int
+    user_id: int,
+    event_loop: asyncio.AbstractEventLoop,
 ):
     """同步执行密码登录（在独立线程中运行）
     
@@ -162,34 +165,21 @@ def _run_password_login_sync(
                     password_login_sessions[session_id]['qr_code_url'] = None
                     logger.info(f"【{account_id}】人脸认证验证链接已保存: {verification_url}")
                 
-                # 发送通知（在已有事件循环中调度异步任务）
-                try:
-                    from app.services.xianyu.notification_manager import NotificationManager
-                    import asyncio
-                    
-                    async def send_notification():
-                        try:
-                            notification_manager = NotificationManager(account_id)
-                            await notification_manager.send_token_refresh_notification(
-                                error_message=message,
-                                notification_type="password_login_verification",
-                                attachment_path=actual_screenshot_path,
-                                verification_url=verification_url
-                            )
-                            logger.info(f"【{account_id}】✅ 人脸验证通知已发送")
-                        except Exception as notify_error:
-                            logger.error(f"【{account_id}】发送人脸验证通知失败: {str(notify_error)}")
-                    
-                    # 获取当前事件循环并调度任务
-                    try:
-                        loop = asyncio.get_running_loop()
-                        asyncio.run_coroutine_threadsafe(send_notification(), loop)
-                    except RuntimeError:
-                        # 如果没有运行中的事件循环，创建新的
-                        asyncio.run(send_notification())
-                        
-                except Exception as notify_error:
-                    logger.error(f"【{account_id}】发送人脸验证通知失败: {str(notify_error)}")
+                if user_id <= 0:
+                    logger.error("【{}】人脸通知未提交：缺少有效账号归属", account_id)
+                    return
+                submit_login_notification(
+                    event_loop,
+                    account_id,
+                    actual_screenshot_path,
+                    lambda attachment: NotificationManager(account_id).send_token_refresh_notification(
+                        error_message=message,
+                        notification_type="password_login_verification",
+                        attachment_path=attachment,
+                        verification_url=verification_url,
+                        expected_owner_id=user_id,
+                    ),
+                )
                     
             except Exception as e:
                 logger.error(f"【{account_id}】处理人脸认证通知失败: {str(e)}")
@@ -304,7 +294,7 @@ def _start_password_login_thread(
     """启动密码登录线程"""
     login_thread = threading.Thread(
         target=_run_password_login_sync,
-        args=(session_id, account_id, account, password, show_browser, user_id),
+        args=(session_id, account_id, account, password, show_browser, user_id, asyncio.get_running_loop()),
         daemon=True
     )
     login_thread.start()

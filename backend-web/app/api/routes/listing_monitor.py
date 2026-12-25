@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
+from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -296,9 +297,14 @@ async def run_listing_monitor_task(
     http_client = get_http_client()
     url = f"{settings.scheduler_service_url}/internal/tasks/listing_monitor/run/{task_id}"
     try:
-        resp = await http_client.post(url)
-    except Exception as exc:  # noqa: BLE001
-        return ApiResponse(success=False, message=f"调用采集服务失败：{exc}")
+        # 这是有副作用的触发请求。请求超时不代表 Scheduler 没有开始采集，不能再次提交。
+        resp = await http_client.post(url, timeout=75, max_retries=1, allow_redirects=False)
+    except TimeoutError:
+        logger.exception("等待商品监控采集结果超时：task_id={} request_owner_id={}", task_id, owner_id)
+        return ApiResponse(success=False, code=50401, message="等待采集结果超时，任务可能仍在执行，请查看执行日志")
+    except Exception:
+        logger.exception("未取得商品监控采集结果：task_id={} request_owner_id={}", task_id, owner_id)
+        return ApiResponse(success=False, code=50301, message="采集结果未确认，请查看执行日志")
     if not isinstance(resp, dict) or not resp.get("success"):
         msg = resp.get("message") if isinstance(resp, dict) else None
         return ApiResponse(success=False, message=msg or "采集执行失败")

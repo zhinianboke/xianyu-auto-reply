@@ -26,12 +26,17 @@ from pydantic import BaseModel
 from app.api.deps import get_current_active_user, get_db_session
 from app.services.account_service import AccountService
 from app.services.chat_new import get_im_session_manager
-from app.services.chat_new.avatar_service import get_owner_user_info, get_user_info, AVATAR_CACHE_PREFIX, AVATAR_CACHE_TTL
+from app.services.chat_new.avatar_service import (
+    AVATAR_CACHE_PREFIX, AVATAR_CACHE_TTL, BuyerInfoQueryError, BuyerInfoRateLimited,
+    get_owner_user_info, get_user_info,
+)
+from app.services.chat_new.im_transport import ImRequestRejected
 from app.services.chat_new.official_blacklist_service import official_blacklist_request
 from common.db.redis_client import get_redis_client
 from common.models import User, XYAccount
 from common.schemas.common import ApiResponse
 from common.utils.auth_scope import is_admin_user
+from common.utils.rate_limit_message import normalize_rate_limit_message
 from common.utils.xianyu_utils import trans_cookies
 from common.utils.xianyu_message_parser import load_content_json, interpret_content
 from sqlalchemy import func, select
@@ -72,6 +77,39 @@ def _is_valid_nick(name: str) -> bool:
     return True
 
 router = APIRouter(prefix="/chat-new")
+
+
+def _history_query_failure(account_id: str, operation: str, error: Exception) -> ApiResponse:
+    """统一会话、消息查询的流控响应，其他错误沿用原提示。"""
+    if isinstance(error, ImRequestRejected) and error.is_rate_limited:
+        logger.warning("【{}】{}被 IM 流控：code={}, body_code={}", account_id, operation, error.code, error.body_code)
+        return ApiResponse(success=False, code=42901, message=normalize_rate_limit_message(None, 429))
+    logger.error("【{}】{}失败: {}", account_id, operation, error)
+    return ApiResponse(success=False, message=f"{operation}失败: {error}")
+
+
+def _history_has_more(body: dict, records_field: str) -> bool:
+    """解析 IM 分页状态；兼容带记录数组的旧回执，拒绝无分页数据的空回执。"""
+    if "hasMore" not in body:
+        if body.get("nextCursor") is not None:
+            return True
+        if records_field in body and isinstance(body[records_field], list):
+            return False
+        raise ValueError("聊天分页响应缺少分页状态，请重试")
+    flag = body["hasMore"]
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, (int, str)) and str(flag) in ("0", "1"):
+        return str(flag) == "1"
+    raise ValueError("聊天分页状态异常，请重试")
+
+
+def _history_records(body: dict, field: str, has_more: bool) -> list:
+    """校验记录数组；仅兼容末页省略空数组，避免跳过不完整的续页。"""
+    records = body.get(field) if field in body or has_more else []
+    if not isinstance(records, list):
+        raise ValueError("聊天历史记录响应异常，请重试")
+    return records
 
 
 @router.get("/accounts")
@@ -279,14 +317,12 @@ async def get_conversations(
                 f"【{account_id}】IM会话列表返回错误, "
                 f"code={err_code}, reason={reason}"
             )
-            # 流控错误给前端提示
-            if err_code == "400600001":
-                return ApiResponse(success=False, message="请求过于频繁，请稍后再试")
             return ApiResponse(success=False, message=f"IM服务异常: {reason or err_code}")
 
+        has_more = _history_has_more(body, "userConvs")
         # 解析会话列表
         conversations = []
-        user_convs = body.get("userConvs", [])
+        user_convs = _history_records(body, "userConvs", has_more)
         for item in user_convs:
             # 实际会话数据嵌套在 singleChatUserConversation 中
             conv = item.get("singleChatUserConversation", item) if isinstance(item, dict) else item
@@ -353,14 +389,13 @@ async def get_conversations(
             success=True,
             data={
                 "conversations": conversations,
-                "hasMore": body.get("hasMore", False),
+                "hasMore": has_more,
                 "nextCursor": body.get("nextCursor", None),
             },
         )
 
     except Exception as e:
-        logger.error(f"【{account_id}】获取会话列表失败: {e}")
-        return ApiResponse(success=False, message=f"获取会话列表失败: {str(e)}")
+        return _history_query_failure(account_id, "获取会话列表", e)
 
 
 @router.get("/messages/{account_id}/{cid}")
@@ -403,9 +438,10 @@ async def get_messages(
                 message=f"获取聊天记录失败，IM服务暂时不可用: {err_msg or '未知错误'}",
             )
 
+        has_more = _history_has_more(body, "userMessageModels")
         # 解析消息列表（IM返回倒序，需反转为正序：最旧在前，最新在后）
         messages = []
-        models = body.get("userMessageModels", [])
+        models = _history_records(body, "userMessageModels", has_more)
         for model in models:
             msg_info = _parse_message(model, client.myid)
             if msg_info:
@@ -416,16 +452,13 @@ async def get_messages(
             success=True,
             data={
                 "messages": messages,
-                "hasMore": body.get("hasMore", False)
-                    if isinstance(body.get("hasMore"), bool)
-                    else body.get("hasMore", 0) == 1,
+                "hasMore": has_more,
                 "nextCursor": body.get("nextCursor", None),
             },
         )
 
     except Exception as e:
-        logger.error(f"【{account_id}】获取聊天记录失败: {e}")
-        return ApiResponse(success=False, message=f"获取聊天记录失败: {str(e)}")
+        return _history_query_failure(account_id, "获取聊天记录", e)
 
 
 # ==================== 发送消息请求模型 ====================
@@ -617,6 +650,10 @@ async def query_avatars(
 
         return ApiResponse(success=True, data=user_infos)
 
+    except BuyerInfoRateLimited:
+        return ApiResponse(success=False, code=42901, message=normalize_rate_limit_message(None, 429))
+    except BuyerInfoQueryError as e:
+        return ApiResponse(success=False, message=str(e))
     except Exception as e:
         logger.error(f"【{account_id}】批量查询头像失败: {e}")
         return ApiResponse(success=False, message=f"查询头像失败: {str(e)}")

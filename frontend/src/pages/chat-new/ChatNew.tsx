@@ -5,8 +5,10 @@
  * 支持多账号切换，基于WebSocket API获取数据
  */
 import { useEffect, useState, useRef, useCallback } from 'react'
+import { useLocation } from 'react-router-dom'
 import { Loader2, LogIn, LogOut, MessageCircle, RefreshCw, User, ChevronUp, X, Send, AlertCircle, Ban, ImagePlus } from 'lucide-react'
 import { useUIStore } from '@/store/uiStore'
+import { ApiBusinessError } from '@/utils/apiError'
 import {
   getChatAccounts,
   getConnectedChatAccountIds,
@@ -36,7 +38,7 @@ import { cancelOrder, fetchXianyuOrders, getOrderDetail, manualDelivery, noLogis
 import { useChatNewWs } from './useChatNewWs'
 import { useChatNewSync } from './useChatNewSync'
 import { appendMsg, mergeConversations, mergeMessages, toTimestampMs } from './chat_history_merge'
-import { ChatHistoryRecovery, recoverConversations, recoverMessages,
+import { ChatHistoryRecovery, recoverConversations, recoverMessages, shouldRecoverLatest, validateHistoryCursor,
   type ConversationCache, type MessageCache } from './chat_history_recovery'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { CustomerOrdersPanel } from './CustomerOrdersPanel'
@@ -45,6 +47,38 @@ import { OrderDetailModal } from './OrderDetailModal'
 
 /** 检查昵称是否为纯数字（如用户ID），纯数字视为无效昵称 */
 const isPureDigits = (name: string) => /^\d+$/.test(name)
+
+const IM_HISTORY_COOLDOWN_MS = 60_000
+const IM_HISTORY_RATE_LIMIT_MESSAGE = '请求过于频繁，请稍后重试'
+const HISTORY_COOLDOWN_INTERRUPTED = new Error(IM_HISTORY_RATE_LIMIT_MESSAGE)
+const CONVERSATION_RETRY_MIN_MS = 30_000
+const CONVERSATION_RETRY_MAX_MS = 120_000
+
+interface ConversationRefreshPending {
+  retryAt: number
+  failures: number
+}
+
+interface BuyerInfoQueue {
+  completedQueries: Set<string>
+  retryAfter: Map<string, number>
+  attemptedConversations: Map<string, Set<string>>
+  receivedInfos: Map<string, { avatar: string; nick: string }>
+  inFlight: boolean
+  nextRequestAt: number
+}
+
+interface ConversationLoadOptions {
+  append?: boolean
+  merge?: boolean
+  manual?: boolean
+  automatic?: boolean
+}
+
+/** 以业务码识别流控，并兼容仍仅返回提示的旧版后端。 */
+const isHistoryRateLimited = (error: Error) =>
+  (error instanceof ApiBusinessError && error.code === 42901) ||
+  error.message.startsWith('请求过于频繁')
 
 const canRecallMessage = (message: ChatMessage) =>
   message.isSelf &&
@@ -55,6 +89,10 @@ const canRecallMessage = (message: ChatMessage) =>
 
 export function ChatNew() {
   const { addToast } = useUIStore()
+  const location = useLocation()
+  const isChatRouteActive = location.pathname === '/online-chat-new'
+  const isChatRouteActiveRef = useRef(isChatRouteActive)
+  isChatRouteActiveRef.current = isChatRouteActive
 
   // 账号相关（分页加载）
   const [accounts, setAccounts] = useState<ChatAccount[]>([])
@@ -71,6 +109,7 @@ export function ChatNew() {
   const [activeCid, setActiveCid] = useState('')
   const [convHasMore, setConvHasMore] = useState(false)
   const [convCursor, setConvCursor] = useState<number | null>(null)
+  const imRateLimitUntilRef = useRef(new Map<string, number>())
 
   // 消息相关
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -163,7 +202,21 @@ export function ChatNew() {
   const historyPageRef = useRef({ convHasMore, msgHasMore })
   useEffect(() => { historyPageRef.current = { convHasMore, msgHasMore } }, [convHasMore, msgHasMore])
   const convRequestIdRef = useRef<Record<string, number>>({})
+  const conversationRequestsRef = useRef(new Map<string, number>())
+  const chatSyncAccountsRef = useRef(new Set<string>())
+  const messageFirstAccountsRef = useRef(new Set<string>())
   const msgRequestIdRef = useRef(0)
+  const messageRequestRef = useRef<{
+    accountId: string; cid: string; requestId: number; generation: number
+  } | null>(null)
+  const pendingConversationRefreshRef = useRef(new Map<string, ConversationRefreshPending>())
+  const isHistoryCoolingDown = useCallback((accountId: string) =>
+    (imRateLimitUntilRef.current.get(accountId) ?? 0) > Date.now(), [])
+  const recordHistoryRateLimit = useCallback((accountId: string, error: Error) => {
+    if (!isHistoryRateLimited(error)) return false
+    imRateLimitUntilRef.current.set(accountId, Date.now() + IM_HISTORY_COOLDOWN_MS)
+    return true
+  }, [])
 
   /** 同步更新账号 ref，避免账号切换后旧请求把数据写入新账号窗口 */
   const selectAccount = useCallback((accountId: string) => {
@@ -183,6 +236,11 @@ export function ChatNew() {
   /** 每个账号每个会话的消息缓存 */
   const msgsCacheRef = useRef<Record<string, Record<string, MessageCache>>>({})
   const recoveryRef = useRef(new ChatHistoryRecovery())
+  const isMessageHistoryLoading = useCallback((accountId: string, cid: string) => {
+    const current = messageRequestRef.current
+    return current?.accountId === accountId && current.cid === cid &&
+      current.requestId === msgRequestIdRef.current && current.generation === recoveryRef.current.generation(accountId)
+  }, [])
   /** 记住每个账号上次选中的会话 */
   const activeConvPerAccountRef = useRef<Record<string, string>>({})
 
@@ -282,7 +340,10 @@ export function ChatNew() {
     if (messageCache) messageCache.msgs = appendMsg(messageCache.msgs, msg)
     if (isActiveAccount) {
       const nextConversations = conversationCache?.convs ??
-        updateConvList(conversationsRef.current, cid, summary, msg, isViewingConv)
+        updateConvList([], cid, summary, msg, isViewingConv)
+      if (!conversationCache) {
+        convsCacheRef.current[accountId] = { convs: nextConversations, hasMore: false, cursor: null }
+      }
       conversationsRef.current = nextConversations
       setConversations(nextConversations)
       if (isViewingConv && messageCache) {
@@ -329,7 +390,7 @@ export function ChatNew() {
       account.account_id === accountId ? { ...account, connected: true } : account
     )))
     // 首次建连只补当前窗口，避免页面刷新时对全部在线账号并发拉取；
-    // 断线重连仍需补偿所有账号，确保断线期间的新会话不会丢失。
+    // 非当前账号只保留补偿边界，切换到该账号后再按需补拉。
     if (isReconnect || accountId === activeAccountIdRef.current) {
       prepareAccountRecovery(accountId)
       void reloadCurrentChatRef.current(accountId)
@@ -454,28 +515,58 @@ export function ChatNew() {
   }
 
   // ==================== 加载会话列表 ====================
-  const loadConversations = useCallback(async (accountId: string, append = false, merge = false) => {
+  const loadConversations = useCallback(async (
+    accountId: string, { append = false, merge = false, manual = false, automatic = false }: ConversationLoadOptions = {},
+  ) => {
     if (!accountId) return
+    const pendingRefreshes = pendingConversationRefreshRef.current
+    let pending = pendingRefreshes.get(accountId)
+    const coolingDown = isHistoryCoolingDown(accountId)
+    if (!append && !pending && (!manual || !coolingDown)) {
+      pending = { retryAt: 0, failures: 0 }
+      pendingRefreshes.set(accountId, pending)
+    }
+    if (coolingDown && (!manual || append)) {
+      if (manual) addToast({ message: IM_HISTORY_RATE_LIMIT_MESSAGE, type: 'error' })
+      return
+    }
+    if (conversationRequestsRef.current.has(accountId)) return
+    // 冷却期间允许用户试查首页，但不启动连续分页，也不消费断线补查待办。
+    const manualProbe = manual && coolingDown
     const requestId = (convRequestIdRef.current[accountId] ?? 0) + 1
     convRequestIdRef.current[accountId] = requestId
+    conversationRequestsRef.current.set(accountId, requestId)
     const generation = recoveryRef.current.generation(accountId)
     const isCurrent = () => requestId === convRequestIdRef.current[accountId] &&
       generation === recoveryRef.current.generation(accountId)
     const isActive = () => accountId === activeAccountIdRef.current
+    const isVisibleChat = () => isActive() && isChatRouteActiveRef.current && document.visibilityState !== 'hidden'
     if (isActive()) setLoadingConvs(true)
     const existing = convsCacheRef.current[accountId] ?? { convs: [], hasMore: false, cursor: null }
     let boundary = recoveryRef.current.conversations.get(accountId)
-    const newestOnly = merge && !boundary && existing.convs.length > 0
-    const compensating = merge || (append && !!boundary)
-    if (compensating) boundary ??= recoveryRef.current.ensureConversations(accountId, existing)
+    // 「加载更多」使用独立的历史游标，不替代尚未完成的首页补查。
+    const historyAppend = append ? boundary?.latestOnly : undefined
+    const mergeRefresh = !append && (merge || manual || !!boundary)
+    const newestOnly = mergeRefresh && (!!boundary?.latestOnly ||
+      (!boundary && existing.convs.length > 0 && existing.cursor !== null))
+    const compensating = !manualProbe && (newestOnly || (!!boundary && (append || mergeRefresh)))
+    if (compensating && !boundary) {
+      boundary = recoveryRef.current.ensureConversations(accountId, existing)
+      if (newestOnly) boundary.latestOnly = { hasMore: existing.hasMore, cursor: existing.cursor }
+    }
 
     const fetchPage = async (cursor?: number) => {
+      if (!manualProbe && isHistoryCoolingDown(accountId)) throw HISTORY_COOLDOWN_INTERRUPTED
+      if (automatic && !isVisibleChat()) {
+        throw HISTORY_COOLDOWN_INTERRUPTED
+      }
       const page = await getConversations(accountId, cursor)
+      validateHistoryCursor(page, cursor)
       return { items: page.conversations, hasMore: page.hasMore, nextCursor: page.nextCursor }
     }
     const applyResult = (result: {
       items: Conversation[]; hasMore: boolean; cursor: number | null; complete: boolean
-    } | null, advancesBoundary = true) => {
+    } | null, advancesBoundary = true, recheckLatest = false) => {
       if (!result || !isCurrent()) return
       const latest = result.items.map((conversation) => {
         const info = userInfoCacheRef.current[conversation.otherUserId]
@@ -487,14 +578,30 @@ export function ChatNew() {
       })
       const cached = convsCacheRef.current[accountId]
       const next: ConversationCache = {
-        convs: append || compensating ? mergeConversations(latest, cached?.convs ?? []) : latest,
-        hasMore: advancesBoundary ? result.hasMore : true,
-        cursor: advancesBoundary ? result.cursor : boundary?.nextCursor ?? existing.cursor,
+        convs: append || mergeRefresh || compensating || !!cached?.convs.length
+          ? mergeConversations(latest, cached?.convs ?? []) : latest,
+        hasMore: advancesBoundary ? result.hasMore : boundary?.latestOnly?.hasMore ?? true,
+        cursor: advancesBoundary ? result.cursor : boundary?.latestOnly
+          ? boundary.latestOnly.cursor : boundary?.nextCursor ?? existing.cursor,
       }
       convsCacheRef.current[accountId] = next
-      if (advancesBoundary) {
-        if (result.complete) recoveryRef.current.conversations.delete(accountId)
+      if (advancesBoundary && !historyAppend) {
+        if (result.complete && recheckLatest && boundary) {
+          // 旧缺口已闭合；下一次只核对冷却期间可能错过的最新会话。
+          boundary.cache = boundary.head?.cache ?? boundary.cache
+          boundary.nextCursor = null
+          boundary.latestOnly = { hasMore: next.hasMore, cursor: next.cursor }
+          delete boundary.head
+          delete boundary.preferOldSegment
+          const currentPending = pendingRefreshes.get(accountId)
+          if (currentPending) currentPending.retryAt = Date.now() + CONVERSATION_RETRY_MIN_MS
+          else pendingRefreshes.set(accountId, { retryAt: Date.now() + CONVERSATION_RETRY_MIN_MS, failures: 0 })
+        } else if (result.complete) recoveryRef.current.conversations.delete(accountId)
         else if (boundary) boundary.nextCursor = result.cursor
+        if (!manualProbe && !recheckLatest && (!append || compensating) && pending && pendingRefreshes.get(accountId) === pending) {
+          if (result.complete) pendingRefreshes.delete(accountId)
+          else pending.retryAt = Date.now() + CONVERSATION_RETRY_MIN_MS
+        }
       }
       if (isActive()) {
         conversationsRef.current = next.convs
@@ -506,7 +613,7 @@ export function ChatNew() {
       if (!result.complete) {
         addToast({ message: `账号 ${accountId} 会话较多，请点击加载更多继续补齐`, type: 'warning' })
       }
-      if (advancesBoundary && !append && isActive() && latest[0]?.cid) {
+      if (advancesBoundary && !append && isVisibleChat() && !isHistoryCoolingDown(accountId) && latest[0]?.cid) {
         getAccountProfile(accountId, latest[0].cid).then((profile) => {
           if (profile.nick) setAccounts((prev) => prev.map((account) => (
             account.account_id === accountId ? { ...account, display_name: profile.nick } : account
@@ -515,91 +622,119 @@ export function ChatNew() {
       }
     }
     const request = async () => {
+      if (historyAppend) {
+        if (!historyAppend.hasMore || historyAppend.cursor === null) return
+        const page = await fetchPage(historyAppend.cursor)
+        if (!isCurrent()) return
+        historyAppend.hasMore = page.hasMore
+        historyAppend.cursor = page.nextCursor
+        applyResult({ items: page.items, hasMore: page.hasMore, cursor: page.nextCursor, complete: true })
+        return
+      }
       if (compensating && boundary) {
         const fetchRecoveryPage = async (cursor?: number) => {
           const page = await fetchPage(cursor)
           // 每个已成功读取的真实分页先合并，后续分页失败只保留缺口，不撤销新数据。
+          if (isCurrent()) {
+            if (cursor === undefined && !boundary!.head) {
+              boundary!.head = { cache: { convs: page.items, hasMore: page.hasMore, cursor: page.nextCursor }, nextCursor: null }
+            }
+            if (page.hasMore) boundary!.nextCursor = page.nextCursor
+          }
           applyResult({ items: page.items, hasMore: true, cursor: page.nextCursor, complete: true }, false)
           return page
         }
-        if (!append && (boundary.nextCursor !== null || newestOnly)) {
-          const resumeCursor = boundary.nextCursor
-          // 最新检查只需抵达已缓存的最新时间；旧缺口游标不能作为其终点，
-          // 否则大量会话每轮重扫最新20页，反复覆盖旧缺口的推进位置。
-          const latestKnownTime = existing.convs.reduce((timestamp, conversation) =>
-            Math.max(timestamp, toTimestampMs(conversation.lastMessageTime)), 0)
+        const hadOldGap = boundary.nextCursor !== null
+        const checkLatest = shouldRecoverLatest(boundary, !append || !!boundary.latestOnly, newestOnly || !!boundary.latestOnly)
+        if (checkLatest) {
+          // 最新段只对齐已确认的历史首页，不用实时推送不断更新的列表作为终点。
+          const head = boundary.head ??= { cache: boundary.cache, nextCursor: null }
           const latest = await recoverConversations(async (cursor) => {
             const page = await fetchPage(cursor)
-            if (isCurrent() && page.hasMore && page.nextCursor !== null) {
-              // 最新范围中途失败时，将未读的新缺口并入原冻结边界，后续仍可接着补齐。
-              boundary!.nextCursor = resumeCursor === null ? page.nextCursor
-                : Math.max(resumeCursor, page.nextCursor)
+            if (isCurrent()) {
+              if (cursor === undefined) head.firstPage = { convs: page.items, hasMore: page.hasMore, cursor: page.nextCursor }
+              if (page.hasMore) head.nextCursor = page.nextCursor
             }
             applyResult({ items: page.items, hasMore: true, cursor: page.nextCursor, complete: true }, false)
             return page
-          }, { cache: { ...existing, cursor: latestKnownTime || existing.cursor }, nextCursor: null }, isCurrent)
+          }, head, isCurrent)
           if (!latest || !isCurrent()) return
-          if (latest.complete) boundary.nextCursor = resumeCursor
-          if (newestOnly && latest.complete) {
-            // 正常同步只需补到已知最新范围，保留真正的历史分页位置。
-            applyResult({ ...latest, hasMore: existing.hasMore, cursor: existing.cursor })
+          if (!latest.complete) {
+            if (pending) pending.retryAt = Date.now() + CONVERSATION_RETRY_MIN_MS
             return
           }
-          // 最新范围独立落入缓存；继续旧缺口失败不能丢掉已经取到的新会话。
-          applyResult(latest, !latest.complete)
-          if (!latest.complete) return
+          if (head.firstPage) head.cache = head.firstPage
+          head.nextCursor = null
+          delete head.firstPage
+          boundary.preferOldSegment = boundary.nextCursor !== null
+          if (boundary.latestOnly) {
+            // 正常同步只需补到已知最新范围，保留真正的历史分页位置。
+            applyResult({ ...latest, ...boundary.latestOnly })
+            return
+          }
         }
-        applyResult(await recoverConversations(fetchRecoveryPage, boundary, isCurrent))
+        applyResult(await recoverConversations(fetchRecoveryPage, boundary, isCurrent), true, hadOldGap && !checkLatest)
       } else {
         const page = await fetchPage(append ? existing.cursor ?? undefined : undefined)
-        applyResult({ items: page.items, hasMore: page.hasMore, cursor: page.nextCursor, complete: true })
+        if (manualProbe && boundary) {
+          applyResult({ items: page.items, hasMore: page.hasMore, cursor: page.nextCursor, complete: true }, false)
+        } else {
+          const keepExistingCursor = manualProbe && existing.cursor !== null
+          applyResult({ items: page.items, hasMore: keepExistingCursor ? existing.hasMore : page.hasMore,
+            cursor: keepExistingCursor ? existing.cursor : page.nextCursor, complete: true })
+        }
       }
     }
     await request().catch((error: Error) => {
+      if (error === HISTORY_COOLDOWN_INTERRUPTED) return
+      const rateLimited = recordHistoryRateLimit(accountId, error)
+      if (isCurrent() && !historyAppend && (!append || compensating) && pending && pendingRefreshes.get(accountId) === pending) {
+        if (rateLimited) {
+          pending.retryAt = Date.now() + IM_HISTORY_COOLDOWN_MS
+        } else {
+          pending.failures = Math.min(pending.failures + 1, 3)
+          pending.retryAt = Date.now() + Math.min(
+            CONVERSATION_RETRY_MIN_MS * 2 ** (pending.failures - 1), CONVERSATION_RETRY_MAX_MS,
+          )
+        }
+      }
       if (isCurrent()) addToast({ message: error.message, type: 'error' })
     }).finally(() => {
+      if (conversationRequestsRef.current.get(accountId) === requestId) {
+        conversationRequestsRef.current.delete(accountId)
+      }
       if (requestId === convRequestIdRef.current[accountId] && isActive()) setLoadingConvs(false)
     })
-  }, [addToast])
+  }, [addToast, isHistoryCoolingDown, recordHistoryRateLimit])
 
   // 用 ref 保持 accounts 最新引用，避免 effect 闭包取到旧值
   const accountsRef = useRef(accounts)
   useEffect(() => { accountsRef.current = accounts }, [accounts])
 
   // ==================== 加载用户信息（头像+昵称） ====================
-  // 找出缺少头像或昵称的会话，构建 [{userId, cid}] 查询列表
-  const missingInfoConvs = conversations.filter(
-    (c) => {
-      if (!c.otherUserId || !c.cid) return false
-      // 昵称有效（非空且非纯数字）且头像存在时无需查询
-      const hasValidName = !!c.otherUserName && !isPureDigits(c.otherUserName)
-      if (c.otherUserAvatar && hasValidName) return false
-      // 缓存中已有完整信息则跳过
-      const cached = userInfoCacheRef.current[c.otherUserId]
-      if (cached && cached.avatar && cached.nick) return false
-      return true
-    },
-  )
-  // 以 userId 去重后构建依赖 key
-  const missingInfoKey = [...new Set(missingInfoConvs.map((c) => c.otherUserId))].sort().join(',')
+  const buyerInfoQueriesRef = useRef({
+    accountId: '', queries: new Map<string, { cids: Set<string>; needsAvatar: boolean; needsNick: boolean }>(),
+  })
+  const buyerInfoQueuesRef = useRef(new Map<string, BuyerInfoQueue>())
+  const resumeBuyerInfoRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    if (!activeAccountId || !missingInfoKey) return
+    if (!activeAccountId) return
 
-    // 以 userId 去重后构建查询参数
-    const seen = new Set<string>()
-    const queries: { userId: string; cid: string }[] = []
-    for (const c of missingInfoConvs) {
-      if (!seen.has(c.otherUserId)) {
-        seen.add(c.otherUserId)
-        queries.push({ userId: c.otherUserId, cid: c.cid })
-      }
+    // 同一账号跨切换保留在途锁、节拍和重试预算。
+    const QUERY_INTERVAL_MS = 300
+    const MAX_CONVERSATIONS_PER_BUYER = 2
+    const queue: BuyerInfoQueue = buyerInfoQueuesRef.current.get(activeAccountId) ?? {
+      completedQueries: new Set(), retryAfter: new Map(), attemptedConversations: new Map(),
+      receivedInfos: new Map(), inFlight: false, nextRequestAt: 0,
     }
-    if (queries.length === 0) return
-
-    // 分批查询（每批3个），每批完成立即更新UI
-    const BATCH_SIZE = 3
+    buyerInfoQueuesRef.current.set(activeAccountId, queue)
+    const { completedQueries, retryAfter, attemptedConversations } = queue
+    const getQueryKey = ({ userId, cid }: { userId: string; cid: string }) => JSON.stringify([userId, cid])
     let cancelled = false
+    let running = false
+    let retryTimer: number | undefined
+    const isCurrentAccount = () => !cancelled && activeAccountIdRef.current === activeAccountId
 
     const applyInfos = (infos: Record<string, { avatar: string; nick: string }>) => {
       for (const [uid, info] of Object.entries(infos)) {
@@ -610,8 +745,9 @@ export function ChatNew() {
           nick: info.nick || prev.nick,
         }
       }
-      setConversations((prev) =>
-        prev.map((c) => {
+      setConversations((prev) => {
+        if (!isCurrentAccount()) return prev
+        return prev.map((c) => {
           const info = infos[c.otherUserId]
           if (!info) return c
           const updates: Partial<Conversation> = {}
@@ -619,33 +755,141 @@ export function ChatNew() {
           // 昵称为空或纯数字时用 API 返回的昵称覆盖
           if (info.nick && (!c.otherUserName || isPureDigits(c.otherUserName))) updates.otherUserName = info.nick
           return Object.keys(updates).length > 0 ? { ...c, ...updates } : c
-        }),
-      )
+        })
+      })
     }
 
-    ;(async () => {
-      for (let i = 0; i < queries.length; i += BATCH_SIZE) {
-        if (cancelled) break
-        const batch = queries.slice(i, i + BATCH_SIZE)
+    const resume = () => {
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      retryTimer = undefined
+      if (running || !isCurrentAccount()) return
+      running = true
+      void (async () => {
         try {
-          const infos = await queryUserInfos(activeAccountId, batch)
-          if (!cancelled && infos && Object.keys(infos).length > 0) {
-            applyInfos(infos)
+          // 延后到本次 effect 设置结束，已取消的队列不会发出首批请求。
+          await Promise.resolve()
+          while (isCurrentAccount()) {
+            const current = buyerInfoQueriesRef.current
+            if (current.accountId !== activeAccountId || queue.inFlight) return
+            // 回到原账号时，仅合并该账号当前会话所需的已返回资料。
+            const received = [...queue.receivedInfos].filter(([uid]) => current.queries.has(uid))
+            if (received.length) {
+              for (const [uid] of received) queue.receivedInfos.delete(uid)
+              applyInfos(Object.fromEntries(received))
+            }
+            if (!isChatRouteActiveRef.current || document.visibilityState === 'hidden') return
+            let query: { userId: string; cid: string } | undefined
+            const now = Date.now()
+            let nextRetryAt = Infinity
+            for (const [userId, { cids, needsAvatar, needsNick }] of current.queries) {
+              const cached = userInfoCacheRef.current[userId]
+              if ((!needsAvatar || cached?.avatar) && (!needsNick || (cached?.nick && !isPureDigits(cached.nick)))) continue
+              const attempted = attemptedConversations.get(userId)
+              // 优先完成当前会话的有限重试；资料仍不完整时再用备选会话。
+              const retryCid = attempted && [...attempted].find(cid => cids.has(cid) && retryAfter.has(getQueryKey({ userId, cid })))
+              let cid = retryCid
+              if (cid === undefined && (attempted?.size ?? 0) < MAX_CONVERSATIONS_PER_BUYER) {
+                for (const candidate of cids) {
+                  if (!completedQueries.has(getQueryKey({ userId, cid: candidate }))) {
+                    cid = candidate
+                    break
+                  }
+                }
+              }
+              if (cid === undefined) continue
+              const readyAt = retryAfter.get(getQueryKey({ userId, cid }))
+              if (readyAt !== undefined && readyAt > now) {
+                nextRetryAt = Math.min(nextRetryAt, readyAt)
+                continue
+              }
+              query = { userId, cid }
+              break
+            }
+            const readyAt = Math.max(imRateLimitUntilRef.current.get(activeAccountId) ?? 0, queue.nextRequestAt,
+              query ? now : nextRetryAt)
+            if (readyAt > now) {
+              if (Number.isFinite(readyAt)) retryTimer = window.setTimeout(resume, readyAt - now)
+              return
+            }
+            if (!query) return
+            const { userId, cid } = query
+            const key = getQueryKey(query)
+            const attempted = attemptedConversations.get(userId) ?? new Set<string>()
+            attempted.add(cid)
+            attemptedConversations.set(userId, attempted)
+            queue.inFlight = true
+            try {
+              // 响应只对应这一项，失败不消耗队列中未发送项目的预算。
+              const infos = await queryUserInfos(activeAccountId, [query])
+              completedQueries.add(key)
+              retryAfter.delete(key)
+              // 只接受本次查询的买家资料；切走时先放入原账号队列。
+              const info = infos[userId]
+              if (info) {
+                if (isCurrentAccount()) applyInfos({ [userId]: info })
+                else queue.receivedInfos.set(userId, info)
+              }
+            } catch (error) {
+              // 即使已切换账号，失败也要更新原账号的冷却和预算；不在其他账号弹提示。
+              const failure = error instanceof Error ? error : new Error('查询买家资料失败')
+              const rateLimited = recordHistoryRateLimit(activeAccountId, failure)
+              const readyAt = Date.now() + (rateLimited ? IM_HISTORY_COOLDOWN_MS : CONVERSATION_RETRY_MIN_MS)
+              if (retryAfter.has(key)) {
+                retryAfter.delete(key)
+                completedQueries.add(key)
+              } else retryAfter.set(key, readyAt)
+              if (isCurrentAccount()) addToast({ message: failure.message, type: 'error' })
+            } finally {
+              // 单项请求仍沿用原批量接口相邻上游请求的最小间隔。
+              queue.nextRequestAt = Date.now() + QUERY_INTERVAL_MS
+              queue.inFlight = false
+              if (cancelled && activeAccountIdRef.current === activeAccountId) resumeBuyerInfoRef.current?.()
+            }
           }
-        } catch {
-          // 单批失败不影响后续批次
+        } finally {
+          running = false
         }
-      }
-    })()
+      })()
+    }
 
-    return () => { cancelled = true }
-  }, [activeAccountId, missingInfoKey]) // eslint-disable-line react-hooks/exhaustive-deps
+    resumeBuyerInfoRef.current = resume
+    document.addEventListener('visibilitychange', resume)
+    resume()
+    return () => {
+      cancelled = true
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      if (resumeBuyerInfoRef.current === resume) resumeBuyerInfoRef.current = null
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [activeAccountId, addToast, recordHistoryRateLimit])
+
+  useEffect(() => {
+    const queries = new Map<string, { cids: Set<string>; needsAvatar: boolean; needsNick: boolean }>()
+    // 切换账号的首次渲染仍可能使用旧列表，等该账号的列表状态恢复后再入队。
+    if (buyerInfoQueriesRef.current.accountId === activeAccountId && activeAccountId) {
+      for (const c of conversations) {
+        if (!c.otherUserId || !c.cid) continue
+        const needsAvatar = !c.otherUserAvatar
+        const needsNick = !c.otherUserName || isPureDigits(c.otherUserName)
+        if (!needsAvatar && !needsNick) continue
+        const query = queries.get(c.otherUserId) ?? { cids: new Set<string>(), needsAvatar: false, needsNick: false }
+        query.cids.add(c.cid)
+        query.needsAvatar ||= needsAvatar
+        query.needsNick ||= needsNick
+        queries.set(c.otherUserId, query)
+      }
+    }
+    buyerInfoQueriesRef.current = { accountId: activeAccountId, queries }
+    if (isChatRouteActive) resumeBuyerInfoRef.current?.()
+  }, [activeAccountId, conversations, isChatRouteActive])
 
   // ==================== 加载聊天记录 ====================
-  const catchUpActiveConversation = useCallback(async (accountId: string, cid: string, refreshLatest = true) => {
+  const catchUpActiveConversation = useCallback(async (accountId: string, cid: string, refreshLatest = true, automatic = false) => {
     if (accountId !== activeAccountIdRef.current || cid !== activeCidRef.current) return
+    if (isHistoryCoolingDown(accountId) || isMessageHistoryLoading(accountId, cid)) return
     const requestId = ++msgRequestIdRef.current
     const generation = recoveryRef.current.generation(accountId)
+    messageRequestRef.current = { accountId, cid, requestId, generation }
     const isCurrent = () => requestId === msgRequestIdRef.current &&
       generation === recoveryRef.current.generation(accountId) &&
       accountId === activeAccountIdRef.current && cid === activeCidRef.current
@@ -655,7 +899,12 @@ export function ChatNew() {
     const boundary = recoveryRef.current.ensureMessage(accountId, cid, cached)
     setLoadingMsgs(true)
     const fetchPage = async (cursor?: number, limit = 100) => {
+      if (isHistoryCoolingDown(accountId)) throw HISTORY_COOLDOWN_INTERRUPTED
+      if (automatic && (!isChatRouteActiveRef.current || document.visibilityState === 'hidden')) {
+        throw HISTORY_COOLDOWN_INTERRUPTED
+      }
       const page = await getMessages(accountId, cid, cursor, limit)
+      validateHistoryCursor(page, cursor)
       return { items: page.messages, hasMore: page.hasMore, nextCursor: page.nextCursor }
     }
     // 尚有旧缺口时也先补最新范围；继续旧游标不能代替检查当前窗口的新消息。
@@ -670,7 +919,10 @@ export function ChatNew() {
       msgsCacheRef.current[accountId] ??= {}
       msgsCacheRef.current[accountId][cid] = next
       if (advancesBoundary) {
-        if (result.complete) recoveryRef.current.messages.get(accountId)?.delete(cid)
+        if (result.complete) {
+          if (boundary.firstPage) recoveryRef.current.confirmMessageHead(accountId, cid, boundary.firstPage.msgs)
+          recoveryRef.current.messages.get(accountId)?.delete(cid)
+        }
         else boundary.nextCursor = result.cursor
       }
       messagesRef.current = next.msgs
@@ -685,50 +937,72 @@ export function ChatNew() {
     const request = async () => {
       const fetchRecoveryPage = async (cursor?: number, limit = 100) => {
         const page = await fetchPage(cursor, limit)
+        if (isCurrent()) {
+          if (cursor === undefined) {
+            boundary.firstPage = { msgs: page.items, hasMore: page.hasMore, cursor: page.nextCursor }
+            boundary.head ??= { cache: boundary.firstPage, nextCursor: null }
+          }
+          if (page.hasMore) boundary.nextCursor = page.nextCursor
+        }
         applyResult({ items: page.items, hasMore: true, cursor: page.nextCursor, complete: true }, false)
         return page
       }
-      if (refreshLatest && boundary.nextCursor !== null) {
-        const resumeCursor = boundary.nextCursor
+      if (shouldRecoverLatest(boundary, refreshLatest)) {
+        const head = boundary.head ??= { cache: boundary.cache, nextCursor: null }
         const latest = await recoverMessages(async (cursor, limit) => {
           const page = await fetchPage(cursor, limit)
-          if (isCurrent() && page.hasMore && page.nextCursor !== null) {
-            boundary.nextCursor = Math.max(resumeCursor, page.nextCursor)
+          if (isCurrent()) {
+            if (cursor === undefined) head.firstPage = { msgs: page.items, hasMore: page.hasMore, cursor: page.nextCursor }
+            if (page.hasMore) head.nextCursor = page.nextCursor
           }
           applyResult({ items: page.items, hasMore: true, cursor: page.nextCursor, complete: true }, false)
           return page
-        }, { cache: cached, nextCursor: null }, isCurrent)
-        if (!latest || !isCurrent()) return
-        if (latest.complete) boundary.nextCursor = resumeCursor
-        // 先提交最新范围，旧缺口的失败只保留待补偿状态，不回撤真实新消息。
-        applyResult(latest, !latest.complete)
-        if (!latest.complete) return
+        }, head, isCurrent)
+        if (!latest?.complete || !isCurrent()) return
+        if (head.firstPage) {
+          head.cache = head.firstPage
+          boundary.firstPage = head.firstPage
+        }
+        head.nextCursor = null
+        delete head.firstPage
+        boundary.preferOldSegment = boundary.nextCursor !== null
       }
       applyResult(await recoverMessages(fetchRecoveryPage, boundary, isCurrent))
     }
     await request().catch((error: Error) => {
+      if (error === HISTORY_COOLDOWN_INTERRUPTED) return
+      recordHistoryRateLimit(accountId, error)
       if (isCurrent()) addToast({ message: error.message, type: 'error' })
     }).finally(() => {
+      if (messageRequestRef.current?.requestId === requestId) messageRequestRef.current = null
       if (requestId === msgRequestIdRef.current && accountId === activeAccountIdRef.current &&
         cid === activeCidRef.current) setLoadingMsgs(false)
     })
-  }, [addToast])
+  }, [addToast, isHistoryCoolingDown, isMessageHistoryLoading, recordHistoryRateLimit])
 
   const loadMessages = useCallback(async (accountId: string, cid: string, append = false) => {
-    if (!accountId || !cid) return
+    if (!accountId || !cid || isMessageHistoryLoading(accountId, cid)) return
+    if (isHistoryCoolingDown(accountId)) {
+      addToast({ message: IM_HISTORY_RATE_LIMIT_MESSAGE, type: 'error' })
+      return
+    }
     if (recoveryRef.current.message(accountId, cid)) {
       await catchUpActiveConversation(accountId, cid, !append)
       return
     }
     const requestId = ++msgRequestIdRef.current
     const generation = recoveryRef.current.generation(accountId)
+    messageRequestRef.current = { accountId, cid, requestId, generation }
     const isCurrent = () => requestId === msgRequestIdRef.current &&
       generation === recoveryRef.current.generation(accountId) &&
       accountId === activeAccountIdRef.current && cid === activeCidRef.current
     setLoadingMsgs(true)
-    await getMessages(accountId, cid, append ? msgCursorRef.current ?? undefined : undefined)
+    const cursor = append ? msgCursorRef.current ?? undefined : undefined
+    await getMessages(accountId, cid, cursor)
       .then((result) => {
         if (!isCurrent()) return
+        validateHistoryCursor(result, cursor)
+        if (!append) recoveryRef.current.confirmMessageHead(accountId, cid, result.messages)
         const current = msgsCacheRef.current[accountId]?.[cid]?.msgs ?? messagesRef.current
         const next = { msgs: mergeMessages(result.messages, current),
           hasMore: result.hasMore, cursor: result.nextCursor }
@@ -740,29 +1014,68 @@ export function ChatNew() {
         setMsgHasMore(next.hasMore)
         setMsgCursor(next.cursor)
       }).catch((error: Error) => {
+        recordHistoryRateLimit(accountId, error)
         if (isCurrent()) addToast({ message: error.message, type: 'error' })
       }).finally(() => {
+        if (messageRequestRef.current?.requestId === requestId) messageRequestRef.current = null
         if (requestId === msgRequestIdRef.current && accountId === activeAccountIdRef.current &&
           cid === activeCidRef.current) setLoadingMsgs(false)
       })
-  }, [addToast, catchUpActiveConversation])
+  }, [addToast, catchUpActiveConversation, isHistoryCoolingDown, isMessageHistoryLoading, recordHistoryRateLimit])
 
-  // 边界已在断线时冻结，等待会话补偿期间收到的实时消息不会推进消息补偿终点。
+  // 平时只补当前聊天记录；会话列表只处理被流控或页面隐藏延后的刷新。
+  const syncCurrentConversation = useCallback(async (accountId: string) => {
+    const canSync = () => isChatRouteActiveRef.current && document.visibilityState !== 'hidden' &&
+      accountId === activeAccountIdRef.current && !isHistoryCoolingDown(accountId)
+    if (!canSync() || chatSyncAccountsRef.current.has(accountId)) return
+    chatSyncAccountsRef.current.add(accountId)
+    try {
+      const pending = pendingConversationRefreshRef.current.get(accountId)
+      const needsList = pending && pending.retryAt <= Date.now() && !conversationRequestsRef.current.has(accountId)
+      const loadList = async () => {
+        if (needsList && canSync()) await loadConversations(accountId, { merge: true, automatic: true })
+      }
+      const loadCurrentMessages = async () => {
+        if (canSync() && activeCidRef.current) await catchUpActiveConversation(accountId, activeCidRef.current, true, true)
+      }
+      // 某一类查询持续流控时，冷却后的首个查询机会不能总被它占用。
+      if (needsList && activeCidRef.current && messageFirstAccountsRef.current.delete(accountId)) {
+        await loadCurrentMessages()
+        await loadList()
+      } else {
+        if (needsList && activeCidRef.current) messageFirstAccountsRef.current.add(accountId)
+        await loadList()
+        await loadCurrentMessages()
+      }
+    } finally {
+      chatSyncAccountsRef.current.delete(accountId)
+    }
+  }, [catchUpActiveConversation, isHistoryCoolingDown, loadConversations])
+
   const reloadCurrentChat = useCallback(async (accountId: string) => {
-    const cid = accountId === activeAccountIdRef.current ? activeCidRef.current : ''
-    await Promise.all([
-      loadConversations(accountId, false, true),
-      cid ? catchUpActiveConversation(accountId, cid) : Promise.resolve(),
-    ])
-  }, [catchUpActiveConversation, loadConversations])
+    // 断线边界已冻结；当页不活动时保留待办而不是立即请求闲鱼。
+    const pending = pendingConversationRefreshRef.current
+    if (!pending.has(accountId)) pending.set(accountId, { retryAt: 0, failures: 0 })
+    await syncCurrentConversation(accountId)
+  }, [syncCurrentConversation])
 
-  useChatNewSync({ accountId: activeAccountId, enabled: wsAccountIds.includes(activeAccountId),
-    busy: loadingConvs || loadingMsgs, synchronize: reloadCurrentChat,
+  useChatNewSync({ accountId: activeAccountId,
+    enabled: isChatRouteActive && wsAccountIds.includes(activeAccountId),
+    busy: loadingMsgs, synchronize: syncCurrentConversation,
     onError: (error) => addToast({ message: error.message, type: 'error' }) })
 
   useEffect(() => {
     reloadCurrentChatRef.current = reloadCurrentChat
   }, [reloadCurrentChat])
+
+  const wasChatRouteActiveRef = useRef(isChatRouteActive)
+  useEffect(() => {
+    const returnedToChat = isChatRouteActive && !wasChatRouteActiveRef.current
+    wasChatRouteActiveRef.current = isChatRouteActive
+    if (returnedToChat && activeAccountId) {
+      void reloadCurrentChat(activeAccountId)
+    }
+  }, [activeAccountId, isChatRouteActive, reloadCurrentChat])
 
   /** 账号和会话切换共用恢复入口，后台缓存待补偿时立即拉取缺失消息。 */
   const restoreConversation = useCallback((accountId: string, cid: string) => {
@@ -785,6 +1098,7 @@ export function ChatNew() {
   // 选中账号时恢复缓存；离线期间产生的缺口通过同一补偿入口补齐。
   useEffect(() => {
     const accountId = activeAccountId
+    setLoadingConvs(conversationRequestsRef.current.has(accountId))
     const account = accountsRef.current.find((item) => item.account_id === accountId)
     if (!accountId || !account?.connected) {
       setConversations([])
@@ -798,7 +1112,7 @@ export function ChatNew() {
     setConversations(cached?.convs ?? [])
     setConvHasMore(cached?.hasMore ?? false)
     setConvCursor(cached?.cursor ?? null)
-    void loadConversations(accountId, false, !!cached)
+    void loadConversations(accountId, { merge: !!cached })
     const cid = activeConvPerAccountRef.current[accountId] || ''
     selectCid(cid)
     restoreConversation(accountId, cid)
@@ -1432,7 +1746,8 @@ export function ChatNew() {
           <span className="font-medium text-sm text-gray-700 dark:text-gray-300">会话列表</span>
           {activeAccountId && (
             <button
-              onClick={() => { setConvCursor(null); loadConversations(activeAccountId) }}
+              onClick={() => loadConversations(activeAccountId, { manual: true })}
+              disabled={loadingConvs}
               className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
               title="刷新会话"
             >
@@ -1445,7 +1760,7 @@ export function ChatNew() {
           onScroll={(e) => {
             const el = e.currentTarget
             if (el.scrollHeight - el.scrollTop - el.clientHeight < 40 && convHasMore && !loadingConvs && activeAccountId) {
-              loadConversations(activeAccountId, true)
+              loadConversations(activeAccountId, { append: true })
             }
           }}
         >
@@ -1515,7 +1830,7 @@ export function ChatNew() {
               ))}
               {convHasMore && (
                 <button
-                  onClick={() => loadConversations(activeAccountId, true)}
+                  onClick={() => loadConversations(activeAccountId, { append: true, manual: true })}
                   disabled={loadingConvs}
                   className="w-full py-2 text-xs text-blue-500 hover:bg-gray-50 dark:hover:bg-gray-700/30 disabled:opacity-50"
                 >

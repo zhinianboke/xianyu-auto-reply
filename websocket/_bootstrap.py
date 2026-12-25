@@ -30,7 +30,9 @@ from app.core.error_handlers import setup_error_handlers
 from app.api.routes import browser_search, cookies_refresh, internal, password_login
 from app.services.account_startup import AccountStartup
 from app.services.service_health import check_database_connection
+from app.services.xianyu.chat_notification_queue import chat_notification_queue
 from app.services.xianyu.cookie_manager import get_manager
+from app.services.xianyu.login_notification_dispatcher import close_login_notification_dispatcher
 from common.db.redis_client import close_redis_client, initialize_redis_client
 from common.services.cookie_renew_browser_service import enable_local_browser_renew
 from common.services.order_service import close_goofish_connector
@@ -103,6 +105,7 @@ async def lifespan(app: FastAPI):
     logger.info("CookieManager已初始化")
     startup = AccountStartup(cookie_manager, settings.auto_start_websocket)
     app.state.account_startup = startup
+    chat_notification_queue.open()
     try:
         async with startup.run():
             logger.info(f"{settings.project_name} HTTP服务已就绪")
@@ -114,6 +117,7 @@ async def lifespan(app: FastAPI):
             await log_retention_sync_task
         except asyncio.CancelledError:
             logger.info("日志保留配置同步任务已停止")
+        await asyncio.gather(chat_notification_queue.close(), close_login_notification_dispatcher())
         await close_goofish_connector()
         logger.info("goofish API 连接池已关闭")
         # 先释放Redis客户端，再断开全局连接池。

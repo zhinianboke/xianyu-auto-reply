@@ -10,6 +10,7 @@ from common.services.email_log_service import EMAIL_OPERATION_MONITOR_NOTIFICATI
 from common.services.notification_types import resolve_stored_notification_types
 from common.utils.notification_config import parse_notification_config
 from common.utils.notification_dispatch import dispatch_notification
+from common.utils.notification_retry import NotificationRetryCheck
 from common.utils.notification_template import render_notification_template
 
 
@@ -47,6 +48,7 @@ async def send_monitor_item_notification(
     context: dict[str, Any],
     *,
     owner_id: int | None = None,
+    before_retry: NotificationRetryCheck | None = None,
 ) -> bool:
     """按渠道级开关发送商品监控通知，邮件成功、失败及配置拒绝均记录日志。
 
@@ -54,6 +56,7 @@ async def send_monitor_item_notification(
         channel: 任务所属用户的通知渠道。
         context: 商品与任务的模板变量。
         owner_id: 触发监控任务的用户ID。
+        before_retry: 可选校验，在发起重试前检查通知是否仍有效。
     Returns:
         渠道确认发送成功时返回True，关闭或发送失败时返回False。
         调度任务没有客户端请求，邮件日志中的客户端IP保持空值。
@@ -106,6 +109,7 @@ async def send_monitor_item_notification(
             message,
             owner_id=owner_id,
             trigger_operation=EMAIL_OPERATION_MONITOR_NOTIFICATION,
+            before_retry=before_retry,
         )
     except Exception as exc:
         logger.exception("上新通知发送异常：channel_id={}, owner_id={}", channel.id, owner_id)
