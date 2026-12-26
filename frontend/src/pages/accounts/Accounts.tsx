@@ -4362,7 +4362,7 @@ export function Accounts() {
                 <div className="space-y-4">
                   <div className="flex justify-center">
                     <img 
-                      src={`${faceVerificationScreenshot.path}?t=${Date.now()}`} 
+                      src={faceVerificationScreenshot.path}
                       alt="人脸验证二维码" 
                       className="max-w-full rounded-lg border-2 border-slate-200 dark:border-slate-700"
                       style={{ maxHeight: '400px' }}
