@@ -2326,6 +2326,7 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                 # 调用确认方法
                 result = await confirm_service.auto_confirm(
                     order_id, item_id, retry_count, trade_text=trade_text, delivery_binding=delivery_binding,
+                    dock_delivery_guarded=True,
                 )
                 
                 # 同步更新后的cookies
@@ -2402,6 +2403,7 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                 # 调用免拼发货方法
                 result = await freeshipping_service.auto_freeshipping(
                     order_id, item_id, buyer_id, retry_count, delivery_binding=delivery_binding,
+                    dock_delivery_guarded=True,
                 )
                 
                 # 同步更新后的cookies

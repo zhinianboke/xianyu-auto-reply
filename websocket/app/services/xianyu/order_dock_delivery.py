@@ -9,6 +9,7 @@ from loguru import logger
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.db.error_messages import get_public_database_error_message
 from common.db.query_conditions import not_deleted
 from common.db.session import async_session_maker
 from common.db.shared_row_lock import lock_shared_read
@@ -47,6 +48,11 @@ class DeliveryCardSelection(NamedTuple):
 
 class DockDeliveryBlocked(CardAccessError):
     """发送前对接码复查未通过；调用方应停止剩余发送并保留已取内容。"""
+
+
+def _public_dock_validation_error(exc: Exception) -> str:
+    """将未预期异常映射为安全的用户提示，不暴露 SQL 或驱动详情。"""
+    return get_public_database_error_message(exc) or "代销发货授权校验失败，请稍后重试"
 
 
 def delivery_card_binding(card: Mapping) -> DeliveryCardBinding:
@@ -195,7 +201,7 @@ async def require_order_distribution_enabled(
         raise DockDeliveryBlocked(str(exc)) from exc
     except Exception as exc:
         logger.opt(exception=exc).error("读取代销发货权限失败：订单={}，账号={}", order_no, account_id)
-        raise DockDeliveryBlocked("代销对接码校验失败，请稍后重试") from exc
+        raise DockDeliveryBlocked(_public_dock_validation_error(exc)) from exc
 
 
 async def get_order_dock_delivery_error(
@@ -214,7 +220,7 @@ async def get_order_dock_delivery_error(
         return reason
     except Exception as exc:
         logger.opt(exception=exc).error("读取代销发货权限失败：订单={}，账号={}", order_no, account_id)
-        return "代销对接码校验失败，请稍后重试"
+        return _public_dock_validation_error(exc)
     return None
 
 
@@ -234,7 +240,7 @@ async def hold_order_dock_delivery(
                 raise DockDeliveryBlocked(str(exc)) from exc
             except Exception as exc:
                 logger.opt(exception=exc).error("读取代销发货权限失败：订单={}，账号={}", order_no, account_id)
-                raise DockDeliveryBlocked("代销对接码校验失败，请稍后重试") from exc
+                raise DockDeliveryBlocked(_public_dock_validation_error(exc)) from exc
             yield
     except DockDeliveryBlocked:
         raise

@@ -14,6 +14,8 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 DATABASE_UNAVAILABLE_MESSAGE = "服务暂时不可用，请稍后重试"
 DATABASE_OPERATION_ERROR_MESSAGE = "数据操作失败，请稍后重试"
+DATABASE_LOCK_WAIT_TIMEOUT_MESSAGE = "数据库锁等待超时，请稍后重试"
+DATABASE_DEADLOCK_MESSAGE = "数据库事务发生死锁，请稍后重试"
 
 _DATABASE_DETAIL = re.compile(
     r"\bsqlalchemy\.exc\.|\b(?:pymysql|asyncmy|aiomysql|MySQLdb|sqlite3|"
@@ -108,6 +110,12 @@ def get_public_database_error_message(exc: BaseException | str) -> str | None:
         driver_error = isinstance(error, BaseException) and any(
             cls.__module__.startswith(_DRIVER_MODULES) for cls in type(error).__mro__
         )
+        original_args = getattr(original, "args", ())
+        error_code = original_args[0] if original_args and isinstance(original_args[0], int) else None
+        if error_code == 1205 or re.search(r"\bLock wait timeout exceeded\b", text, re.IGNORECASE):
+            return DATABASE_LOCK_WAIT_TIMEOUT_MESSAGE
+        if error_code == 1213 or re.search(r"\bDeadlock found when trying to get lock\b", text, re.IGNORECASE):
+            return DATABASE_DEADLOCK_MESSAGE
         if isinstance(error, (SQLAlchemyTimeoutError, DisconnectionError)) or (
             isinstance(error, DBAPIError) and error.connection_invalidated
         ):
@@ -132,5 +140,6 @@ def get_public_database_error_message(exc: BaseException | str) -> str | None:
     return DATABASE_OPERATION_ERROR_MESSAGE if database_error else None
 
 
-__all__ = ["DATABASE_OPERATION_ERROR_MESSAGE", "DATABASE_UNAVAILABLE_MESSAGE",
+__all__ = ["DATABASE_DEADLOCK_MESSAGE", "DATABASE_LOCK_WAIT_TIMEOUT_MESSAGE",
+           "DATABASE_OPERATION_ERROR_MESSAGE", "DATABASE_UNAVAILABLE_MESSAGE",
            "get_public_database_error_message"]
