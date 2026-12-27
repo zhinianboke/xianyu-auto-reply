@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from common.core.config import get_settings
 from common.db.account_query_conditions import catalog_account_link
 from common.db.redis_client import distributed_lock
 from common.models.xy_account import XYAccount
@@ -358,10 +359,10 @@ class ItemService:
     ) -> dict[str, Any]:
         """抓取指定账号全部商品并入库（账号级加锁入口）。
 
-        通过 Redis 账号级互斥锁，保证同一账号同一时刻只有一个商品同步流程在
+        通过共享状态存储的账号级互斥锁，保证同一账号同一时刻只有一个商品同步流程在
         拉取 + 落库，避免「定时获取闲鱼商品任务」与「商品管理页手动触发同步」
         并发 upsert 同一商品。``fail_on_lock_error=False`` 时保持普通同步任务的
-        无锁兼容降级；自动续售确认链路传入 True，Redis 锁不可用时返回可见失败。
+        无锁兼容降级；自动续售确认链路传入 True，共享锁不可用时返回可见失败。
         """
         lock_name = f"item_sync:{account.account_id}"
         execution_started = False
@@ -408,7 +409,19 @@ class ItemService:
                     "page_size": page_size,
                     "saved_count": 0,
                 }
-            # Redis 不可用等异常时降级为无锁执行，靠唯一约束兜底防止重复入库
+            # 显式 Redis 模式保留既有的无锁兼容；SQLite 共享锁错误必须失败关闭。
+            if not get_settings().use_redis:
+                logger.exception("账号[{}]商品同步共享锁不可用，已停止执行", account.account_id)
+                return {
+                    "success": False,
+                    "lock_error": True,
+                    "message": "账号商品同步锁服务暂时不可用，请稍后重试",
+                    "items": [],
+                    "total_count": 0,
+                    "total_pages": 0,
+                    "page_size": page_size,
+                    "saved_count": 0,
+                }
             logger.warning(
                 f"账号[{account.account_id}]商品同步获取锁异常，降级无锁执行"
                 f"（依赖唯一约束兜底）: {exc}"

@@ -1,0 +1,35 @@
+# SQLite 模式：三个后端使用 docker-compose.yml 中相同的 sqlite-data 卷。
+# docker compose -f docker-compose.yml -f docker-compose.sqlite.yml up -d --build
+# 启用 Redis 时另载入 docker-compose.sqlite-redis.yml，并使用 --profile redis。
+services:
+  mysql:
+    profiles: [mysql]
+  redis:
+    profiles: [redis]
+  backend-web:
+    environment:
+      DB_TYPE: sqlite
+      REDIS_ENABLED: "false"
+    depends_on:
+      mysql:
+        required: false
+      redis:
+        required: false
+  websocket:
+    environment:
+      DB_TYPE: sqlite
+      REDIS_ENABLED: "false"
+    depends_on:
+      mysql:
+        required: false
+      redis:
+        required: false
+  scheduler:
+    environment:
+      DB_TYPE: sqlite
+      REDIS_ENABLED: "false"
+    depends_on:
+      mysql:
+        required: false
+      redis:
+        required: false

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from common.db.base_class import Base
@@ -14,6 +14,7 @@ class DefaultReply(Base):
     """默认回复设置表（支持账号级别和商品级别）"""
 
     __tablename__ = "xy_default_replies"
+    __table_args__ = (UniqueConstraint("account_id", "item_id", name="uk_account_item"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="回复ID")
     account_id: Mapped[str] = mapped_column(String(80), nullable=False, index=True, comment="账号标识")  # 对应 xy_accounts.account_id

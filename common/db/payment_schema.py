@@ -51,6 +51,22 @@ async def ensure_payment_order_dictionaries(conn) -> None:
     logger.info("付款订单查询字典自检完成，已有名称、排序及启用状态保持原样")
 
 
+async def ensure_self_unblock_dictionary(conn) -> None:
+    """仅补齐缺失的自助解封结果字典。"""
+    now = get_beijing_now_naive()
+    entries = {
+        UNBLOCK_ENABLED: "用户已解封",
+        UNBLOCK_ALREADY_ACTIVE: "用户已经启用",
+        UNBLOCK_NOT_FOUND: "未找到对应用户",
+        UNBLOCK_NOT_ALLOWED: "该账号不属于充值待启用状态",
+    }
+    for sort_order, (value, label) in enumerate(entries.items()):
+        await insert_defaults(conn, XYDataDictionary.__table__, {
+            "dict_type": SELF_UNBLOCK_RESULT_DICT, "dict_value": value, "dict_label": label,
+            "sort_order": sort_order, "enabled": True, "created_at": now, "updated_at": now,
+        }, ("dict_type", "dict_value"))
+
+
 async def _ensure_recharge_activation_pending(conn) -> None:
     """添加充值待启用标记；旧账户保持原状态，不推断它们被停用的原因。"""
     column = (await conn.execute(text(
@@ -121,20 +137,7 @@ async def ensure_payment_schema(conn) -> None:
         logger.info("自助解封查询凭证唯一索引已补齐")
     elif [tuple(row) for row in token_index] != [(0, "unblock_token_hash")]:
         raise RuntimeError("自助解封查询凭证唯一索引结构异常，请联系管理员")
-    now = get_beijing_now_naive()
-    for dict_type, entries in {
-        SELF_UNBLOCK_RESULT_DICT: {
-            UNBLOCK_ENABLED: "用户已解封",
-            UNBLOCK_ALREADY_ACTIVE: "用户已经启用",
-            UNBLOCK_NOT_FOUND: "未找到对应用户",
-            UNBLOCK_NOT_ALLOWED: "该账号不属于充值待启用状态",
-        },
-    }.items():
-        for sort_order, (value, label) in enumerate(entries.items()):
-            await insert_defaults(conn, XYDataDictionary.__table__, {
-                "dict_type": dict_type, "dict_value": value, "dict_label": label,
-                "sort_order": sort_order, "enabled": True, "created_at": now, "updated_at": now,
-            }, ("dict_type", "dict_value"))
+    await ensure_self_unblock_dictionary(conn)
 
     index_rows = (await conn.execute(text(
         "SELECT NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS "

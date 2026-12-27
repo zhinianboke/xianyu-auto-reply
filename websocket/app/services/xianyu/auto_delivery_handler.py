@@ -40,12 +40,15 @@ from app.services.xianyu.order_dock_delivery import (
     select_automatic_delivery_card,
 )
 from app.services.xianyu.yifan_api_handler import YifanApiHandler
+from common.core.config import get_settings
 from common.db.compat import db_manager
+from common.db.redis_client import release_delivery_lock, try_acquire_delivery_lock
 from common.db.session import async_session_maker
 from common.models.agent_order import AgentOrder
 from common.models.card import Card as CardModel
 from common.models.dock_record import DockRecord
 from common.models.system_setting import SystemSetting
+from common.models.xy_order import XYOrder
 from common.services.card_access import CardAccessError
 from common.services.card_api import CardApiBody, CardApiConfigurationError, CardApiError, parse_card_api_config, request_api_card_content
 from common.services.card_consumption_errors import CardConsumptionConfigurationError
@@ -1170,67 +1173,6 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
             # 订单ID已提取，将在自动发货时进行确认发货处理
             logger.info(f'[{msg_time}] 【{self.cookie_id}】提取到订单ID: {order_id}，将在自动发货时处理确认发货')
 
-            # 检查订单金额，金额为0时仅在实际发货入口刷新一次
-            if not await self._ensure_order_amount_before_delivery(
-                order_id=order_id,
-                item_id=item_id,
-                buyer_id=send_user_id,
-            ):
-                fail_reason = "订单金额为0，发货前刷新订单详情失败，请稍后重试"
-                logger.warning(
-                    f'[{msg_time}] 【{self.cookie_id}】❌ 订单 {order_id} {fail_reason}'
-                )
-                # 记录真实失败原因，避免将金额/API问题误报为账号掉线。
-                await self._update_delivery_fail_reason(order_id, fail_reason)
-                return
-
-            # 禁止发货统一拦截：调用 pre_delivery_check_and_close 完成"取设置→评价
-            # 检查→命中后发消息+写 fail_reason+按开关关闭订单"全部链路。
-            # 返回的 action 决定后续行为：
-            #   'allow'     → 正常发货（含 confirm + 卡券）
-            #   'block'     → 直接 return（不发卡券）
-            #   'card_only' → 跳过 confirm 接口，仅向买家发送卡券（订单已被关闭）
-            #
-            # 若外部已经预先调用过 pre_check（如小刀卡片场景需要在 freeshipping 之前
-            # 拿到 action 决策），则复用外部结果，避免重复执行造成副作用。
-            if pre_check_result is not None:
-                pre_check = pre_check_result
-                logger.info(
-                    f'[{msg_time}] 【{self.cookie_id}】使用外部传入的 pre_check 结果，'
-                    f'跳过内部重复检查: action={pre_check.get("action", "allow")}'
-                )
-            else:
-                pre_check = await self.pre_delivery_check_and_close(
-                    websocket=websocket,
-                    order_no=order_id,
-                    buyer_id=send_user_id,
-                    chat_id=chat_id,
-                    log_prefix=f'[{msg_time}] 【{self.cookie_id}】',
-                    item_id=item_id,
-                )
-            pre_check_action = pre_check.get('action', 'allow')
-            if pre_check_action == 'block':
-                return
-            # 两类只发卡券场景都跳过平台发货接口，但订单落库语义不同：
-            # 关闭后补卡券保留 closed；账号级只发卡券保留平台待发货状态并写防重复标记。
-            closed_order_card_only = (pre_check_action == 'card_only')
-            only_send_card_mode = self.is_only_send_card_enabled()
-            skip_shipping_confirm = closed_order_card_only or only_send_card_mode
-
-            # 同意后发货：开启且提货URL非空、且预检查允许发货时，
-            # 跳过确认发货/免拼/卡券，改为发送「通知信息+提货URL」提货消息。
-            # 仅在 pre_check_action == 'allow' 时生效；关单补卡券(card_only)维持原财务保护流程。
-            agree_deliver_cfg = self.get_agree_deliver_config()
-            agree_deliver_mode = (
-                bool(agree_deliver_cfg.get('enabled'))
-                and bool((agree_deliver_cfg.get('pickup_url') or '').strip())
-                and pre_check_action == 'allow'
-            )
-
-            # 将 buyer_fish_nick 保存为局部变量，避免并发场景下
-            # self._current_buyer_fish_nick 被其他协程重置导致写入数据库时为空
-            local_buyer_fish_nick = pre_check.get('buyer_fish_nick') or self._current_buyer_fish_nick
-
             # 使用订单ID作为锁的键
             lock_key = order_id
 
@@ -1244,26 +1186,31 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                 logger.info(f'[{msg_time}] 【{self.cookie_id}】订单 {order_id} 在冷却期内，跳过发货')
                 return
 
-            # 使用Redis分布式锁（跨进程并发控制，Redis失败时降级为仅本地锁）
-            from common.db.redis_client import try_acquire_delivery_lock
+            # 非 Redis 模式必须持有跨进程订单锁。
             
             lock_result = None
-            redis_lock_acquired = False
+            distributed_lock_acquired = False
             local_order_lock = None
             local_lock_acquired = False
             try:
                 lock_result = await try_acquire_delivery_lock(order_id, expire=120, holder_info=self.cookie_id, wait_timeout=5)
                 if lock_result.success:
-                    redis_lock_acquired = True
-                    logger.info(f'[{msg_time}] 【{self.cookie_id}】获取Redis分布式锁成功: {order_id}')
+                    distributed_lock_acquired = True
+                    logger.info(f'[{msg_time}] 【{self.cookie_id}】获取分布式锁成功: {order_id}')
                 elif lock_result.is_locked_by_other:
                     # 锁被其他进程持有，直接返回，不执行发货
-                    logger.warning(f'[{msg_time}] 【{self.cookie_id}】❌ Redis分布式锁被其他进程持有，跳过发货: {order_id}')
+                    logger.warning(f'[{msg_time}] 【{self.cookie_id}】分布式锁被其他进程持有，跳过发货: {order_id}')
+                    return
+                elif not get_settings().use_redis:
+                    logger.error(f'[{msg_time}] 【{self.cookie_id}】分布式锁不可用，已停止发货: {order_id}')
                     return
                 elif lock_result.has_error:
                     # Redis连接异常，降级为本地锁控制
                     logger.warning(f'[{msg_time}] 【{self.cookie_id}】Redis连接异常，降级为本地锁控制: {order_id}')
             except Exception as e:
+                if not get_settings().use_redis:
+                    logger.opt(exception=e).error("自动发货订单锁异常，已停止: account={} order={}", self.cookie_id, order_id)
+                    return
                 logger.warning(f'[{msg_time}] 【{self.cookie_id}】Redis分布式锁异常，降级为本地锁控制: {order_id}, error={e}')
             
             try:
@@ -1280,9 +1227,25 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
 
                 # 获取锁后检查数据库订单状态，如果已发货则跳过
                 if order_id:
+                    sqlite_database = get_settings().db_type == "sqlite"
                     try:
-                        from common.db.compat import db_manager
-                        existing_order = db_manager.get_order_by_id(order_id)
+                        if sqlite_database:
+                            # 兼容层会把查询故障当作无记录返回，SQLite 必须保留异常。
+                            async with async_session_maker() as session:
+                                result = await session.execute(
+                                    select(
+                                        XYOrder.status, XYOrder.card_only_delivered,
+                                        XYOrder.metadata_json.label("metadata_json"),
+                                    ).where(
+                                        XYOrder.account_id == self.cookie_id,
+                                        XYOrder.order_no == order_id,
+                                    )
+                                )
+                                row = result.mappings().one_or_none()
+                                existing_order = dict(row) if row is not None else None
+                        else:
+                            from common.db.compat import db_manager
+                            existing_order = db_manager.get_order_by_id(order_id)
                         if existing_order and has_incomplete_delivery(existing_order):
                             logger.warning("订单发货或结算未完成，禁止重复耗卡: order_id={}", order_id)
                             return
@@ -1293,6 +1256,11 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                             logger.info(f'[{msg_time}] 【{self.cookie_id}】获取锁后检查发现订单 {order_id} 已处理，跳过重复发货')
                             return
                     except Exception as e:
+                        if sqlite_database:
+                            logger.opt(exception=e).error(
+                                "自动发货查询订单状态失败，已停止: account={} order={}", self.cookie_id, order_id,
+                            )
+                            return
                         logger.warning(f'[{msg_time}] 【{self.cookie_id}】获取锁后检查订单状态异常: {self._safe_str(e)}')
 
                 # 第三重检查：获取锁后再次检查延迟锁状态（双重检查，防止在等待锁期间状态发生变化）
@@ -1304,6 +1272,67 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
                 if not self.can_auto_delivery(order_id):
                     logger.info(f'[{msg_time}] 【{self.cookie_id}】订单 {order_id} 在获取锁后检查发现仍在冷却期，跳过发货')
                     return
+
+                # 检查订单金额，金额为0时仅在实际发货入口刷新一次
+                if not await self._ensure_order_amount_before_delivery(
+                    order_id=order_id,
+                    item_id=item_id,
+                    buyer_id=send_user_id,
+                ):
+                    fail_reason = "订单金额为0，发货前刷新订单详情失败，请稍后重试"
+                    logger.warning(
+                        f'[{msg_time}] 【{self.cookie_id}】❌ 订单 {order_id} {fail_reason}'
+                    )
+                    # 记录真实失败原因，避免将金额/API问题误报为账号掉线。
+                    await self._update_delivery_fail_reason(order_id, fail_reason)
+                    return
+
+                # 禁止发货统一拦截：调用 pre_delivery_check_and_close 完成"取设置→评价
+                # 检查→命中后发消息+写 fail_reason+按开关关闭订单"全部链路。
+                # 返回的 action 决定后续行为：
+                #   'allow'     → 正常发货（含 confirm + 卡券）
+                #   'block'     → 直接 return（不发卡券）
+                #   'card_only' → 跳过 confirm 接口，仅向买家发送卡券（订单已被关闭）
+                #
+                # 若外部已经预先调用过 pre_check（如小刀卡片场景需要在 freeshipping 之前
+                # 拿到 action 决策），则复用外部结果，避免重复执行造成副作用。
+                if pre_check_result is not None:
+                    pre_check = pre_check_result
+                    logger.info(
+                        f'[{msg_time}] 【{self.cookie_id}】使用外部传入的 pre_check 结果，'
+                        f'跳过内部重复检查: action={pre_check.get("action", "allow")}'
+                    )
+                else:
+                    pre_check = await self.pre_delivery_check_and_close(
+                        websocket=websocket,
+                        order_no=order_id,
+                        buyer_id=send_user_id,
+                        chat_id=chat_id,
+                        log_prefix=f'[{msg_time}] 【{self.cookie_id}】',
+                        item_id=item_id,
+                    )
+                pre_check_action = pre_check.get('action', 'allow')
+                if pre_check_action == 'block':
+                    return
+                # 两类只发卡券场景都跳过平台发货接口，但订单落库语义不同：
+                # 关闭后补卡券保留 closed；账号级只发卡券保留平台待发货状态并写防重复标记。
+                closed_order_card_only = (pre_check_action == 'card_only')
+                only_send_card_mode = self.is_only_send_card_enabled()
+                skip_shipping_confirm = closed_order_card_only or only_send_card_mode
+
+                # 同意后发货：开启且提货URL非空、且预检查允许发货时，
+                # 跳过确认发货/免拼/卡券，改为发送「通知信息+提货URL」提货消息。
+                # 仅在 pre_check_action == 'allow' 时生效；关单补卡券(card_only)维持原财务保护流程。
+                agree_deliver_cfg = self.get_agree_deliver_config()
+                agree_deliver_mode = (
+                    bool(agree_deliver_cfg.get('enabled'))
+                    and bool((agree_deliver_cfg.get('pickup_url') or '').strip())
+                    and pre_check_action == 'allow'
+                )
+
+                # 将 buyer_fish_nick 保存为局部变量，避免并发场景下
+                # self._current_buyer_fish_nick 被其他协程重置导致写入数据库时为空
+                local_buyer_fish_nick = pre_check.get('buyer_fish_nick') or self._current_buyer_fish_nick
 
                 # 构造用户URL
                 user_url = f'https://www.goofish.com/personal?userId={send_user_id}'
@@ -2247,17 +2276,16 @@ class AutoDeliveryHandler(DeliveryPrecheckMixin):
             finally:
                 if local_lock_acquired and local_order_lock and local_order_lock.locked():
                     local_order_lock.release()
-                # 处理完成后主动释放Redis分布式锁
-                if redis_lock_acquired and lock_result:
+                # 处理完成后主动释放分布式锁。
+                if distributed_lock_acquired and lock_result:
                     try:
-                        from common.db.redis_client import release_delivery_lock
                         released = await release_delivery_lock(lock_result)
                         if released:
-                            logger.info(f'[{msg_time}] 【{self.cookie_id}】Redis分布式锁已释放: {order_id}')
+                            logger.info(f'[{msg_time}] 【{self.cookie_id}】分布式锁已释放: {order_id}')
                         else:
-                            logger.warning(f'[{msg_time}] 【{self.cookie_id}】Redis分布式锁释放失败: {order_id}')
+                            logger.warning(f'[{msg_time}] 【{self.cookie_id}】分布式锁释放失败: {order_id}')
                     except Exception as e:
-                        logger.warning(f'[{msg_time}] 【{self.cookie_id}】Redis分布式锁释放异常: {order_id}, error={e}')
+                        logger.warning(f'[{msg_time}] 【{self.cookie_id}】分布式锁释放异常: {order_id}, error={e}')
 
         except Exception as e:
             # 记录完整堆栈，便于定位真实报错位置

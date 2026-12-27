@@ -694,21 +694,70 @@ prepare_docker_environment() {
 prepare_docker_environment </dev/null
 
 export COMPOSE_PROJECT_NAME=xianyu-auto-reply
-# 数组保留路径中的空格；日志中的命令使用 Shell 转义，方便直接复制执行。
-read -r -a COMPOSE_COMMAND <<< "$DC"
-COMPOSE_COMMAND+=(-f "$COMPOSE_FILE" --env-file "$ENV_FILE")
-printf -v DC_CMD '%q ' "${COMPOSE_COMMAND[@]}"
-DC_CMD=${DC_CMD% }
 
 echo -e "${CYAN}[信息] Docker: $(docker --version)${NC}"
 echo -e "${CYAN}[信息] Compose: $DC${NC}"
 echo -e "${CYAN}[信息] 项目目录: $WORK_DIR${NC}"
 echo ""
 
+# Shell 环境变量优先；只读取指定配置，不执行 .env。
+read_env_setting() {
+    [ -f "$ENV_FILE" ] || return 0
+    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*(.*)$/\2/p" "$ENV_FILE" |
+        tail -n 1 |
+        sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^['\"](.*)['\"]$/\1/"
+}
+
+resolve_storage_settings() {
+    local redis_setting
+    DB_TYPE=${DB_TYPE-$(read_env_setting DB_TYPE)}
+    DB_TYPE=$(printf '%s' "$DB_TYPE" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    DB_TYPE=${DB_TYPE:-mysql}
+    case "$DB_TYPE" in
+        mysql|sqlite) ;;
+        *)
+            printf '[错误] DB_TYPE 只支持 mysql 或 sqlite，当前值：%s\n' "$DB_TYPE" >&2
+            exit 1
+            ;;
+    esac
+
+    redis_setting=${REDIS_ENABLED-$(read_env_setting REDIS_ENABLED)}
+    redis_setting=$(printf '%s' "$redis_setting" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    case "$redis_setting" in
+        '') if [ "$DB_TYPE" = mysql ]; then REDIS_ENABLED=true; else REDIS_ENABLED=false; fi ;;
+        true|t|yes|y|on|1) REDIS_ENABLED=true ;;
+        false|f|no|n|off|0) REDIS_ENABLED=false ;;
+        *)
+            printf '[错误] REDIS_ENABLED 只支持布尔值，留空时随数据库类型。\n' >&2
+            exit 1
+            ;;
+    esac
+    if [ "$DB_TYPE" = mysql ] && [ "$REDIS_ENABLED" = false ]; then
+        printf '[错误] MySQL 模式要求启用 Redis。\n' >&2
+        exit 1
+    fi
+    if [ "$REDIS_ENABLED" = true ]; then
+        redis_username=$(printf '%s' "${REDIS_USERNAME-$(read_env_setting REDIS_USERNAME)}" |
+            sed -E "s/^[[:space:]]+//; s/[[:space:]]+$//; s/^['\"](.*)['\"]$/\1/")
+        case "$redis_username" in
+            ''|default) ;;
+            *)
+                printf '[ERROR] Built-in Redis supports only the default ACL user; set REDIS_USERNAME empty or default. Use remote Redis deployment for other ACL users.\n' >&2
+                exit 1
+                ;;
+        esac;
+    fi
+    export DB_TYPE REDIS_ENABLED
+}
+
 # ========== 生成 .env 配置文件 ==========
 if [ ! -f "$ENV_FILE" ]; then
     echo -e "${YELLOW}[提示] 首次部署，生成默认配置文件 .env${NC}"
-    cat > "$ENV_FILE" << 'ENVEOF'
+    local_redis_setting=${REDIS_ENABLED-}
+    resolve_storage_settings
+    printf '# 数据库类型：默认 mysql；可选 sqlite\nDB_TYPE=%s\n' "$DB_TYPE" > "$ENV_FILE"
+    printf '# Redis 留空随数据库类型；显式设置 true 或 false。\nREDIS_ENABLED=%s\n\n' "${local_redis_setting:+$REDIS_ENABLED}" >> "$ENV_FILE"
+    cat >> "$ENV_FILE" << 'ENVEOF'
 # ==========================================
 # 闲鱼自动回复系统 - 环境变量配置
 # ==========================================
@@ -734,6 +783,7 @@ DB_POOL_USE_LIFO=true
 DB_CONNECT_TIMEOUT=10
 
 # Redis缓存配置（Docker内置）
+REDIS_USERNAME=
 REDIS_PASSWORD=xianyu@2026
 REDIS_DB=0
 REDIS_POOL_SIZE=800
@@ -831,6 +881,12 @@ ENVEOF
 fi
 
 # 仅补齐缺失配置，保留已有值；可信地址引用实际前端 IP，不扩大为整个容器网段。
+if ! grep -qE '^[[:space:]]*(export[[:space:]]+)?DB_TYPE[[:space:]]*=' "$ENV_FILE"; then
+    printf '\nDB_TYPE=%s\n' "${DB_TYPE:-mysql}" >> "$ENV_FILE"
+fi
+if [ "${REDIS_ENABLED+x}" = x ] && ! grep -qE '^[[:space:]]*(export[[:space:]]+)?REDIS_ENABLED[[:space:]]*=' "$ENV_FILE"; then
+    printf 'REDIS_ENABLED=%s\n' "$REDIS_ENABLED" >> "$ENV_FILE"
+fi
 for proxy_setting in 'FRONTEND_BIND_ADDRESS=0.0.0.0' 'XIANYU_NETWORK_SUBNET=172.30.56.0/24' 'FRONTEND_IPV4_ADDRESS=172.30.56.10' 'TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128,${FRONTEND_IPV4_ADDRESS}/32'; do
     proxy_key=${proxy_setting%%=*}
     if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?${proxy_key}[[:space:]]*=" "$ENV_FILE"; then
@@ -840,7 +896,52 @@ done
 
 # ========== 生成 docker-compose.deploy.yml（远程镜像版） ==========
 echo "[信息] 生成 docker-compose.deploy.yml（远程镜像版）..."
-cat > "$COMPOSE_FILE" << 'COMPOSEEOF'
+# 单文件脚本分发：禁用的基础设施及其应用依赖不写入 Compose。
+write_compose_for_storage() {
+    awk -v mysql="$DB_TYPE" -v redis="$REDIS_ENABLED" '
+        /^  [a-zA-Z0-9_-]+:$/ {
+            omit_service = ($0 == "  mysql:" && mysql != "mysql") ||
+                           ($0 == "  redis:" && redis != "true")
+            in_dependency = 0
+            skip_dependency = 0
+        }
+        omit_service { next }
+        /^      - DB_TYPE=/ { print "      - DB_TYPE=" mysql; next }
+        /^      - REDIS_ENABLED=/ { print "      - REDIS_ENABLED=" redis; next }
+        /^    depends_on:$/ {
+            in_dependency = 1
+            skip_dependency = 0
+            dependency_header = $0
+            has_dependency = 0
+            next
+        }
+        in_dependency && /^      [a-zA-Z0-9_-]+:$/ {
+            skip_dependency = (($0 == "      mysql:" && mysql != "mysql") ||
+                               ($0 == "      redis:" && redis != "true"))
+            if (!skip_dependency) {
+                if (!has_dependency) print dependency_header
+                print
+                has_dependency = 1
+            }
+            next
+        }
+        in_dependency && /^        / { if (!skip_dependency) print; next }
+        in_dependency && !/^      / {
+            in_dependency = 0
+            skip_dependency = 0
+            dependency_header = ""
+            has_dependency = 0
+        }
+        { print }
+    '
+}
+
+resolve_storage_settings
+read -r -a COMPOSE_COMMAND <<< "$DC"
+COMPOSE_COMMAND+=(--project-name "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" --env-file "$ENV_FILE")
+printf -v DC_CMD '%q ' "${COMPOSE_COMMAND[@]}"
+DC_CMD=${DC_CMD% }
+write_compose_for_storage > "$COMPOSE_FILE" << 'COMPOSEEOF'
 # Docker Compose 配置文件 - 远程镜像部署版
 # 闲鱼自动回复系统 - 从镜像仓库拉取预构建镜像
 # 由 deploy.sh 自动生成，请勿手动修改
@@ -883,20 +984,28 @@ services:
     image: ${REDIS_IMAGE:-registry.cn-shanghai.aliyuncs.com/zhinian-software/xianyu-redis:7-alpine}
     container_name: xianyu-redis
     restart: unless-stopped
-    command: >
-      redis-server
-      --requirepass ${REDIS_PASSWORD:-xianyu@2026}
-      --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
-      --appendonly yes
+    command:
+      - sh
+      - -ec
+      - >-
+        case "$${REDIS_USERNAME}" in
+          ''|default) ;;
+          *) echo 'Built-in Redis supports only the default ACL user' >&2; exit 64 ;;
+        esac
+        exec redis-server --requirepass "$${REDIS_PASSWORD}" --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes
     environment:
       - TZ=Asia/Shanghai
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
+      - REDISCLI_AUTH=${REDIS_PASSWORD:-xianyu@2026}
     volumes:
       - ./xianyu_auto_reply/redis/data:/data
     networks:
       - xianyu-network
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-xianyu@2026}", "ping"]
+      test:
+        - CMD-SHELL
+        - test "$$(redis-cli ping)" = PONG
       interval: 10s
       timeout: 5s
       retries: 5
@@ -911,6 +1020,9 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
+      - DB_TYPE=mysql
+      - REDIS_ENABLED=true
+      - SQLITE_PATH=/app/data/xianyu.db
       - MYSQL_HOST=mysql
       - MYSQL_PORT=3306
       - MYSQL_USER=${MYSQL_USER:-xianyu}
@@ -925,6 +1037,7 @@ services:
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -985,6 +1098,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/backend_web:/app/backend-web/logs
+      - ./xianyu_auto_reply/sqlite:/app/data
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/backups:/app/backups
     networks:
@@ -1008,6 +1122,9 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
+      - DB_TYPE=mysql
+      - REDIS_ENABLED=true
+      - SQLITE_PATH=/app/data/xianyu.db
       - MYSQL_HOST=mysql
       - MYSQL_PORT=3306
       - MYSQL_USER=${MYSQL_USER:-xianyu}
@@ -1022,6 +1139,7 @@ services:
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -1055,6 +1173,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/websocket:/app/websocket/logs
+      - ./xianyu_auto_reply/sqlite:/app/data
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/browser_data:/app/browser_data
     networks:
@@ -1080,6 +1199,9 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
+      - DB_TYPE=mysql
+      - REDIS_ENABLED=true
+      - SQLITE_PATH=/app/data/xianyu.db
       - MYSQL_HOST=mysql
       - MYSQL_PORT=3306
       - MYSQL_USER=${MYSQL_USER:-xianyu}
@@ -1094,6 +1216,7 @@ services:
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -1123,6 +1246,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/scheduler:/app/scheduler/logs
+      - ./xianyu_auto_reply/sqlite:/app/data
       - ./xianyu_auto_reply/static:/app/static:ro
       - ./xianyu_auto_reply/backups:/app/backups
     networks:
@@ -1223,6 +1347,7 @@ fi
 mkdir -p \
     "$WORK_DIR/xianyu_auto_reply/mysql/data" \
     "$WORK_DIR/xianyu_auto_reply/redis/data" \
+    "$WORK_DIR/xianyu_auto_reply/sqlite" \
     "$WORK_DIR/xianyu_auto_reply/logs/backend_web" \
     "$WORK_DIR/xianyu_auto_reply/logs/websocket" \
     "$WORK_DIR/xianyu_auto_reply/logs/scheduler" \
@@ -1237,7 +1362,7 @@ echo -e "${GREEN}✓ 镜像拉取完成${NC}"
 
 echo ""
 echo -e "${YELLOW}步骤 2/3: 停止旧容器（仅本项目）...${NC}"
-"${COMPOSE_COMMAND[@]}" down || install_error '停止本项目旧容器失败，请检查 Docker 状态后重试'
+"${COMPOSE_COMMAND[@]}" down --remove-orphans || install_error '停止本项目旧容器失败，请检查 Docker 状态后重试'
 echo -e "${GREEN}✓ 旧容器已清理${NC}"
 
 echo ""

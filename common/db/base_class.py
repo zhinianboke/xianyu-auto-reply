@@ -9,12 +9,26 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, func
+from sqlalchemy import BigInteger, DateTime, func
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.sql.functions import now
 
 
 class Base(DeclarativeBase):
     """Base declarative class."""
+
+
+@compiles(BigInteger, "sqlite")
+def _compile_sqlite_big_integer(element, compiler, **kwargs) -> str:
+    """SQLite INTEGER 是 64 位，且只有声明为 INTEGER 的主键可由 rowid 自增。"""
+    return "INTEGER"
+
+
+@compiles(now, "sqlite")
+def _compile_sqlite_now(element, compiler, **kwargs) -> str:
+    """数据库默认值与 ORM 更新时间均写入带六位小数的北京时间。"""
+    return "(strftime('%Y-%m-%d %H:%M:%f', 'now', '+8 hours') || '000')"
 
 
 class TimestampMixin:

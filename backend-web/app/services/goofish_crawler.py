@@ -12,9 +12,9 @@ from typing import Any, Dict, Optional
 
 from loguru import logger
 from sqlalchemy import func, select
-from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.db.idempotent_insert import conflict_upsert
 from app.services.service_status_service import health_url, probe_health
 from app.services.websocket_client import websocket_client
 from common.db.session import async_session_maker
@@ -318,20 +318,25 @@ class GoofishCrawlManager:
         if not values:
             return 0
         
-        stmt = mysql_insert(GoofishCrawlItem).values(values)
-        stmt = stmt.on_duplicate_key_update(
-            title=stmt.inserted.title,
-            price=stmt.inserted.price,
-            area=stmt.inserted.area,
-            seller_name=stmt.inserted.seller_name,
-            item_url=stmt.inserted.item_url,
-            main_image=stmt.inserted.main_image,
-            publish_time=stmt.inserted.publish_time,
-            want_count=stmt.inserted.want_count,
-            view_count=func.coalesce(stmt.inserted.view_count, GoofishCrawlItem.view_count),
-            description=func.coalesce(stmt.inserted.description, GoofishCrawlItem.description),
-            detail_error=stmt.inserted.detail_error,
-            fetched_at=stmt.inserted.fetched_at,
+        stmt = conflict_upsert(
+            session.get_bind().dialect.name,
+            GoofishCrawlItem.__table__,
+            values,
+            ("job_id", "item_id"),
+            lambda incoming: {
+                "title": incoming.title,
+                "price": incoming.price,
+                "area": incoming.area,
+                "seller_name": incoming.seller_name,
+                "item_url": incoming.item_url,
+                "main_image": incoming.main_image,
+                "publish_time": incoming.publish_time,
+                "want_count": incoming.want_count,
+                "view_count": func.coalesce(incoming.view_count, GoofishCrawlItem.view_count),
+                "description": func.coalesce(incoming.description, GoofishCrawlItem.description),
+                "detail_error": incoming.detail_error,
+                "fetched_at": incoming.fetched_at,
+            },
         )
         await session.execute(stmt)
         return len(values)

@@ -10,10 +10,11 @@ import json
 from typing import Any, Dict, Optional
 
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import select
 
 from app.services.websocket_client import websocket_client
 from common.db.session import async_session_maker
+from common.models.token_cache import TokenCache
 from common.services.captcha.token_response import is_token_expired_response
 from common.services.im_token_api import extract_im_access_token, request_configured_im_token
 from common.services.token_renewal_cache_service import mark_token_cache_expired, upsert_token_cache
@@ -62,13 +63,9 @@ class ImTokenMixin:
         try:
             async with async_session_maker() as session:
                 result = await session.execute(
-                    text("""
-                        SELECT token, device_id, expire_at
-                        FROM xy_token_cache
-                        WHERE user_id = :user_id
-                        LIMIT 1
-                    """),
-                    {"user_id": self._cache_user_id},
+                    select(TokenCache.token, TokenCache.device_id, TokenCache.expire_at)
+                    .where(TokenCache.user_id == self._cache_user_id)
+                    .limit(1),
                 )
                 row = result.fetchone()
                 self._last_token_cache_lookup_succeeded = True
@@ -103,7 +100,7 @@ class ImTokenMixin:
     async def _set_cached_token(self, token_val: str, device_id_val: str):
         """将token和device_id缓存到数据库
 
-        使用 INSERT ... ON DUPLICATE KEY UPDATE 实现插入或更新
+        使用公共缓存服务按唯一用户标识原子插入或更新。
         基础过期时间由环境变量 TOKEN_CACHE_TTL_MIN_HOURS / TOKEN_CACHE_TTL_MAX_HOURS 控制，
         再追加 1~5 小时的秒级随机偏移；未配置时最终 TTL 为 6~15 小时
 

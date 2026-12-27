@@ -8,6 +8,27 @@
 """
 import socket
 
+from sqlalchemy.exc import SQLAlchemyError
+
+from common.core.config import BaseConfig
+from common.db.engines import create_database_sync_engine
+
+
+def check_sqlite_connection(config: BaseConfig) -> dict:
+    """验证启动器选择的 SQLite 数据库可打开，复用各服务的路径与连接设置。"""
+    try:
+        engine = create_database_sync_engine(config)
+        try:
+            with engine.connect() as connection:
+                connection.exec_driver_sql("SELECT 1").scalar_one()
+        finally:
+            engine.dispose()
+        return {"success": True, "message": "SQLite 连接成功"}
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"success": False, "message": f"SQLite 路径不可用：{exc}"}
+    except SQLAlchemyError:
+        return {"success": False, "message": "SQLite 无法打开，请检查路径和写入权限"}
+
 
 def check_mysql_connection(host: str, port: int, user: str, password: str, database: str) -> dict:
     """
@@ -56,7 +77,9 @@ def check_mysql_connection(host: str, port: int, user: str, password: str, datab
         return {"success": False, "message": f"MySQL连接失败: {e}"}
 
 
-def check_redis_connection(host: str, port: int, password: str, db: int) -> dict:
+def check_redis_connection(
+    host: str, port: int, password: str, db: int, username: str = "",
+) -> dict:
     """
     检查Redis连接
     
@@ -87,6 +110,7 @@ def check_redis_connection(host: str, port: int, password: str, db: int) -> dict
         r = redis.Redis(
             host=host,
             port=port,
+            username=username or None,
             password=password if password else None,
             db=db,
             socket_connect_timeout=10,

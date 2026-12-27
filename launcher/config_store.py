@@ -21,6 +21,21 @@ _CONFIG_FILE = "connection.dat"
 _GEETEST_ENV_LINE = re.compile(r"^\s*(?:export[ \t]+)?['\"]?GEETEST_", re.IGNORECASE)
 
 
+def _parse_bool(value: object, default: bool) -> bool:
+    """将 JSON 布尔值或常见文本布尔值解析为布尔值。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "off", ""}:
+            return False
+    if isinstance(value, int) and value in {0, 1}:
+        return bool(value)
+    return default
+
+
 def preserve_geetest_env(env_path: Path, generated_content: str) -> str:
     """在重新生成 .env 时保留极验配置及其依赖的自定义变量。"""
     try:
@@ -101,6 +116,12 @@ def save_connection_config(config: dict) -> bool:
     """
     try:
         save_data = {
+            "db_type": str(config.get("db_type", "mysql")).strip().lower(),
+            "sqlite_path": str(config.get("sqlite_path") or "data/xianyu.db"),
+            "redis_enabled": _parse_bool(
+                config.get("redis_enabled"),
+                str(config.get("db_type", "mysql")).strip().lower() == "mysql",
+            ),
             "mysql_host": config.get("mysql_host", ""),
             "mysql_port": str(config.get("mysql_port", "3306")),
             "mysql_user": config.get("mysql_user", ""),
@@ -108,6 +129,7 @@ def save_connection_config(config: dict) -> bool:
             "mysql_database": config.get("mysql_database", ""),
             "redis_host": config.get("redis_host", ""),
             "redis_port": str(config.get("redis_port", "6379")),
+            "redis_username": config.get("redis_username", ""),
             "redis_password": _simple_encode(config.get("redis_password", "")),
             "redis_db": str(config.get("redis_db", "0")),
         }
@@ -132,6 +154,12 @@ def load_connection_config() -> dict | None:
     try:
         data = json.loads(config_path.read_text(encoding="utf-8"))
         return {
+            "db_type": str(data.get("db_type", "mysql")).strip().lower(),
+            "sqlite_path": str(data.get("sqlite_path") or "data/xianyu.db"),
+            "redis_enabled": _parse_bool(
+                data.get("redis_enabled"),
+                str(data.get("db_type", "mysql")).strip().lower() == "mysql",
+            ),
             "mysql_host": data.get("mysql_host", ""),
             "mysql_port": data.get("mysql_port", "3306"),
             "mysql_user": data.get("mysql_user", ""),
@@ -139,6 +167,7 @@ def load_connection_config() -> dict | None:
             "mysql_database": data.get("mysql_database", ""),
             "redis_host": data.get("redis_host", ""),
             "redis_port": data.get("redis_port", "6379"),
+            "redis_username": data.get("redis_username", ""),
             "redis_password": _simple_decode(data.get("redis_password", "")),
             "redis_db": data.get("redis_db", "0"),
         }

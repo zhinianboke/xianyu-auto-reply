@@ -26,7 +26,7 @@ from loguru import logger
 
 from app.core.config import get_settings
 from app.core.http_client import close_http_client
-from common.db.redis_client import close_redis_client, initialize_redis_client
+from common.db.coordination import close_state_backend, initialize_state_backend
 from common.db.session import async_engine
 from common.utils.logging_utils import setup_logging
 from common.utils.network_utils import resolve_listen_host
@@ -40,7 +40,7 @@ settings = get_settings()
 
 # 配置日志（控制台 + 文件 + 第三方库拦截）
 setup_logging(
-    log_file=Path(__file__).parent / "logs" / "scheduler.log",
+    log_file=(settings.log_directory or Path(__file__).parent / "logs") / "scheduler.log",
     log_level=settings.log_level,
     third_party_loggers=["uvicorn", "uvicorn.error", "uvicorn.access", "fastapi", "apscheduler"],
 )
@@ -64,7 +64,7 @@ async def check_database_connection():
     except Exception as e:
         logger.error(f"数据库连接失败: {str(e)}")
         logger.error("请检查数据库配置和网络连接")
-        logger.error(f"数据库地址: {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}")
+        logger.error(f"数据库: {settings.database_description}")
         return False
 
 
@@ -73,18 +73,18 @@ async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     logger.info(f"{settings.project_name} 启动中...")
     logger.info(f"服务端口: {settings.service_port}")
-    logger.info(f"数据库: {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}")
+    logger.info(f"数据库: {settings.database_description}")
     
     # 检查数据库连接
     if not await check_database_connection():
         logger.error("数据库连接失败，服务退出")
         sys.exit(1)
 
-    # 初始化 Redis 健康连接池；失败时按指数退避重试，最终失败则停止启动。
+    # 检查配置指定的共享状态存储，失败则停止启动。
     try:
-        await initialize_redis_client()
+        await initialize_state_backend()
     except Exception:
-        logger.exception("Redis连接初始化失败，服务退出")
+        logger.exception("共享状态存储初始化失败，服务退出")
         raise
 
     # 只读取 backend 已准备好的服务间 API 令牌，scheduler 不负责完整数据库初始化。
@@ -131,7 +131,7 @@ async def _close_scheduler(scheduler, log_retention_sync_task) -> None:
         errors.append(exc)
         logger.opt(exception=exc).error('日志配置同步任务关闭失败')
     for operation, close in (('HTTP客户端', close_http_client), ('goofish连接池', close_goofish_connector),
-                             ('Redis连接池', close_redis_client), ('数据库引擎', async_engine.dispose)):
+                             ('共享状态存储', close_state_backend), ('数据库引擎', async_engine.dispose)):
         try:
             await close()
         except Exception as exc:

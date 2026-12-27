@@ -1,4 +1,4 @@
-"""认证限流：使用全局 Redis 池，对注册、验证码发送和登录失败原子计数。"""
+"""认证限流：按配置使用 Redis 或共享 SQLite 状态库原子计数。"""
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +6,9 @@ import json
 import uuid
 from dataclasses import dataclass
 
+from common.core.config import get_settings
 from common.db.redis_client import get_redis_client
+from common.db.sqlite_rate_limits import sqlite_finish_login_attempt, sqlite_reserve_login_attempt
 from common.services.redis_rate_limit_service import check_sliding_window_limit
 
 REGISTRATION_WINDOW_SECONDS = 24 * 60 * 60
@@ -82,7 +84,7 @@ class AuthRateLimitRejected(ValueError):
 
 @dataclass(frozen=True)
 class LoginAttempt:
-    """一次登录占位的哈希键与唯一标识，不在 Redis 键中存储原始身份。"""
+    """一次登录占位的哈希键与唯一标识，不存储原始身份。"""
 
     keys: tuple[str, ...]
     request_id: str
@@ -97,7 +99,7 @@ class LoginSuccessSnapshot:
 
 
 def _identity_key(namespace: str, identity: str) -> str:
-    """构造认证计数键；参数为命名空间和身份，返回 SHA256 哈希后的 Redis 键。"""
+    """构造认证计数键；参数为命名空间和身份，返回 SHA256 哈希后的键。"""
     digest = hashlib.sha256(
         identity.strip().casefold().encode('utf-8', errors='surrogatepass')
     ).hexdigest()
@@ -115,11 +117,17 @@ def _login_identity_keys(account: str | None, email: str | None = None) -> list[
 
 async def _reserve_login_attempt(attempt: LoginAttempt) -> LoginAttempt:
     """整组原子检查并占用缺失键；重试与身份扩展保留已占用成员的原始时间。"""
-    client = await get_redis_client()
-    blocked = int(await client.eval(
-        LOGIN_BEGIN_SCRIPT, len(attempt.keys), *attempt.keys, attempt.request_id,
-        LOGIN_WINDOW_SECONDS * 1000, LOGIN_IP_MAX_FAILURES, LOGIN_IDENTITY_MAX_FAILURES,
-    ))
+    if get_settings().use_redis:
+        client = await get_redis_client()
+        blocked = int(await client.eval(
+            LOGIN_BEGIN_SCRIPT, len(attempt.keys), *attempt.keys, attempt.request_id,
+            LOGIN_WINDOW_SECONDS * 1000, LOGIN_IP_MAX_FAILURES, LOGIN_IDENTITY_MAX_FAILURES,
+        ))
+    else:
+        blocked = await sqlite_reserve_login_attempt(
+            attempt.keys, attempt.request_id, LOGIN_WINDOW_SECONDS * 1000,
+            LOGIN_IP_MAX_FAILURES, LOGIN_IDENTITY_MAX_FAILURES,
+        )
     if blocked:
         dimension = "当前 IP" if blocked == 1 else "该账号或邮箱"
         raise AuthRateLimitRejected(f"{dimension}登录失败次数过多，请10分钟后再试")
@@ -140,7 +148,7 @@ async def extend_login_attempt(attempt: LoginAttempt, account: str, email: str |
         account: 数据库中的用户名。
         email: 数据库中的绑定邮箱。
     Returns:
-        共享请求编号的扩展占位；拒绝或Redis失败时原占位仍可按失败收尾。
+        共享请求编号的扩展占位；拒绝或存储失败时原占位仍可按失败收尾。
     """
     keys = tuple(dict.fromkeys((*attempt.keys, *_login_identity_keys(account, email))))
     return await _reserve_login_attempt(LoginAttempt(keys, attempt.request_id))
@@ -158,7 +166,7 @@ async def finish_login_attempt(
         prepare_success: 仅False阶段启用，持有账号行锁时捕获有界失败成员快照。
         snapshot: True阶段传入原快照；省略时保留旧调用的全清失败记录行为。
     Returns:
-        准备成功时返回逐键快照，否则返回None；Redis失败仍向入口传播。
+        准备成功时返回逐键快照，否则返回None；存储失败仍向入口传播。
     """
     if prepare_success and success:
         raise ValueError("登录成功快照必须在数据库提交前准备")
@@ -166,13 +174,19 @@ async def finish_login_attempt(
         raise ValueError("登录成功快照必须用于同一次登录的成功收尾")
     if snapshot is not None and len(snapshot.failed_members) != len(attempt.keys):
         raise ValueError("登录成功快照与登录身份数量不一致")
-    client = await get_redis_client()
-    captured = await client.eval(
-        LOGIN_FINISH_SCRIPT, len(attempt.keys), *attempt.keys,
-        attempt.request_id, 'success' if success else 'failure', LOGIN_WINDOW_SECONDS * 1000,
-        json.dumps(snapshot.failed_members, separators=(',', ':')) if snapshot else '',
-        'snapshot' if prepare_success else '',
-    )
+    if get_settings().use_redis:
+        client = await get_redis_client()
+        captured = await client.eval(
+            LOGIN_FINISH_SCRIPT, len(attempt.keys), *attempt.keys,
+            attempt.request_id, 'success' if success else 'failure', LOGIN_WINDOW_SECONDS * 1000,
+            json.dumps(snapshot.failed_members, separators=(',', ':')) if snapshot else '',
+            'snapshot' if prepare_success else '',
+        )
+    else:
+        captured = await sqlite_finish_login_attempt(
+            attempt.keys, attempt.request_id, LOGIN_WINDOW_SECONDS * 1000,
+            success=success, capture=prepare_success, clear_snapshot=snapshot.failed_members if snapshot else None,
+        )
     if not prepare_success:
         return None
     if not isinstance(captured, (list, tuple)) or len(captured) != len(attempt.keys):
@@ -195,7 +209,7 @@ async def check_registration_limit(ip: str | None, email: str | None = None) -> 
         ip: 公共方法校验后的客户端IP，未知对端使用统一未知来源键。
         email: 可识别的邮箱；缺失或非字符串时只计IP，不生成虚假邮箱键。
     Returns:
-        无返回值；超限抛出中文业务错误，Redis失败继续向入口传播。
+        无返回值；超限抛出中文业务错误，存储失败继续向入口传播。
     """
     ip_result = await check_sliding_window_limit(
         'auth:register:ip', ip or 'unknown',

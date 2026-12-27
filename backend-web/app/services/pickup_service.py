@@ -31,7 +31,9 @@ from app.services.pickup_source_binding import (
     lock_pickup_dock_chain,
     read_pickup_dock_parent,
 )
-from common.db.redis_client import get_redis_client, DistributedLock
+from common.core.config import get_settings
+from common.db.coordination import get_state_client
+from common.db.redis_client import DistributedLock
 from common.db.retry import is_db_lock_contention_error
 from common.models.agent_order import AGENT_PICKUP_ORDER_PREFIX, AgentOrder
 from common.models.card import Card
@@ -46,7 +48,7 @@ from common.services.settlement_service import SettlementService
 PICKUP_RATE_LIMIT_SECONDS = 5
 # 分布式锁前缀
 PICKUP_LOCK_PREFIX = "pickup:dock:"
-# 频率限制 Redis key 前缀
+# 提货频率限制键前缀
 PICKUP_RATE_PREFIX = "pickup:rate:"
 # 用户余额设置键
 BALANCE_KEY = 'balance'
@@ -98,11 +100,11 @@ class PickupService:
                 return PickupResult(False, "提货失败：对接记录不存在或无权操作")
 
             # 3. 频率限制（按 用户+对接记录 维度，每 5 秒最多 1 次）
-            #    keyed by user.id 而非原始秘钥，既防刷又不把秘钥明文写入 Redis；
+            #    按 user.id 限流，不把秘钥明文写入共享状态存储；
             #    且无效秘钥在第2步已被拦截，无法占用合法用户的限流窗口。
             allowed = await self._check_rate_limit(user.id, dock_record_id)
             if not allowed:
-                return PickupResult(False, "提货失败：请求过于频繁，请 5 秒后再试")
+                return PickupResult(False, "请求过于频繁，请稍后重试")
 
             # 4. 分布式锁包住后续扣费+取卡，防止并发重复提货。
             #    仅当“获取锁”这一步本身因 Redis 异常失败时，才降级为依赖数据库行锁
@@ -112,6 +114,9 @@ class PickupService:
             try:
                 lock_acquired = await lock.acquire(blocking=True, timeout=8.0)
             except Exception as lock_err:
+                if not get_settings().use_redis:
+                    logger.opt(exception=lock_err).error("提货锁服务异常，已停止: dock_id={}", dock_record_id)
+                    return PickupResult(False, "提货失败：系统繁忙，请稍后再试")
                 logger.warning(f"提货获取分布式锁异常，降级为数据库行锁控制: dock_id={dock_record_id}, err={lock_err}")
             else:
                 if not lock_acquired:
@@ -309,16 +314,18 @@ class PickupService:
     async def _check_rate_limit(self, user_id: int, dock_record_id: int) -> bool:
         """频率限制：同一用户对同一对接记录每 PICKUP_RATE_LIMIT_SECONDS 秒最多 1 次
 
-        使用 Redis SET NX EX 实现：key 存在则拒绝。Redis 异常时放行（不阻断业务）。
+        共享状态存储原子创建限流键，已存在则拒绝。仅 Redis 模式保留原有故障降级。
         key 维度为 用户+对接记录，避免无效请求影响合法用户。
         """
         try:
-            client = await get_redis_client()
+            client = await get_state_client()
             key = f"{PICKUP_RATE_PREFIX}{user_id}:{dock_record_id}"
             # 仅当 key 不存在时设置，并附带过期时间
             ok = await client.set(key, "1", nx=True, ex=PICKUP_RATE_LIMIT_SECONDS)
             return bool(ok)
         except Exception as e:
+            if not get_settings().use_redis:
+                raise
             logger.warning(f"提货频率限制检查异常（放行）: {e}")
             return True
 

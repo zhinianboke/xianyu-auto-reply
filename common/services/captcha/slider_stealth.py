@@ -27,10 +27,9 @@ from common.services.captcha.trajectory import TrajectoryGenerator
 from common.services.captcha.slider_elements import SliderElementFinder
 from common.services.captcha.verification_checker import VerificationChecker
 from common.services.captcha.history_manager import HistoryManager
-from common.services.captcha.playwright_touch import (
+from common.services.captcha.playwright_profile import (
     SLIDER_USER_AGENT,
     configure_slider_user_agent,
-    dispatch_touch_drag,
 )
 from common.utils.browser_utils import ensure_playwright_browser_path, get_chromium_executable_path, is_frozen
 
@@ -44,14 +43,6 @@ except ImportError:
     BrowserContext = Any
     ElementHandle = Any
     logger.warning("Playwright 未安装")
-
-try:
-    from patchright.sync_api import sync_playwright as patchright_sync_playwright
-    PATCHRIGHT_AVAILABLE = True
-except ImportError:
-    patchright_sync_playwright = None
-    PATCHRIGHT_AVAILABLE = False
-
 
 # url_provider 回调可返回的特殊哨兵值：表示"重新请求时 token 已可用、风控已解除，
 # 根本不需要滑块验证"。run()/编排层据此提前结束，避免无谓地导航到失效链接或启动兜底引擎。
@@ -160,7 +151,6 @@ class PlaywrightSliderService:
         self.context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
         self._slide_response_code: Optional[int] = None
-        self._cdp_touch_enabled = False
         self._slider_profile_tempdir: Optional[tempfile.TemporaryDirectory] = None
 
         # 持久化用户数据目录（参照旧框架）
@@ -220,11 +210,7 @@ class PlaywrightSliderService:
         """定位 Chromium 可执行文件路径。"""
         if not is_frozen():
             return None
-        browser_package = "patchright" if self._cdp_touch_enabled else "playwright"
-        return get_chromium_executable_path(
-            browser_package,
-            strict_revision=self._cdp_touch_enabled,
-        )
+        return get_chromium_executable_path()
 
     def _clean_singleton_lock_files(self) -> None:
         """清理 user_data_dir 中残留的 Chrome Singleton 锁文件。
@@ -290,26 +276,8 @@ class PlaywrightSliderService:
             # 不要创建新的事件循环，让 Playwright 使用默认的
             # 创建新事件循环会导致线程切换问题
             
-            patchright_browser_available = False
-            if add_stealth_script and PATCHRIGHT_AVAILABLE:
-                patchright_browser_available = bool(
-                    get_chromium_executable_path(
-                        "patchright",
-                        strict_revision=True,
-                    )
-                )
-            if add_stealth_script and PATCHRIGHT_AVAILABLE and patchright_browser_available:
-                self.playwright = patchright_sync_playwright().start()
-                self._cdp_touch_enabled = True
-                logger.info(f"【{self.pure_user_id}】Patchright Playwright启动成功")
-            else:
-                self.playwright = sync_playwright().start()
-                if add_stealth_script:
-                    logger.warning(
-                        f"【{self.pure_user_id}】Patchright 或其 Chromium 未安装，"
-                        "滑块回退普通 Playwright"
-                    )
-                logger.info(f"【{self.pure_user_id}】Playwright启动成功")
+            self.playwright = sync_playwright().start()
+            logger.info(f"【{self.pure_user_id}】Playwright启动成功")
 
             browser_features = get_random_browser_features()
 
@@ -360,10 +328,9 @@ class PlaywrightSliderService:
                 else:
                     launch_kwargs['no_viewport'] = True
                 launch_kwargs['timezone_id'] = 'Asia/Shanghai'
-                if not self._cdp_touch_enabled:
-                    launch_kwargs['ignore_default_args'] = ['--enable-automation']
+                launch_kwargs['ignore_default_args'] = ['--enable-automation']
                 launch_kwargs['user_agent'] = SLIDER_USER_AGENT
-                launch_kwargs['has_touch'] = self._cdp_touch_enabled
+                launch_kwargs['has_touch'] = False
                 launch_kwargs['is_mobile'] = False
                 if self.headless:
                     launch_kwargs['screen'] = {'width': 1920, 'height': 1080}
@@ -383,7 +350,6 @@ class PlaywrightSliderService:
                 add_stealth_script
                 and sys.platform == 'win32'
                 and not executable_path
-                and not self._cdp_touch_enabled
             )
             if prefer_system_chrome:
                 # Windows 滑块优先使用系统 Chrome；无头时仍不会创建可见窗口。
@@ -454,14 +420,8 @@ class PlaywrightSliderService:
 
             # 添加增强反检测脚本（密码登录时不需要，参照旧框架）
             if add_stealth_script:
-                if self._cdp_touch_enabled:
-                    logger.info(
-                        f"【{self.pure_user_id}】Patchright 已处理自动化标记，"
-                        "跳过额外 navigator 覆盖"
-                    )
-                else:
-                    logger.info(f"【{self.pure_user_id}】添加反检测脚本...")
-                    self.page.add_init_script(get_stealth_script(browser_features))
+                logger.info(f"【{self.pure_user_id}】添加反检测脚本...")
+                self.page.add_init_script(get_stealth_script(browser_features))
                 try:
                     configure_slider_user_agent(self.context, self.page)
                 except Exception as user_agent_error:
@@ -754,12 +714,10 @@ class PlaywrightSliderService:
                 if timed_out:
                     return None
 
-                # CDP 触摸模式不注入额外鼠标/滚轮事件，避免把两种输入源混在同一挑战中。
-                if not self._cdp_touch_enabled:
-                    self.page.mouse.move(640, 360)
-                    time.sleep(random.uniform(0.02, 0.05))
-                    self.page.mouse.wheel(0, random.randint(200, 500))
-                    time.sleep(random.uniform(0.02, 0.05))
+                self.page.mouse.move(640, 360)
+                time.sleep(random.uniform(0.02, 0.05))
+                self.page.mouse.wheel(0, random.randint(200, 500))
+                time.sleep(random.uniform(0.02, 0.05))
                 if timed_out:
                     return None
 
@@ -1144,21 +1102,6 @@ class PlaywrightSliderService:
             start_x = button_box["x"] + button_box["width"] / 2
             start_y = button_box["y"] + button_box["height"] / 2
             logger.info(f"【{self.pure_user_id}】滑块位置: ({start_x}, {start_y})")
-
-            if self._cdp_touch_enabled:
-                # 触摸拖动必须禁止页面滚动，否则浏览器会在中途取消 pointer 流；
-                # 事件完全由 CDP 派发，不触碰系统鼠标，也不抢占桌面焦点。
-                slider_button.evaluate(
-                    "element => { element.style.touchAction = 'none'; }"
-                )
-                self._slide_response_code = None
-                dispatch_touch_drag(self.page, start_x, start_y, trajectory)
-                logger.info(
-                    f"【{self.pure_user_id}】已通过 CDP 触摸轨迹完成滑动："
-                    f"{len(trajectory)}点，末点=({trajectory[-1][0]:.1f},"
-                    f"{trajectory[-1][1]:.1f})"
-                )
-                return True
 
             # 第一阶段：移动到滑块附近
             try:

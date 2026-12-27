@@ -24,6 +24,14 @@ async def ensure_api_keyword_schema(conn: AsyncConnection) -> None:
     Returns:
         无返回值，失败向初始化入口抛出异常并阻止带病启动。
     """
+    if conn.dialect.name != "sqlite":
+        await _ensure_mysql_api_keyword_structure(conn)
+    await _ensure_api_keyword_dictionary(conn)
+    logger.info("API关键词配置表、字段、索引及参数字典自检完成")
+
+
+async def _ensure_mysql_api_keyword_structure(conn: AsyncConnection) -> None:
+    """为 MySQL 补齐 API 关键词字段及索引；SQLite 结构由公共迁移补齐。"""
     table = XYApiKeywordRule.__table__
     await conn.run_sync(lambda sync_conn: table.create(sync_conn, checkfirst=True))
     columns = set((await conn.execute(text(
@@ -48,6 +56,9 @@ async def ensure_api_keyword_schema(conn: AsyncConnection) -> None:
             await conn.execute(CreateIndex(index))
             logger.info("API关键词索引已补齐: {}", index.name)
 
+
+async def _ensure_api_keyword_dictionary(conn: AsyncConnection) -> None:
+    """补齐 API 关键词配置字典并仅升级历史系统原生文案。"""
     dictionary_rows = (
         (HTTP_METHOD_DICTIONARY, "GET", "GET 请求", 10),
         (HTTP_METHOD_DICTIONARY, "POST", "POST 请求", 20),
@@ -74,4 +85,3 @@ async def ensure_api_keyword_schema(conn: AsyncConnection) -> None:
         XYDataDictionary.dict_value == "actId",
         XYDataDictionary.dict_label == "消息内容（actId）",
     ).values(dict_label="消息链接（actId）", updated_at=now))
-    logger.info("API关键词配置表、字段、索引及参数字典自检完成")

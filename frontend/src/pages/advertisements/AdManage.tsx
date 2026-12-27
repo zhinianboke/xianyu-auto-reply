@@ -7,6 +7,7 @@
  * 3. 修改、删除广告
  * 4. 支持图片预览
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
@@ -322,7 +323,7 @@ export default function AdManage() {
                       <td className="px-4 py-3">
                         {ad.image_url ? (
                           <img
-                            src={ad.image_url}
+                            src={backendMediaUrl(ad.image_url)}
                             alt=""
                             className="w-12 h-12 object-cover rounded cursor-pointer hover:opacity-80"
                             onClick={() => setPreviewImage(ad.image_url!)}
@@ -460,7 +461,7 @@ export default function AdManage() {
             >
               <X className="w-5 h-5 text-gray-700 dark:text-gray-200" />
             </button>
-            <img src={previewImage} alt="" className="max-w-full max-h-full object-contain rounded-lg" />
+            <img src={backendMediaUrl(previewImage)} alt="" className="max-w-full max-h-full object-contain rounded-lg" />
           </div>
         </div>
       )}

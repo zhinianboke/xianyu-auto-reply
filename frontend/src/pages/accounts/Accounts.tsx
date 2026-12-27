@@ -1,3 +1,4 @@
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -2947,7 +2948,7 @@ export function Accounts() {
                 ) : (
                   <>
                     {pwdScreenshotPath && (
-                      <img src={pwdScreenshotPath} alt="验证截图" className="mt-3 max-w-full rounded-lg border" />
+                      <img src={backendMediaUrl(pwdScreenshotPath)} alt="验证截图" className="mt-3 max-w-full rounded-lg border" />
                     )}
                     {pwdVerificationUrl && (
                       <a href={pwdVerificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 text-blue-600 hover:underline text-sm">
@@ -3434,7 +3435,7 @@ export function Accounts() {
                 {defaultReplyImage ? (
                   <div className="relative inline-block">
                     <img
-                      src={defaultReplyImage}
+                      src={backendMediaUrl(defaultReplyImage)}
                       alt="回复图片"
                       className="max-w-[200px] max-h-[150px] rounded-lg border border-slate-200 dark:border-slate-700"
                     />
@@ -4362,7 +4363,7 @@ export function Accounts() {
                 <div className="space-y-4">
                   <div className="flex justify-center">
                     <img 
-                      src={faceVerificationScreenshot.path}
+                      src={backendMediaUrl(faceVerificationScreenshot.path)}
                       alt="人脸验证二维码" 
                       className="max-w-full rounded-lg border-2 border-slate-200 dark:border-slate-700"
                       style={{ maxHeight: '400px' }}
@@ -4454,7 +4455,7 @@ export function Accounts() {
                   {confirmReceiptImage ? (
                     <div className="relative w-24 h-24 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
                       <img
-                        src={confirmReceiptImage}
+                        src={backendMediaUrl(confirmReceiptImage)}
                         alt="消息图片"
                         className="w-full h-full object-cover"
                       />

@@ -6,6 +6,7 @@
  * 2. 设置每日触发时间范围及随机间隔分钟范围；
  * 3. 保存并启用规则，由系统定时任务按配置自动发布商品。
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useEffect, useMemo, useState } from 'react'
 import { Clock3, Image, Loader2, Search, Users, X } from 'lucide-react'
 import { Loading } from '@/components/common/Loading'
@@ -331,7 +332,7 @@ export function ScheduledPublishRuleModal({ rule, onClose, onSaved }: ScheduledP
                     onChange={() => toggleMaterial(material.id)}
                   />
                   {material.image_url ? (
-                    <img src={material.image_url} alt={material.title} className="h-10 w-10 flex-shrink-0 rounded-lg object-cover" />
+                    <img src={backendMediaUrl(material.image_url)} alt={material.title} className="h-10 w-10 flex-shrink-0 rounded-lg object-cover" />
                   ) : (
                     <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-400 dark:bg-slate-700">无图</div>
                   )}

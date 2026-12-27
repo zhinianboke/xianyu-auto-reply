@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select, update
-from sqlalchemy.dialects.mysql import insert
 
+from common.db.idempotent_insert import conflict_upsert
 from common.db.session import async_session_maker
 from common.models.token_cache import TokenCache
 from common.utils.time_utils import get_beijing_now_naive, random_token_cache_expiry
@@ -307,18 +307,23 @@ async def upsert_token_cache(
     for attempt in range(1, attempts + 1):
         try:
             async with async_session_maker() as session:
-                statement = insert(TokenCache).values(
-                    user_id=clean_user_id,
-                    token=clean_token,
-                    device_id=clean_device_id,
-                    expire_at=expire_at,
-                )
-                statement = statement.on_duplicate_key_update(
-                    token=statement.inserted.token,
-                    device_id=statement.inserted.device_id,
-                    expire_at=statement.inserted.expire_at,
-                    renew_expire_at=None,
-                    updated_at=get_beijing_now_naive(),
+                statement = conflict_upsert(
+                    session.get_bind().dialect.name,
+                    TokenCache.__table__,
+                    {
+                        "user_id": clean_user_id,
+                        "token": clean_token,
+                        "device_id": clean_device_id,
+                        "expire_at": expire_at,
+                    },
+                    ("user_id",),
+                    lambda incoming: {
+                        "token": incoming.token,
+                        "device_id": incoming.device_id,
+                        "expire_at": incoming.expire_at,
+                        "renew_expire_at": None,
+                        "updated_at": get_beijing_now_naive(),
+                    },
                 )
                 await session.execute(statement)
                 await session.commit()

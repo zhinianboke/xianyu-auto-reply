@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import sqlite3
 from typing import Any, Awaitable, Callable, TypeVar
 
 from loguru import logger
@@ -98,7 +99,7 @@ def is_db_disconnect_error(exc: BaseException) -> bool:
 
 
 def is_db_lock_contention_error(exc: BaseException) -> bool:
-    """判断异常是否为 MySQL 瞬时锁竞争错误。
+    """判断异常是否为 MySQL 或 SQLite 的瞬时锁竞争错误。
 
     Args:
         exc: 待判定的异常实例
@@ -107,6 +108,9 @@ def is_db_lock_contention_error(exc: BaseException) -> bool:
         True 表示属于锁等待超时或死锁，可按调用方策略重试
     """
     orig = getattr(exc, "orig", None)
+    sqlite_code = getattr(orig if orig is not None else exc, "sqlite_errorcode", None)
+    if isinstance(sqlite_code, int) and (sqlite_code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        return True
     args = getattr(orig, "args", ())
     if args and isinstance(args[0], int) and args[0] in _LOCK_CONTENTION_ERROR_CODES:
         return True

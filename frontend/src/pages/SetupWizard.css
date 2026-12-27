@@ -1,0 +1,74 @@
+.setup-shell {
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 44px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  color: #172554;
+  background: radial-gradient(circle at 15% 15%, #eaf3ff 0, transparent 35%), #f4f7fb;
+  font-family: Inter, "Microsoft YaHei", sans-serif;
+}
+.setup-card {
+  width: min(800px, 100%);
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 34px;
+  border: 1px solid #dbe5f1;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 20px 65px rgba(30, 64, 115, .11);
+}
+.setup-heading { display: flex; align-items: flex-start; gap: 15px; margin-bottom: 27px; }
+.setup-brand-icon,.setup-option-icon,.setup-complete-icon { display: grid; place-items: center; flex: 0 0 auto; color: #2563eb; background: #eff6ff; }
+.setup-brand-icon { width: 48px; height: 48px; border-radius: 14px; }
+.setup-kicker { margin: 0 0 5px; color: #2563eb; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+.setup-heading h1,.setup-complete h1 { margin: 0; color: #0f172a; font-size: 25px; line-height: 1.35; }
+.setup-subtitle { margin: 6px 0 0; color: #64748b; font-size: 14px; }
+.setup-db-options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 0 22px; padding: 0; border: 0; }
+.setup-db-options legend { grid-column: 1 / -1; margin-bottom: 10px; color: #334155; font-size: 14px; font-weight: 700; }
+.setup-option { min-height: 88px; display: flex; align-items: center; gap: 12px; padding: 15px; border: 1px solid #dce4ee; border-radius: 13px; cursor: pointer; transition: border-color .15s, background .15s; }
+.setup-option.selected { border-color: #3b82f6; background: #f5f9ff; box-shadow: 0 0 0 2px rgba(59,130,246,.08); }
+.setup-option input { accent-color: #2563eb; }
+.setup-option-icon { width: 38px; height: 38px; border-radius: 11px; }
+.setup-option strong,.setup-option small,.setup-sqlite-note strong,.setup-sqlite-note small { display: block; }
+.setup-option strong { color: #1e293b; font-size: 14px; }
+.setup-option small { margin-top: 5px; color: #64748b; font-size: 12px; line-height: 1.5; }
+.setup-connections { display: grid; gap: 14px; }
+.setup-connection-card { padding: 18px; border: 1px solid #e2e8f0; border-radius: 14px; background: #fcfdff; }
+.setup-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 14px; }
+.setup-section-heading h2 { margin: 0; color: #1e293b; font-size: 15px; }
+.setup-section-heading p { margin: 4px 0 0; color: #64748b; font-size: 12px; }
+.setup-test-button,.setup-secondary-button { min-height: 34px; padding: 0 12px; border: 1px solid #bfdbfe; border-radius: 8px; color: #1d4ed8; background: #eff6ff; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.setup-test-button:disabled { cursor: wait; opacity: .65; }
+.setup-fields-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.setup-redis-toggle { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; color: #334155; font-size: 13px; }
+.setup-redis-toggle input { accent-color: #2563eb; }
+.setup-field { display: grid; gap: 6px; color: #475569; font-size: 12px; font-weight: 600; }
+.setup-input-wrap { position: relative; display: flex; }
+.setup-field input { width: 100%; height: 39px; box-sizing: border-box; padding: 0 11px; border: 1px solid #cbd5e1; border-radius: 8px; outline: none; color: #0f172a; background: white; font-size: 13px; }
+.setup-field input:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,.12); }
+.setup-field input[type="password"],.setup-field input.setup-password { padding-right: 40px; }
+.setup-eye { position: absolute; inset: 0 3px 0 auto; width: 34px; display: grid; place-items: center; border: 0; color: #64748b; background: transparent; cursor: pointer; }
+.setup-test-result { margin: 11px 0 0; font-size: 12px; }
+.setup-test-result.success { color: #15803d; }.setup-test-result.failure { color: #b91c1c; }.setup-test-result.pending { color: #475569; }
+.setup-sqlite-note { display: flex; align-items: center; gap: 12px; margin: 14px 0 2px; padding: 15px; border: 1px solid #bfdbfe; border-radius: 12px; color: #2563eb; background: #f4f8ff; }
+.setup-sqlite-note strong { color: #1e3a8a; font-size: 13px; }.setup-sqlite-note small { margin-top: 4px; color: #475569; font-size: 12px; }
+.setup-error { margin-top: 14px; padding: 11px 13px; border: 1px solid #fecaca; border-radius: 9px; color: #b91c1c; background: #fef2f2; font-size: 13px; }
+.setup-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; padding-top: 18px; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 12px; }
+.setup-next-button { min-width: 126px; min-height: 42px; padding: 0 20px; border: 0; border-radius: 9px; color: white; background: #2563eb; font-size: 14px; font-weight: 700; cursor: pointer; }
+.setup-next-button:hover { background: #1d4ed8; }.setup-next-button:disabled { cursor: wait; opacity: .7; }
+.setup-footnote { margin: 0; color: #64748b; font-size: 11px; }
+.setup-complete { text-align: center; padding: 48px 34px; }
+.setup-complete-icon { width: 62px; height: 62px; margin: 0 auto 18px; border-radius: 20px; color: #15803d; background: #ecfdf3; }
+.setup-complete > p:not(.setup-kicker) { max-width: 540px; margin: 12px auto 20px; color: #64748b; line-height: 1.65; }
+.setup-summary { display: flex; justify-content: center; align-items: center; gap: 9px; margin: 0 auto 23px; color: #1e40af; font-size: 14px; }
+.setup-secondary-button { min-height: 40px; }
+.setup-complete .setup-next-button { margin-left: 8px; }
+.setup-spinner { width: 28px; height: 28px; margin: 8px auto 12px; border: 3px solid #dbeafe; border-top-color: #2563eb; border-radius: 50%; animation: setup-spin .8s linear infinite; }
+@keyframes setup-spin { to { transform: rotate(360deg); } }
+@media (max-width: 640px) { .setup-shell { padding: 18px 12px; justify-content: flex-start; }.setup-card { padding: 22px 17px; max-height: calc(100vh - 70px); }.setup-db-options,.setup-fields-grid { grid-template-columns: 1fr; }.setup-heading h1 { font-size: 21px; }.setup-footer { align-items: flex-start; flex-direction: column; }.setup-next-button { width: 100%; } }
+

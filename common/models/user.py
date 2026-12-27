@@ -18,6 +18,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from common.db.base_class import Base, TimestampMixin
 
 
+def _user_identity_type(length: int) -> String:
+    """SQLite 保持用户名和邮箱的 ASCII 大小写无关比较与唯一性。"""
+    return String(length).with_variant(String(length, collation="NOCASE"), "sqlite")
+
+
 class UserStatus(str, enum.Enum):
     ACTIVE = "ACTIVE"
     INACTIVE = "INACTIVE"
@@ -40,8 +45,8 @@ class User(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="用户ID")
     external_id: Mapped[str | None] = mapped_column(String(64), index=True, comment="外部ID")
-    username: Mapped[str] = mapped_column(String(64), unique=True, index=True, comment="用户名")
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, comment="邮箱")
+    username: Mapped[str] = mapped_column(_user_identity_type(64), unique=True, index=True, comment="用户名")
+    email: Mapped[str] = mapped_column(_user_identity_type(255), unique=True, index=True, comment="邮箱")
     phone: Mapped[str | None] = mapped_column(String(32), comment="手机号")
     password_hash: Mapped[str] = mapped_column(String(255), comment="密码哈希")
     login_session_version: Mapped[str | None] = mapped_column(

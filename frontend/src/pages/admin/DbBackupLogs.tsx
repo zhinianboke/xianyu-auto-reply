@@ -4,7 +4,7 @@
  * 功能：
  * 1. 显示数据库备份任务的执行日志列表（每小时自动备份一次，每次一条记录）
  * 2. 支持按状态、时间范围筛选与分页查询
- * 3. 支持下载备份文件（.sql.gz）
+ * 3. 支持下载 MySQL 或 SQLite 备份文件
  * 4. 支持删除备份日志（关联的备份文件一并删除）
  */
 import { useEffect, useRef, useState } from 'react'
@@ -184,7 +184,7 @@ export function DbBackupLogs() {
       const url = window.URL.createObjectURL(result.blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = result.filename || log.file_name || 'backup.sql.gz'
+      link.download = result.filename || log.file_name || 'backup.gz'
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)

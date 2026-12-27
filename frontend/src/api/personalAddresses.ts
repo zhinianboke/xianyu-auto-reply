@@ -7,6 +7,7 @@
  * 3. 个人地址库 Excel 导入、导出
  */
 import { get, post, put } from '@/utils/request'
+import { backendApiUrl } from '@/utils/backendAddress'
 import type { ApiResponse } from '@/types'
 
 const PREFIX = '/api/v1/product-publish/personal-addresses'
@@ -72,7 +73,7 @@ export const batchDeletePersonalAddresses = (
 
 export const exportPersonalAddresses = async (): Promise<Blob> => {
   const token = localStorage.getItem('auth_token')
-  const response = await fetch(`${PREFIX}/export`, {
+  const response = await fetch(backendApiUrl(`${PREFIX}/export`), {
     headers: { Authorization: `Bearer ${token}` },
   })
   if (!response.ok) throw new Error('导出失败')

@@ -1,4 +1,5 @@
 /** 公开广告展示组件：左侧推荐轮播，右侧可展开的文字广告，供首页和仪表盘复用。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronDown, ChevronUp, ExternalLink, Loader2 } from 'lucide-react'
@@ -51,7 +52,7 @@ export function PublicAdvertisements({ placement, adsData, adsLoading, adsError,
   const expandTextAdsByDefault = adsData.text.length <= 2
   const toggledTextAdIds = textAdToggles?.ads === adsData.text ? textAdToggles.ids : undefined
   const currentAd = adsData.carousel[carouselIndex] || adsData.carousel[0]
-  const currentImageUrl = getAdUrl(currentAd?.image_url || null)
+  const currentImageUrl = getAdUrl(currentAd?.image_url ? backendMediaUrl(currentAd.image_url) : null)
   const carouselHeightClass = placement === 'home' ? 'h-80 sm:h-[30rem]' : 'h-48 sm:h-56'
   const textAdsHeightClass = placement === 'home' ? 'h-80 sm:h-[30rem]' : 'max-h-48 sm:max-h-56'
 

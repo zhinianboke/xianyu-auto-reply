@@ -14,6 +14,7 @@ import { ButtonLoading, Loading } from '@/components/common/Loading'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { useUIStore } from '@/store/uiStore'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { backendApiUrl } from '@/utils/backendAddress'
 import {
   getServicesStatus,
   restartService,
@@ -84,7 +85,7 @@ export function ServiceRestartCard() {
     for (let i = 0; i < maxAttempts; i++) {
       await new Promise((resolve) => setTimeout(resolve, 2000))
       try {
-        const res = await fetch('/api/v1/health/ping', { method: 'GET' })
+        const res = await fetch(backendApiUrl('/api/v1/health/ping'), { method: 'GET' })
         if (res.ok) {
           addToast({ type: 'success', message: '后端服务已重启完成' })
           loadStatus()

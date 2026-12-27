@@ -1,4 +1,5 @@
-﻿import { useEffect, useState, useRef } from 'react'
+import { backendMediaUrl } from '@/utils/backendAddress'
+import { useEffect, useState, useRef } from 'react'
 import { CheckSquare, Download, Edit2, ExternalLink, Loader2, Package, PackageX, RefreshCw, Search, Square, Trash2, X, Settings, Plus, MessageSquare, Bot, ChevronLeft, ChevronRight, ImagePlus, Unlink, Tag } from 'lucide-react'
 import { batchDeleteItems, batchDeleteXianyuItems, batchOfflineItems, deleteItem, fetchAllItemsFromAccessibleAccounts, fetchAllItemsFromAccount, getItemsPaginated, updateItem, updateItemMultiQuantityDelivery, updateItemMultiSpec, updateItemPrice, getItemDefaultReply, saveItemDefaultReply, deleteItemDefaultReply, batchSaveItemDefaultReply, batchDeleteItemDefaultReply, getItemAiPrompt, saveItemAiPrompt, batchDeleteItemAiPrompt, batchSaveItemAiPrompt, uploadItemDefaultReplyImage, uploadBatchDefaultReplyImage, type ItemFilterParams } from '@/api/items'
 import { getAccountDetails } from '@/api/accounts'
@@ -2161,7 +2162,7 @@ export function Items() {
                     {defaultReplyImage ? (
                       <div className="relative inline-block">
                         <img
-                          src={defaultReplyImage}
+                          src={backendMediaUrl(defaultReplyImage)}
                           alt="回复图片"
                           className="max-w-[200px] max-h-[150px] rounded-lg border border-slate-200 dark:border-slate-700"
                         />
@@ -2273,7 +2274,7 @@ export function Items() {
             </div>
             <div className="flex justify-center">
               <img
-                src={previewImageUrl}
+                src={backendMediaUrl(previewImageUrl)}
                 alt="预览"
                 className="max-w-full max-h-[70vh] object-contain rounded-lg"
               />
@@ -2577,7 +2578,7 @@ export function Items() {
                 {batchReplyImage ? (
                   <div className="relative inline-block">
                     <img
-                      src={batchReplyImage}
+                      src={backendMediaUrl(batchReplyImage)}
                       alt="回复图片"
                       className="max-w-[200px] max-h-[150px] rounded-lg border border-slate-200 dark:border-slate-700"
                     />

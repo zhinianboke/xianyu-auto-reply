@@ -19,3 +19,12 @@ update.sh
 **/.env.*.local
 **/.env.remote
 docker-compose.yml
+docker-compose.*.yml
+/data
+/xianyu_auto_reply
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*

@@ -6,6 +6,7 @@
  * 2. 提示用户关注公众号"执念商业"发送"最新源码"获取最新源码
  * 3. 支持点击放大预览二维码图片
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Code2, X } from 'lucide-react'
@@ -68,7 +69,7 @@ export function GetSourceCode() {
                   </div>
                 ) : qrcodeUrl ? (
                   <img
-                    src={qrcodeUrl}
+                    src={backendMediaUrl(qrcodeUrl)}
                     alt="微信公众号二维码"
                     className="w-full h-full object-cover object-center"
                     onError={(e) => {
@@ -136,7 +137,7 @@ export function GetSourceCode() {
               <X className="w-6 h-6" />
             </button>
             <img
-              src={previewImage}
+              src={backendMediaUrl(previewImage)}
               alt="预览"
               className="max-w-full max-h-[85vh] rounded-lg shadow-2xl"
               onClick={(e) => e.stopPropagation()}

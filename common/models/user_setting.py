@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, Text, func
+from sqlalchemy import DateTime, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from common.db.base_class import Base
@@ -34,7 +34,7 @@ class UserSetting(Base):
     )
 
     __table_args__ = (
-        # 用户ID和key组合唯一
+        UniqueConstraint("user_id", "key", name="uk_user_key"),
         {"mysql_charset": "utf8mb4"},
     )
 

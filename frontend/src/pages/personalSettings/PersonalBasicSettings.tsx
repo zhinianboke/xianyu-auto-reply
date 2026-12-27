@@ -1,4 +1,5 @@
 /** 个人设置基础内容，复用原页面的账户、余额及分销界面。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { User, Wallet, Plus, Key, Link2, Copy, RotateCcw, Save, Package, ScrollText, ArrowUpFromLine, QrCode, CalendarClock } from 'lucide-react'
 import { ButtonLoading, Loading } from '@/components/common/Loading'
 import { PasswordInput } from '@/components/common/PasswordInput'
@@ -202,7 +203,7 @@ export function PersonalBasicSettings({ settings, finance }: PersonalBasicSettin
               {paymentQrcode ? (
                 <div className="flex items-center gap-2">
                   <img
-                    src={paymentQrcode.startsWith('http') ? paymentQrcode : paymentQrcode}
+                    src={backendMediaUrl(paymentQrcode)}
                     alt="收款码"
                     className="w-16 h-16 rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
                   />

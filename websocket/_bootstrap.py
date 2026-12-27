@@ -33,7 +33,7 @@ from app.services.service_health import check_database_connection
 from app.services.xianyu.chat_notification_queue import chat_notification_queue
 from app.services.xianyu.cookie_manager import get_manager
 from app.services.xianyu.login_notification_dispatcher import close_login_notification_dispatcher
-from common.db.redis_client import close_redis_client, initialize_redis_client
+from common.db.coordination import close_state_backend, initialize_state_backend
 from common.services.cookie_renew_browser_service import enable_local_browser_renew
 from common.services.order_service import close_goofish_connector
 from common.services.captcha.slider_mode import refresh_slider_mode_from_database
@@ -52,7 +52,7 @@ settings = get_settings()
 
 # 配置日志（控制台 + 文件 + 第三方库拦截）
 setup_logging(
-    log_file=Path(__file__).parent / "logs" / "websocket.log",
+    log_file=(settings.log_directory or Path(__file__).parent / "logs") / "websocket.log",
     log_level=settings.log_level,
     third_party_loggers=["uvicorn", "uvicorn.error", "uvicorn.access", "fastapi", "websockets", "httpx", "httpcore"],
 )
@@ -63,7 +63,7 @@ async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     logger.info(f"{settings.project_name} 启动中...")
     logger.info(f"服务端口: {settings.service_port}")
-    logger.info(f"数据库: {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}")
+    logger.info(f"数据库: {settings.database_description}")
     
     # 检查数据库连接
     if not await check_database_connection():
@@ -71,11 +71,11 @@ async def lifespan(app: FastAPI):
         sys.exit(1)
     logger.info("数据库连接成功")
 
-    # 初始化 Redis 健康连接池；失败时按指数退避重试，最终失败则停止启动。
+    # 检查配置指定的共享状态存储，失败则停止启动。
     try:
-        await initialize_redis_client()
+        await initialize_state_backend()
     except Exception:
-        logger.exception("Redis连接初始化失败，服务退出")
+        logger.exception("共享状态存储初始化失败，服务退出")
         raise
 
     # 只读取 backend 已准备好的服务间 API 令牌，WebSocket 不负责数据库初始化。
@@ -122,9 +122,9 @@ async def lifespan(app: FastAPI):
         logger.info("goofish API 连接池已关闭")
         # 先释放Redis客户端，再断开全局连接池。
         try:
-            await close_redis_client()
+            await close_state_backend()
         except Exception:
-            logger.exception("关闭Redis连接失败")
+            logger.exception("关闭共享状态存储失败")
 
 
 # 创建FastAPI应用

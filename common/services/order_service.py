@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
+from common.core.config import get_settings
 from common.db.account_query_conditions import order_has_account
 from common.db.error_messages import get_public_database_error_message
 from common.models.xy_order import XYOrder
@@ -1676,6 +1677,12 @@ class OrderService:
                     return {'total_fetched': 0, 'updated': 0, 'failed': 0, 'errors': ['账号同步锁被占用，已跳过']}
                 return await self._fetch_refund_orders_impl(account)
         except Exception as e:
+            if not get_settings().use_redis:
+                logger.exception("获取退款订单共享锁失败，已停止本轮同步：account_id={}", account_id)
+                return {
+                    "total_fetched": 0, "updated": 0, "failed": 1,
+                    "errors": ["订单同步共享锁不可用，请稍后重试"],
+                }
             logger.warning(f"获取退款订单: 账号 {account_id} 获取同步锁异常，降级无锁执行: {e}")
             return await self._fetch_refund_orders_impl(account)
 

@@ -37,7 +37,7 @@ from app.services.system_setting_service import SystemSettingService
 from common.core.request_origin_log import RequestOriginLoggingMiddleware
 from common.db.error_messages import get_public_database_error_message
 from common.db.init_database import init_database
-from common.db.redis_client import close_redis_client, initialize_redis_client
+from common.db.coordination import close_state_backend, initialize_state_backend
 from common.db.session import async_engine, async_session_maker
 from common.services.geetest import get_geetest_config
 from common.utils.async_cleanup import complete_before_cancellation
@@ -50,7 +50,7 @@ settings = get_settings()
 
 # 配置日志（控制台 + 文件 + 第三方库拦截）
 setup_logging(
-    log_file=Path(__file__).parent / "logs" / "backend-web.log",
+    log_file=(settings.log_directory or Path(__file__).parent / "logs") / "backend-web.log",
     log_level=settings.log_level,
     third_party_loggers=["uvicorn", "uvicorn.error", "uvicorn.access", "fastapi", "httpx", "httpcore", "sqlalchemy"],
 )
@@ -74,7 +74,7 @@ async def check_database_connection():
     except Exception as e:
         logger.error(f"数据库连接失败: {str(e)}")
         logger.error("请检查数据库配置和网络连接")
-        logger.error(f"数据库地址: {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}")
+        logger.error(f"数据库: {settings.database_description}")
         return False
 
 
@@ -84,18 +84,18 @@ async def lifespan(app: FastAPI):
     get_geetest_config()
     logger.info(f"{settings.project_name} 启动中...")
     logger.info(f"服务端口: {settings.service_port}")
-    logger.info(f"数据库: {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}")
+    logger.info(f"数据库: {settings.database_description}")
     
     # 检查数据库连接
     if not await check_database_connection():
         logger.error("数据库连接失败，服务退出")
         sys.exit(1)
 
-    # 初始化 Redis 健康连接池；失败时按指数退避重试，最终失败则停止启动。
+    # 检查配置指定的共享状态存储，失败则停止启动。
     try:
-        await initialize_redis_client()
+        await initialize_state_backend()
     except Exception:
-        logger.exception("Redis连接初始化失败，服务退出")
+        logger.exception("共享状态存储初始化失败，服务退出")
         raise
     
     # 初始化数据库（创建表、默认数据等）
@@ -106,9 +106,9 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("数据库初始化失败，服务退出")
         try:
-            await close_redis_client()
+            await close_state_backend()
         except Exception:
-            logger.exception("数据库初始化失败后关闭Redis连接失败")
+            logger.exception("数据库初始化失败后关闭共享状态存储失败")
         raise
 
     # 删除备份日志时会暂存文件，启动时检查进程退出前是否留下未完成的暂存文件。
@@ -208,9 +208,9 @@ async def lifespan(app: FastAPI):
 
             # 先释放Redis客户端，再断开全局连接池
             try:
-                await close_redis_client()
+                await close_state_backend()
             except Exception:
-                logger.exception("关闭Redis连接失败")
+                logger.exception("关闭共享状态存储失败")
 
             log_retention_sync_task.cancel()
             try:

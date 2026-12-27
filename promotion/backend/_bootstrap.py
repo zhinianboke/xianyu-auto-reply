@@ -25,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-from common.db.redis_client import close_redis_client, initialize_redis_client
+from common.db.coordination import close_state_backend, initialize_state_backend
 from common.core.request_origin_log import RequestOriginLoggingMiddleware
 from common.services.geetest import get_geetest_config
 
@@ -121,14 +121,14 @@ async def _application_lifespan(app: FastAPI):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """参数为应用；启动时检查统一 Redis，正常关闭或启动失败时始终释放连接池。"""
+    """参数为应用；启动时检查共享状态存储，正常关闭或启动失败时释放资源。"""
     get_geetest_config()
     try:
-        await initialize_redis_client()
+        await initialize_state_backend()
         async with _application_lifespan(app):
             yield
     finally:
-        await close_redis_client()
+        await close_state_backend()
 
 
 # 创建FastAPI应用

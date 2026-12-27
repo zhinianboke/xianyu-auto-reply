@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from common.db.idempotent_insert import insert_defaults
 from common.models.data_dictionary import XYDataDictionary
+from common.models.system_setting import SystemSetting
 from common.services.advertisement_types import (
     AD_PRICE_DEFAULTS,
     AD_STATUS_DICTIONARY,
@@ -80,3 +81,18 @@ async def ensure_advertisement_schema(conn) -> None:
         ), {"key": key, "value": value, "description": description})
     await ensure_advertisement_status_dictionary(conn)
     logger.info("广告类型、审核状态字典及四类费用设置自检完成")
+
+
+async def ensure_sqlite_advertisement_defaults(conn) -> None:
+    """SQLite 的广告列由模型校验，补齐缺少的广告类型字典和费用设置。"""
+    now = get_beijing_now_naive()
+    for position, (ad_type, label) in enumerate(AD_TYPE_LABELS.items(), 1):
+        await insert_defaults(conn, XYDataDictionary.__table__, {
+            "dict_type": AD_TYPE_DICTIONARY, "dict_value": ad_type.value, "dict_label": label,
+            "sort_order": position * 10, "enabled": True, "created_at": now, "updated_at": now,
+        }, ("dict_type", "dict_value"))
+    for key, (value, description) in AD_PRICE_DEFAULTS.items():
+        await insert_defaults(conn, SystemSetting.__table__, {
+            "key": key, "value": value, "description": description, "updated_at": now,
+        }, ("key",))
+    await ensure_advertisement_status_dictionary(conn)

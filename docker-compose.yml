@@ -40,20 +40,28 @@ services:
     image: ${REDIS_IMAGE:-registry.cn-shanghai.aliyuncs.com/zhinian-software/xianyu-redis:7-alpine}
     container_name: xianyu-redis
     restart: unless-stopped
-    command: >
-      redis-server
-      --requirepass ${REDIS_PASSWORD:-xianyu@2026}
-      --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
-      --appendonly yes
+    command:
+      - sh
+      - -ec
+      - >-
+        case "$${REDIS_USERNAME}" in
+          ''|default) ;;
+          *) echo 'Built-in Redis supports only the default ACL user' >&2; exit 64 ;;
+        esac;
+        exec redis-server --requirepass "$${REDIS_PASSWORD}" --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes
     environment:
       - TZ=Asia/Shanghai
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
+      - REDISCLI_AUTH=${REDIS_PASSWORD:-xianyu@2026}
     volumes:
       - redis_data:/data
     networks:
       - xianyu-network
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-xianyu@2026}", "ping"]
+      test:
+        - CMD-SHELL
+        - test "$$(redis-cli ping)" = PONG
       interval: 10s
       timeout: 5s
       retries: 5
@@ -70,6 +78,9 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
+      - DB_TYPE=${DB_TYPE:-mysql}
+      - REDIS_ENABLED=${REDIS_ENABLED:-}
+      - SQLITE_PATH=/app/data/xianyu.db
       - MYSQL_HOST=mysql
       - MYSQL_PORT=3306
       - MYSQL_USER=${MYSQL_USER:-xianyu}
@@ -84,6 +95,7 @@ services:
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -144,6 +156,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - backend_web_logs:/app/backend-web/logs
+      - sqlite-data:/app/data
       - static-files:/app/static
       - backup-files:/app/backups
     networks:
@@ -169,6 +182,9 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
+      - DB_TYPE=${DB_TYPE:-mysql}
+      - REDIS_ENABLED=${REDIS_ENABLED:-}
+      - SQLITE_PATH=/app/data/xianyu.db
       - MYSQL_HOST=mysql
       - MYSQL_PORT=3306
       - MYSQL_USER=${MYSQL_USER:-xianyu}
@@ -183,6 +199,7 @@ services:
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -216,6 +233,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - websocket_logs:/app/websocket/logs
+      - sqlite-data:/app/data
       - static-files:/app/static
       - browser_data:/app/browser_data
     networks:
@@ -243,6 +261,9 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
+      - DB_TYPE=${DB_TYPE:-mysql}
+      - REDIS_ENABLED=${REDIS_ENABLED:-}
+      - SQLITE_PATH=/app/data/xianyu.db
       - MYSQL_HOST=mysql
       - MYSQL_PORT=3306
       - MYSQL_USER=${MYSQL_USER:-xianyu}
@@ -257,6 +278,7 @@ services:
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -286,6 +308,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - scheduler_logs:/app/scheduler/logs
+      - sqlite-data:/app/data
       - static-files:/app/static
       - backup-files:/app/backups
     networks:
@@ -348,4 +371,6 @@ volumes:
   backup-files:
     driver: local
   browser_data:
+    driver: local
+  sqlite-data:
     driver: local

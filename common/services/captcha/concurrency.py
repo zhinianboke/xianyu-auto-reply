@@ -14,6 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional, Set
 
 from loguru import logger
+from sqlalchemy import text
+
+from common.core.config import get_settings
+from common.db.engines import create_database_sync_engine
 
 
 # ==================== 禁用账号管理 ====================
@@ -179,30 +183,7 @@ def is_account_disabled_in_db(account_id: str) -> bool:
         False: 账号未禁用或查询失败
     """
     try:
-        from sqlalchemy import create_engine, text
-        
-        # 尝试从不同服务获取配置
-        db_url = None
-        try:
-            from common.core.config import get_settings
-            settings = get_settings()
-            db_url = settings.database_url
-        except ImportError:
-            pass
-        
-        if not db_url:
-            try:
-                from app.core.config import get_settings
-                settings = get_settings()
-                db_url = settings.database_url
-            except ImportError:
-                pass
-        
-        if not db_url:
-            logger.warning(f"无法获取数据库配置")
-            return False
-        
-        engine = create_engine(db_url, echo=False)
+        engine = create_database_sync_engine(get_settings())
         
         try:
             with engine.connect() as conn:

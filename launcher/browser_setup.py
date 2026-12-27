@@ -16,86 +16,11 @@ from typing import Callable, Optional
 
 from loguru import logger
 
-
-def _get_bundled_browser_dir() -> Optional[Path]:
-    from launcher.frozen_detect import is_frozen, get_project_root
-    if not is_frozen():
-        return None
-    candidate = get_project_root() / "ms-playwright"
-    if candidate.exists():
-        return candidate
-    return None
-
-
-def get_playwright_browser_dir() -> Optional[Path]:
-    """
-    获取 Playwright 浏览器目录。
-
-    优先级：
-    1. 打包目录下的 ms-playwright
-    2. 环境变量 PLAYWRIGHT_BROWSERS_PATH
-    3. Windows: %LOCALAPPDATA%\ms-playwright
-    4. Linux/Mac: ~/.cache/ms-playwright
-    """
-    bundled_dir = _get_bundled_browser_dir()
-    if bundled_dir:
-        return bundled_dir
-
-    env_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
-    if env_path:
-        candidate = Path(env_path)
-        if candidate.exists():
-            return candidate
-
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        candidate = Path(local_app) / "ms-playwright"
-        if candidate.exists():
-            return candidate
-
-    candidate = Path.home() / ".cache" / "ms-playwright"
-    if candidate.exists():
-        return candidate
-
-    return None
-
-
-def ensure_playwright_browser_path() -> Optional[Path]:
-    """设置 PLAYWRIGHT_BROWSERS_PATH 环境变量并返回浏览器目录。"""
-    browser_dir = get_playwright_browser_dir()
-    if browser_dir:
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_dir)
-        logger.info(f"Playwright 浏览器目录: {browser_dir}")
-    return browser_dir
-
-
-def get_chromium_executable_path() -> Optional[str]:
-    """定位 Chromium 可执行文件路径。"""
-    browser_dir = get_playwright_browser_dir()
-    if browser_dir and browser_dir.exists():
-        try:
-            chromium_dirs = [d for d in browser_dir.iterdir() if d.is_dir() and "chromium" in d.name.lower()]
-            for cdir in chromium_dirs:
-                candidates = [
-                    cdir / "chrome-win64" / "chrome.exe",
-                    cdir / "chrome-win" / "chrome.exe",
-                    cdir / "chrome-linux" / "chrome",
-                    cdir / "chrome-linux64" / "chrome",
-                    cdir / "chrome-mac" / "Chromium.app" / "Contents" / "MacOS" / "Chromium",
-                ]
-                for candidate in candidates:
-                    if candidate.exists():
-                        return str(candidate)
-        except Exception as e:
-            logger.warning(f"定位 Chromium 可执行文件失败: {e}")
-
-    for candidate in (
-        Path("/usr/bin/chromium-browser"),
-        Path("/usr/bin/chromium"),
-    ):
-        if candidate.exists():
-            return str(candidate)
-    return None
+from common.utils.browser_utils import (
+    ensure_playwright_browser_path as ensure_playwright_browser_path,
+    get_playwright_browser_dir as get_playwright_browser_dir,
+    get_chromium_executable_path,
+)
 
 
 def is_playwright_package_installed() -> bool:

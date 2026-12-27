@@ -1,4 +1,5 @@
 import { get, post, del as httpDel, patch } from '@/utils/request'
+import { backendApiUrl } from '@/utils/backendAddress'
 
 const PREFIX = '/api/v1/blacklist'
 
@@ -81,7 +82,7 @@ export const batchDeletePersonalBlacklist = (ids: number[]): Promise<{ success: 
 
 export const exportPersonalBlacklist = async (): Promise<Blob> => {
   const token = localStorage.getItem('auth_token')
-  const response = await fetch(`${PREFIX}/personal/export`, {
+  const response = await fetch(backendApiUrl(`${PREFIX}/personal/export`), {
     headers: { Authorization: `Bearer ${token}` },
   })
   if (!response.ok) throw new Error('导出失败')

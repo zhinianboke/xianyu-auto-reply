@@ -6,6 +6,7 @@
  */
 import { del, get, post, put } from '@/utils/request'
 import { ApiBusinessError } from '@/utils/apiError'
+import { backendWebSocketOrigin } from '@/utils/backendAddress'
 
 const PREFIX = '/api/v1/chat-new'
 
@@ -316,26 +317,13 @@ export interface WsPushMessage {
 }
 
 /**
- * 获取在线聊天(新) WebSocket 基础地址
- *
- * 使用当前页面同源地址，通过代理转发到backend-web：
- * - 开发环境：Vite proxy (ws:true) 代理到 localhost:8089
- * - 生产环境：Nginx 反代到 backend-web:8089
- */
-function getChatNewWsBaseUrl(): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const host = window.location.host
-  return `${protocol}//${host}`
-}
-
-/**
  * 创建在线聊天(新) WebSocket 连接
  *
  * 连接后会实时接收 IM 推送的新消息
  * 通过查询参数携带登录令牌进行鉴权（浏览器 WebSocket 无法设置请求头）
  */
 export function createChatNewWebSocket(accountId: string): WebSocket {
-  const wsBase = getChatNewWsBaseUrl()
+  const wsBase = backendWebSocketOrigin()
   const token = localStorage.getItem('auth_token') || ''
   const url = `${wsBase}/api/v1/chat-new/ws/${encodeURIComponent(accountId)}?token=${encodeURIComponent(token)}`
   return new WebSocket(url)

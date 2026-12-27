@@ -6,6 +6,7 @@
  * 2. 展示当前任务进度与失败明细，支持取消任务
  * 3. 任务进行中禁止重复提交
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useRef, useState } from 'react'
 import { Image as ImageIcon, Loader2, Sparkles, Upload, X } from 'lucide-react'
 import {
@@ -356,7 +357,7 @@ export function AiListingTaskPanel({ configs, task, onStartTracking, onResetTask
         <div className="flex flex-wrap items-center gap-2">
           {fallbackImages.map((url, index) => (
             <div key={url} className="relative w-16 h-16 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
-              <img src={url} alt={`兜底图片${index + 1}`} className="w-full h-full object-cover" />
+              <img src={backendMediaUrl(url)} alt={`兜底图片${index + 1}`} className="w-full h-full object-cover" />
               <button
                 className="absolute top-0 right-0 bg-black/50 text-white p-0.5"
                 title="移除"

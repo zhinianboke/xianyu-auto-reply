@@ -7,6 +7,7 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.core.config import get_settings
 from common.db.redis_client import distributed_lock
 from common.models.default_reply import DefaultReply, DefaultReplyRecord
 
@@ -118,6 +119,12 @@ class AutoReplyDefaultsMixin:
                         api_lock_name, expire=lock_expire, blocking=True, timeout=lock_wait_timeout
                     ) as api_lock:
                         if not api_lock.is_locked:
+                            if not get_settings().use_redis:
+                                logger.warning(
+                                    "【{}】chat_id {} 共享会话锁等待超时，已停止本次 API 回复",
+                                    self.cookie_id, chat_id,
+                                )
+                                return None
                             # 等待超时仍未拿到锁：降级直接调用，避免漏回复
                             logger.warning(
                                 f"【{self.cookie_id}】chat_id {chat_id} 等待API默认回复会话锁超时，"
@@ -165,6 +172,12 @@ class AutoReplyDefaultsMixin:
                             reply_trace=reply_trace,
                         )
                 except Exception as lock_exc:
+                    if not get_settings().use_redis:
+                        logger.opt(exception=lock_exc).error(
+                            "【{}】chat_id {} 获取共享会话锁失败，已停止本次 API 回复",
+                            self.cookie_id, chat_id,
+                        )
+                        return None
                     # Redis 异常等情况降级为无锁直接调用，不阻断正常回复
                     logger.warning(
                         f"【{self.cookie_id}】API默认回复获取会话锁异常，降级无锁执行: {lock_exc}"

@@ -22,6 +22,9 @@ class AutoRelistDiscoveryMixin:
         """扫描符合条件的订单并幂等创建续售事件。"""
         now = get_beijing_now_naive()
         async with async_session_maker() as session:
+            dialect = session.get_bind().dialect.name
+            blank_pattern = r"^\s*$" if dialect == "sqlite" else r"^[[:space:]]*$"
+            delivery_content_not_blank = ~XYOrder.delivery_content.regexp_match(blank_pattern)
             rules = (
                 await session.execute(
                     select(AutoRelistRule).where(
@@ -60,21 +63,21 @@ class AutoRelistDiscoveryMixin:
                     XYOrder.owner_id == rule.user_id,
                     XYOrder.account_id == rule.account_id,
                     XYOrder.item_id == rule.current_item_id,
-                    completed_delivery_condition(),
+                    completed_delivery_condition(dialect=dialect),
                     or_(
                         and_(
                             XYOrder.status.in_(["shipped", "completed"]),
                             XYOrder.delivery_method == "auto",
                             XYOrder.delivery_content.is_not(None),
                             XYOrder.delivery_content != "",
-                            ~XYOrder.delivery_content.op("regexp")(r"^[[:space:]]*$"),
+                            delivery_content_not_blank,
                         ),
                         and_(
                             XYOrder.card_only_delivered == 1,
                             XYOrder.delivery_method.in_(["auto", "scheduled"]),
                             XYOrder.delivery_content.is_not(None),
                             XYOrder.delivery_content != "",
-                            ~XYOrder.delivery_content.op("regexp")(r"^[[:space:]]*$"),
+                            delivery_content_not_blank,
                             XYOrder.status.notin_(["cancelled", "refunded", "refunding"]),
                         ),
                     ),

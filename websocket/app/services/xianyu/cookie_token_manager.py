@@ -34,7 +34,7 @@ from common.services.risk_control_log_query_service import (
     check_account_processing_risk_control_log,
     get_account_risk_control_lock,
 )
-from common.services.token_renewal_cache_service import delete_token_cache
+from common.services.token_renewal_cache_service import delete_token_cache, upsert_token_cache
 from common.services.token_api_mode import (
     TokenApiConfig,
     get_token_api_mode_label,
@@ -57,7 +57,7 @@ from common.services.captcha.token_response import (
 from common.services.captcha.weighted_runner import real_mouse_weighted_runner
 from common.utils.cookie_refresh import get_account_by_identity, update_account_cookies_in_db
 from common.utils.xianyu_utils import trans_cookies
-from common.utils.time_utils import get_beijing_now_naive, random_token_cache_expiry
+from common.utils.time_utils import get_beijing_now_naive
 from common.utils.token_cache import TokenCacheValidity, classify_token_cache_validity
 
 
@@ -430,7 +430,7 @@ class CookieTokenManager:
     async def _set_cached_token(self, token: str, device_id: str):
         """将token和device_id缓存到数据库
         
-        使用 INSERT ... ON DUPLICATE KEY UPDATE 实现插入或更新
+        使用公共缓存服务按用户标识原子插入或更新。
         基础过期时间由环境变量 TOKEN_CACHE_TTL_MIN_HOURS / TOKEN_CACHE_TTL_MAX_HOURS 控制，
         再追加 1~5 小时的秒级随机偏移；未配置时最终 TTL 为 6~15 小时
 
@@ -438,37 +438,15 @@ class CookieTokenManager:
             token: IM Token
             device_id: 设备ID
         """
-        try:
-            from sqlalchemy import text
-
-            # 基础 TTL 默认 5~10 小时，再追加 1~5 小时秒级随机偏移
-            expire_at, ttl_hours = random_token_cache_expiry()
-            
-            async with async_session_maker() as session:
-                await session.execute(
-                    text("""
-                        INSERT INTO xy_token_cache
-                            (user_id, token, device_id, expire_at, renew_expire_at, created_at, updated_at)
-                        VALUES (:user_id, :token, :device_id, :expire_at, NULL, NOW(), NOW())
-                        ON DUPLICATE KEY UPDATE 
-                            token = VALUES(token),
-                            device_id = VALUES(device_id),
-                            expire_at = VALUES(expire_at),
-                            renew_expire_at = NULL,
-                            updated_at = NOW()
-                    """),
-                    {
-                        "user_id": self.myid,
-                        "token": token,
-                        "device_id": device_id,
-                        "expire_at": expire_at
-                    }
-                )
-                await session.commit()
-                self._cached_token_in_use = token
-                logger.info(f"【{self.cookie_id}】Token已缓存到数据库 (过期时间={expire_at.strftime('%Y-%m-%d %H:%M:%S')}, TTL={ttl_hours:.1f}小时)")
-        except Exception as e:
-            logger.warning(f"【{self.cookie_id}】缓存Token到数据库失败: {e}")
+        result = await upsert_token_cache(token_user_id=self.myid, token=token, device_id=device_id)
+        if result.success:
+            self._cached_token_in_use = token
+            logger.info(
+                "【{}】Token已缓存到数据库 (过期时间={:%Y-%m-%d %H:%M:%S}, TTL={:.1f}小时)",
+                self.cookie_id, result.expire_at, result.ttl_hours,
+            )
+        else:
+            logger.warning("【{}】缓存Token到数据库失败: {}", self.cookie_id, result.message)
 
     async def _delete_cached_token(self):
         """按唯一 user_id 删除当前账号的 Token 缓存。"""

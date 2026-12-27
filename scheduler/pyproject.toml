@@ -11,6 +11,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.0",
     "asyncmy>=0.2.9",
     "pymysql>=1.1.0",
+    "aiosqlite>=0.20.0",
     "pydantic>=2.5.0",
     "pydantic-settings>=2.1.0",
     "aiohttp>=3.9.0",

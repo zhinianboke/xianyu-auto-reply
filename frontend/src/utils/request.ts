@@ -2,6 +2,7 @@ import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse, In
 import { useAuthStore } from '@/store/authStore'
 import { ApiBusinessError } from './apiError'
 import { isSameLoginSession } from './authSession'
+import { BACKEND_BASE_URL, backendApiUrl } from './backendAddress'
 
 export type ApiRequestConfig = AxiosRequestConfig & { skipAuthRefresh?: boolean; expectedAuthRevision?: number }
 type RetriableRequestConfig = InternalAxiosRequestConfig & {
@@ -22,7 +23,7 @@ const REQUEST_TIMEOUT = 90000
 
 // 创建 axios 实例
 const request: AxiosInstance = axios.create({
-  baseURL: '',
+  baseURL: BACKEND_BASE_URL,
   timeout: REQUEST_TIMEOUT,
   headers: {
     'Content-Type': 'application/json',
@@ -116,7 +117,7 @@ const refreshAccessToken = async (expectedRevision?: number): Promise<string> =>
   const runRefresh = async (): Promise<string> => {
     try {
       // 刷新接口使用独立 axios 调用，避免再次进入本实例的鉴权拦截器。
-      const response = await axios.post('/api/v1/auth/refresh', {}, {
+      const response = await axios.post(backendApiUrl('/api/v1/auth/refresh'), {}, {
         timeout: REQUEST_TIMEOUT,
         headers: { Authorization: `Bearer ${refreshToken}` },
       })

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "闲鱼自动回复系统",
+  "version": "1.0.0",
+  "identifier": "com.xianyu.auto-reply.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:9000",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "闲鱼自动回复系统",
+        "width": 1040,
+        "height": 760,
+        "minWidth": 840,
+        "minHeight": 620,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' https://static.geetest.com https://dn-staticdown.qbox.me https://api.geetest.com https://monitor.geetest.com; connect-src ipc: http://ipc.localhost http://127.0.0.1:8089 ws://127.0.0.1:8089 https://api.geetest.com https://monitor.geetest.com; img-src 'self' asset: http://127.0.0.1:8089 https: http: data: blob:; media-src 'self' http://127.0.0.1:8089 blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://static.geetest.com https://dn-staticdown.qbox.me; font-src 'self' https://fonts.gstatic.com https://static.geetest.com data:; frame-src 'self' https://static.geetest.com https://dn-staticdown.qbox.me https://api.geetest.com"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "targets": ["nsis", "msi"],
+    "resources": {
+      "resources/": ""
+    },
+    "shortDescription": "闲鱼自动回复系统桌面端",
+    "longDescription": "闲鱼自动回复系统桌面应用",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
+      },
+      "nsis": {
+        "displayLanguageSelector": false,
+        "languages": ["SimpChinese"]
+      },
+      "wix": {
+        "language": "zh-CN"
+      }
+    }
+  }
+}
+

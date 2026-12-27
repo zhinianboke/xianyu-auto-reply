@@ -1,7 +1,7 @@
 """
 在线安装任务服务。
 
-功能：共享 Redis 任务与增量日志、记录安装耗时、同一服务器互斥、请求幂等、线程执行阻塞 SSH。
+功能：共享安装任务与增量日志、记录安装耗时、同一服务器互斥、请求幂等、线程执行阻塞 SSH。
 任务使用授权范围隔离，密码、私钥及口令仅用于本次 SSH 连接，不存入任务缓存。
 """
 from __future__ import annotations
@@ -15,12 +15,13 @@ from uuid import UUID
 from app.core.config import get_settings
 from app.schemas.online_install import OnlineInstallRequest
 from app.services.online_install_ssh import OnlineInstallError, run_install_script
-from common.db.redis_client import DistributedLock, get_redis_client
+from common.db.coordination import get_state_client
+from common.db.redis_client import DistributedLock
 from common.utils.time_utils import BEIJING_TZ, get_beijing_now
 
 
 def _task_key(scope_id: str, task_id: UUID) -> str:
-    """按授权范围和随机任务标识生成隔离缓存键，返回 Redis 任务前缀。"""
+    """按授权范围和随机任务标识生成隔离缓存键，返回安装任务前缀。"""
     scope_hash = hashlib.sha256(scope_id.encode()).hexdigest()
     return f"online_install:task:{scope_hash}:{task_id}"
 
@@ -32,7 +33,7 @@ def _request_signature(request: OnlineInstallRequest) -> str:
 
 async def _read_task(key: str) -> dict | None:
     """读取共享缓存中的真实任务元数据；缓存异常向调用者传播。"""
-    client = await get_redis_client()
+    client = await get_state_client()
     raw = await client.get(key)
     return json.loads(raw) if raw else None
 
@@ -59,7 +60,7 @@ def _task_summary(task: dict) -> dict:
 
 async def _save_task(key: str, task: dict, output: str | None = None) -> None:
     """原子保存心跳、首次结束时间、任务结果与新增原始输出，并更新有限缓存保留期。"""
-    client = await get_redis_client()
+    client = await get_state_client()
     retention = get_settings().online_install_retention_seconds
     task["heartbeat_at"] = get_beijing_now().timestamp()
     if task["finished"] and task.get("finished_at") is None:
@@ -120,7 +121,7 @@ async def prepare_install_task(
             "finished": False, "success": None, "exit_code": None,
             "message": "安装任务已启动，正在连接服务器…",
         }
-        client = await get_redis_client()
+        client = await get_state_client()
         created = await client.set(
             key, json.dumps(task, ensure_ascii=False),
             ex=settings.online_install_retention_seconds, nx=True,
@@ -218,7 +219,7 @@ async def get_install_logs(scope_id: str, task_id: UUID, cursor: int) -> dict:
         增量输出或最终日志、下一游标、真实任务结果和安装耗时。
     """
     key = _task_key(scope_id, task_id)
-    client = await get_redis_client()
+    client = await get_state_client()
     # 同一快照读取完成状态和末尾日志，避免取到完成状态却遗漏最终结果。
     async with client.pipeline(transaction=True) as pipe:
         pipe.get(key)

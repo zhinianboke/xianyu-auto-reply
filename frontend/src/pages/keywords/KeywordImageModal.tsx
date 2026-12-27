@@ -1,4 +1,5 @@
 /** 图片关键词新增和预览弹窗，保留原有上传与商品选择行为。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { Image, Search, Info } from 'lucide-react'
 import type { useKeywordPage } from './useKeywordPage'
 
@@ -48,7 +49,7 @@ export function KeywordImageModal({ model }: { model: ReturnType<typeof useKeywo
                   >
                     {imagePreview ? (
                       <div className="flex flex-col items-center">
-                        <img src={imagePreview} alt="预览" className="max-h-32 rounded-lg mb-2" />
+                        <img src={backendMediaUrl(imagePreview)} alt="预览" className="max-h-32 rounded-lg mb-2" />
                         <p className="text-sm text-slate-600 dark:text-slate-400">{imageFile?.name}</p>
                         <p className="text-xs text-blue-500 mt-1">点击更换图片</p>
                       </div>
@@ -208,7 +209,7 @@ export function KeywordImageModal({ model }: { model: ReturnType<typeof useKeywo
               关闭 ✕
             </button>
             <img
-              src={previewImageUrl}
+              src={backendMediaUrl(previewImageUrl)}
               alt="关键词图片"
               className="max-w-full max-h-[90vh] object-contain rounded-lg"
             />

@@ -5,6 +5,7 @@
  * 兼职端：加入会话、轮询扫码状态
  */
 import { get, post, del } from '@/utils/request'
+import { backendApiUrl } from '@/utils/backendAddress'
 
 const PREFIX = '/api/v1/shared-scan'
 
@@ -83,7 +84,7 @@ export const joinSharedSession = async ({
   visitorToken,
   forceRefresh = false,
 }: JoinSharedSessionParams): Promise<{ success: boolean; message: string; data?: JoinSessionResponse }> => {
-  const response = await fetch(`${PREFIX}/join`, {
+  const response = await fetch(backendApiUrl(`${PREFIX}/join`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -97,6 +98,6 @@ export const joinSharedSession = async ({
 
 /** 兼职轮询自己的扫码状态 */
 export const getWorkerStatus = async (subSessionId: string): Promise<{ success: boolean; message?: string; data?: WorkerStatusResponse }> => {
-  const response = await fetch(`${PREFIX}/worker-status?sub_session_id=${subSessionId}`)
+  const response = await fetch(backendApiUrl(`${PREFIX}/worker-status?sub_session_id=${subSessionId}`))
   return response.json()
 }

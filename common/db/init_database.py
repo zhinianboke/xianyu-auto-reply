@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 
 from loguru import logger
 from sqlalchemy import func, insert, select, text
@@ -34,6 +34,7 @@ from common.db.delivery_timeout_schema import ensure_delivery_timeout_index
 from common.db.scheduled_publish_rule_schema import ensure_scheduled_publish_rule_schema
 from common.db.payment_schema import ensure_payment_schema
 from common.db.fund_flow_schema import ensure_fund_flow_schema
+from common.db.idempotent_insert import insert_defaults
 from common.db.login_session_schema import ensure_login_session_schema
 from common.db.item_query_indexes import ensure_item_query_indexes
 from common.db.api_keyword_schema import ensure_api_keyword_schema
@@ -48,8 +49,11 @@ from common.db.registration_log_schema import ensure_registration_log_schema
 from common.db.query_indexes import ensure_query_indexes
 from common.db.session import async_engine, async_session_maker
 from common.db.query_conditions import not_deleted
+from common.db.sqlite_schema import initialize_sqlite_database
+from common.db.coordination import get_state_client
 from common.models.card import Card
 from common.models.card_item_relation import CardItemRelation
+from common.models.data_dictionary import XYDataDictionary
 from common.models.listing_monitor_item import LISTING_MONITOR_ITEM_QUERY_INDEXES, ListingMonitorItem
 from common.models.risk_control_log import RISK_LOG_CREATED_INDEX, XYRiskControlLog
 from common.services.notification_types import NOTIFICATION_TYPE_DICTIONARY
@@ -2411,7 +2415,7 @@ class DatabaseInitializer:
                     await self.init_publish_addresses()
 
                     # 6. 初始化Redis平台日
-                    await self.init_redis_platform_day()
+                    await self.init_platform_day()
 
                     # 7. 迁移卡券商品关联数据（从 xy_cards.item_id 到关联表）
                     await self.migrate_card_item_relations()
@@ -2459,7 +2463,7 @@ class DatabaseInitializer:
         # 执行索引迁移
         await self.migrate_indexes()
     
-    async def init_data_dictionaries(self):
+    async def init_data_dictionaries(self, connection=None):
         """幂等初始化数据字典中的枚举值。"""
         items = (
             # 用户结算记录结果与收款方式：管理员修改选项和中文展示统一从字典读取。
@@ -2510,12 +2514,19 @@ class DatabaseInitializer:
             (NOTIFICATION_TYPE_DICTIONARY, "account", "账号状态", 30),
             (NOTIFICATION_TYPE_DICTIONARY, "monitor", "上新监控", 40),
         )
-        async with ddl_connection() as conn:
+        async with (ddl_connection() if connection is None else nullcontext(connection)) as conn:
             await ensure_user_role_dictionary(conn)
             await ensure_user_status_dictionary(conn)
             await ensure_user_login_result_dictionary(conn)
             await ensure_user_anomaly_dictionary(conn)
             for dict_type, dict_value, dict_label, sort_order in items:
+                if conn.dialect.name == "sqlite":
+                    await insert_defaults(conn, XYDataDictionary.__table__, {
+                        "dict_type": dict_type, "dict_value": dict_value,
+                        "dict_label": dict_label, "sort_order": sort_order, "enabled": True,
+                        "created_at": get_beijing_now_naive(), "updated_at": get_beijing_now_naive(),
+                    }, ("dict_type", "dict_value"))
+                    continue
                 await conn.execute(
                     text(
                         "INSERT IGNORE INTO xy_data_dictionaries "
@@ -4144,29 +4155,15 @@ class DatabaseInitializer:
         except Exception as e:
             logger.warning(f"✗ 初始化随机地址默认数据失败（不影响系统运行）: {e}")
 
-    async def init_redis_platform_day(self):
-        """初始化Redis中的平台日"""
-        logger.info("初始化Redis平台日...")
-        
+    async def init_platform_day(self):
+        """原子初始化共享平台日，保留已有日期并避免覆盖其他进程。"""
         try:
-            from common.db.redis_client import get_redis_client
-            
-            redis_client = await get_redis_client()
-            platform_day_key = "platform:day"
-            
-            # 检查Redis中是否已存在平台日
-            existing_day = await redis_client.get(platform_day_key)
-            
-            if existing_day:
-                logger.info(f"✓ Redis平台日已存在: {existing_day}")
-            else:
-                # 设置当前日期为平台日
-                current_day = get_beijing_now_naive().strftime("%Y-%m-%d")
-                await redis_client.set(platform_day_key, current_day)
-                logger.info(f"✓ Redis平台日初始化完成: {current_day}")
-                
-        except Exception as e:
-            logger.warning(f"✗ 初始化Redis平台日失败（不影响系统运行）: {e}")
+            client = await get_state_client()
+            current_day = get_beijing_now_naive().strftime("%Y-%m-%d")
+            if await client.set("platform:day", current_day, nx=True):
+                logger.info("共享平台日初始化完成: {}", current_day)
+        except Exception:
+            logger.exception("初始化共享平台日失败，调度任务将重新尝试")
 
 
     async def migrate_card_item_relations(self):
@@ -4352,4 +4349,8 @@ class DatabaseInitializer:
 async def init_database():
     """由 Backend-Web 在启动时统一初始化主系统数据库。"""
     initializer = DatabaseInitializer()
+    if async_engine.dialect.name == "sqlite":
+        await initialize_sqlite_database(async_engine, initializer)
+        await initializer.init_platform_day()
+        return
     await initializer.init_all()

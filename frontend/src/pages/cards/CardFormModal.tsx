@@ -4,6 +4,7 @@
  * 功能：编辑卡券或复制卡券（预填数据，新建模式）
  * 参照商品管理中的发货配置编辑弹窗
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useState, useEffect } from 'react'
 import type { FormEvent, ChangeEvent } from 'react'
 import { X, Loader2, ImagePlus } from 'lucide-react'
@@ -515,7 +516,7 @@ export function CardFormModal({ cardId, initialData, onClose, onSaved }: CardFor
                   {formData.imageUrls.map((url, index) => (
                     <div key={index} className="relative group">
                       <img
-                        src={url}
+                        src={backendMediaUrl(url)}
                         alt={`图片${index + 1}`}
                         className="w-24 h-24 object-cover rounded-lg border border-gray-200 dark:border-gray-700"
                       />

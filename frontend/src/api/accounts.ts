@@ -1,5 +1,6 @@
 import { get, post, put, del } from '@/utils/request'
 import { ApiBusinessError } from '@/utils/apiError'
+import { backendApiUrl } from '@/utils/backendAddress'
 import type { AccountDetail, ApiResponse } from '@/types'
 
 // API前缀
@@ -793,7 +794,7 @@ export const exportAccountsExcel = async (params: {
   has_password?: boolean | null
 }): Promise<Blob> => {
   const token = localStorage.getItem('auth_token')
-  const response = await fetch(`${COOKIE_PREFIX}/export`, {
+  const response = await fetch(backendApiUrl(`${COOKIE_PREFIX}/export`), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -829,7 +830,7 @@ export const importAccountsExcel = async (file: File, enableAll: boolean): Promi
   const formData = new FormData()
   formData.append('file', file)
   formData.append('enable_all', String(enableAll))
-  const response = await fetch(`${COOKIE_PREFIX}/import`, {
+  const response = await fetch(backendApiUrl(`${COOKIE_PREFIX}/import`), {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${token}`,

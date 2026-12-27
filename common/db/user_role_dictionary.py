@@ -5,7 +5,10 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from common.db.idempotent_insert import insert_defaults
+from common.models.data_dictionary import XYDataDictionary
 from common.models.user import UserRole
+from common.utils.time_utils import get_beijing_now_naive
 
 USER_ROLE_DICTIONARY = "user_role"
 USER_ROLE_DICTIONARY_ITEMS = (
@@ -24,6 +27,13 @@ async def ensure_user_role_dictionary(conn: AsyncConnection) -> None:
         无返回值；已有值、中文名称和启用状态均保持原样。
     """
     for value, label, sort_order in USER_ROLE_DICTIONARY_ITEMS:
+        if conn.dialect.name == "sqlite":
+            now = get_beijing_now_naive()
+            await insert_defaults(conn, XYDataDictionary.__table__, {
+                "dict_type": USER_ROLE_DICTIONARY, "dict_value": value, "dict_label": label,
+                "sort_order": sort_order, "enabled": True, "created_at": now, "updated_at": now,
+            }, ("dict_type", "dict_value"))
+            continue
         await conn.execute(text(
             "INSERT IGNORE INTO xy_data_dictionaries "
             "(dict_type, dict_value, dict_label, sort_order, enabled) "

@@ -53,8 +53,8 @@ class Card(Base):
 
     # 根据类型存储不同内容
     api_config: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment='API配置(JSON)')  # JSON 格式
-    text_content: Mapped[Optional[str]] = mapped_column(LONGTEXT, nullable=True, comment='文本卡券内容')  # 文本卡券内容，使用 LONGTEXT 存储超大内容
-    data_content: Mapped[Optional[str]] = mapped_column(LONGTEXT, nullable=True, comment='批量数据（卡密）内容')  # 批量数据（卡密）内容，使用 LONGTEXT 存储超大内容
+    text_content: Mapped[Optional[str]] = mapped_column(Text().with_variant(LONGTEXT(), 'mysql'), nullable=True, comment='文本卡券内容')
+    data_content: Mapped[Optional[str]] = mapped_column(Text().with_variant(LONGTEXT(), 'mysql'), nullable=True, comment='批量数据（卡密）内容')
     image_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, comment='图片URL')
     image_urls: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment='多图片URL列表(JSON数组，最多3张)')  # JSON数组，最多3张图片
 

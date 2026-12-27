@@ -8,6 +8,7 @@
  * 4. 支持搜索过滤
  * 5. 界面风格与商品管理页面保持一致
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useState, useEffect } from 'react'
 import {
   Ticket, RefreshCw, Trash2, Search, Power, PowerOff, Image,
@@ -599,7 +600,7 @@ export function Cards() {
               <button onClick={() => setIsImagePreviewOpen(false)} className="modal-close">&times;</button>
             </div>
             <div className="modal-body flex items-center justify-center">
-              <img src={previewImageUrl} alt="卡券图片" className="max-w-full max-h-[60vh] object-contain rounded" />
+              <img src={backendMediaUrl(previewImageUrl)} alt="卡券图片" className="max-w-full max-h-[60vh] object-contain rounded" />
             </div>
           </div>
         </div>

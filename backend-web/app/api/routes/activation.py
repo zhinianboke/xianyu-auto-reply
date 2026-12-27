@@ -18,7 +18,7 @@ from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, field_validator
-from sqlalchemy import text
+from sqlalchemy import DateTime, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db_session
@@ -50,7 +50,7 @@ SQL_CHECK_RECENT_LOG = text("""
       AND created_at >= :since
     ORDER BY created_at DESC
     LIMIT 1
-""")
+""").bindparams(bindparam("since", type_=DateTime())).columns(created_at=DateTime())
 
 # 查询指定机器码是否已获取过试用激活码（永久限制，一个机器码只能获取一次）
 SQL_CHECK_TRIAL_EXISTS = text("""
@@ -63,7 +63,7 @@ SQL_CHECK_TRIAL_EXISTS = text("""
 SQL_INSERT_LOG = text("""
     INSERT INTO xy_activation_logs (machine_id, code_type, generated_code, days, ip_address, created_at)
     VALUES (:machine_id, :code_type, :generated_code, :days, :ip_address, :created_at)
-""")
+""").bindparams(bindparam("created_at", type_=DateTime()))
 
 # 查询指定机器码的历史记录（按创建时间倒序）
 SQL_GET_HISTORY = text("""
@@ -72,7 +72,7 @@ SQL_GET_HISTORY = text("""
     WHERE machine_id = :machine_id
     ORDER BY created_at DESC
     LIMIT :limit OFFSET :offset
-""")
+""").columns(created_at=DateTime())
 
 # 查询指定机器码的历史记录总数
 SQL_COUNT_HISTORY = text("""
@@ -217,7 +217,7 @@ async def _check_daily_limit(
     result = await db.execute(SQL_CHECK_RECENT_LOG, {
         "machine_id": machine_id,
         "code_type": code_type,
-        "since": since,
+        "since": since.replace(tzinfo=None),
     })
     row = result.first()
     if row is None:
@@ -263,7 +263,7 @@ async def _save_activation_log(
         "generated_code": generated_code,
         "days": days,
         "ip_address": ip_address,
-        "created_at": _now_bj(),
+        "created_at": _now_bj().replace(tzinfo=None),
     })
     await db.commit()
 

@@ -135,10 +135,10 @@ def ensure_playwright_browser_path() -> Optional[Path]:
     return browser_dir
 
 
-def _get_chromium_revision(browser_package: str) -> str | None:
-    """读取浏览器自动化包要求的 Chromium revision。"""
+def _get_chromium_revision() -> str | None:
+    """读取当前 Playwright 驱动要求的 Chromium revision。"""
     try:
-        package = importlib.import_module(browser_package)
+        package = importlib.import_module("playwright")
         package_dir = Path(package.__file__).parent
         browsers_file = package_dir / "driver" / "package" / "browsers.json"
         browsers = json.loads(browsers_file.read_text(encoding="utf-8"))["browsers"]
@@ -146,21 +146,13 @@ def _get_chromium_revision(browser_package: str) -> str | None:
             if browser.get("name") == "chromium":
                 return str(browser.get("revision") or "").strip() or None
     except Exception as exc:
-        logger.warning(f"读取 {browser_package} Chromium revision 失败: {exc}")
+        logger.warning(f"读取 Playwright Chromium revision 失败: {exc}")
     return None
 
 
-def get_chromium_executable_path(
-    browser_package: str = "playwright",
-    *,
-    strict_revision: bool = False,
-) -> Optional[str]:
+def get_chromium_executable_path() -> Optional[str]:
     """
-    定位指定自动化包对应的 Chromium 可执行文件路径
-
-    Args:
-        browser_package: ``playwright`` 或 ``patchright``，用于匹配各自要求的 revision。
-        strict_revision: 是否只接受该包要求的精确 revision。
+    定位当前 Playwright 驱动对应的 Chromium，不选用缓存中的其他版本。
 
     Returns:
         Chromium 可执行文件的完整路径，未找到则返回 None
@@ -168,25 +160,9 @@ def get_chromium_executable_path(
     browser_dir = get_playwright_browser_dir()
     if browser_dir and browser_dir.exists():
         try:
-            chromium_dirs = [
-                d for d in browser_dir.iterdir()
-                if d.is_dir() and "chromium" in d.name.lower()
-            ]
-            revision = _get_chromium_revision(browser_package)
-            if strict_revision and not revision:
-                return None
+            revision = _get_chromium_revision()
             if revision:
-                preferred_name = f"chromium-{revision}".lower()
-                preferred_dirs = [
-                    directory
-                    for directory in chromium_dirs
-                    if directory.name.lower() == preferred_name
-                ]
-                if preferred_dirs:
-                    chromium_dirs = preferred_dirs
-                elif strict_revision:
-                    return None
-            for cdir in chromium_dirs:
+                cdir = browser_dir / f"chromium-{revision}"
                 candidates = [
                     cdir / "chrome-win64" / "chrome.exe",
                     cdir / "chrome-win" / "chrome.exe",
@@ -195,7 +171,7 @@ def get_chromium_executable_path(
                     cdir / "chrome-mac" / "Chromium.app" / "Contents" / "MacOS" / "Chromium",
                 ]
                 for candidate in candidates:
-                    if candidate.exists():
+                    if candidate.is_file():
                         return str(candidate)
         except Exception as e:
             logger.warning(f"定位 Chromium 可执行文件失败: {e}")

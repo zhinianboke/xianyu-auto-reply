@@ -12,15 +12,21 @@ from uuid import uuid4
 
 from loguru import logger
 
-from common.db.redis_client import get_redis_client
+from common.db.redis_client import DistributedLock
 from common.utils.xianyu_message_parser import extract_send_rejection, extract_sent_message_id
 from common.utils.xianyu_official_accounts import normalize_goofish_user_id
 
-REDIS_TIMEOUT_SECONDS = 1.0
+COOLDOWN_OPERATION_TIMEOUT_SECONDS = 1.0
 WEBSOCKET_SEND_TIMEOUT_SECONDS = 2.0
 RECEIPT_TIMEOUT_SECONDS = 10.0
 ECHO_RETENTION_SECONDS = 60
 MAX_TRACKED_CONFIRMATIONS = 1024
+
+
+class _AiPreReplyCooldown(DistributedLock):
+    """保留既有冷却键，以便与仍在运行的 Redis 版进程共享冷却。"""
+
+    LOCK_PREFIX = ""
 
 
 class AIPreReplyReceipts:
@@ -128,10 +134,11 @@ async def send_ai_pre_reply(
     scope = json.dumps([str(instance.cookie_id), buyer_id, str(item_id or "").strip()], ensure_ascii=False)
     key = f"ai_pre_reply:cooldown:{sha256(scope.encode('utf-8')).hexdigest()}"
     try:
-        async with asyncio.timeout(REDIS_TIMEOUT_SECONDS):
-            redis = await get_redis_client()
-            cooldown = redis.lock(key, timeout=settings["ai_pre_reply_cooldown_minutes"] * 60, blocking=False)
-            claimed = await cooldown.acquire()
+        async with asyncio.timeout(COOLDOWN_OPERATION_TIMEOUT_SECONDS):
+            cooldown = _AiPreReplyCooldown(
+                key, expire=settings["ai_pre_reply_cooldown_minutes"] * 60,
+            )
+            claimed = await cooldown.acquire(blocking=False)
     except Exception:
         logger.exception("【{}】获取 AI 生成前确认消息冷却失败: chat_id={}", instance.cookie_id, chat_id)
         if reply_trace is not None:
@@ -144,7 +151,7 @@ async def send_ai_pre_reply(
         return
     if is_paused():
         try:
-            async with asyncio.timeout(REDIS_TIMEOUT_SECONDS):
+            async with asyncio.timeout(COOLDOWN_OPERATION_TIMEOUT_SECONDS):
                 await cooldown.release()
         except Exception:
             logger.exception("【{}】释放未发送的 AI 前置确认冷却失败: chat_id={}", instance.cookie_id, chat_id)

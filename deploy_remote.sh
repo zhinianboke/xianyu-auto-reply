@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==========================================
 # 闲鱼自动回复系统 - 远程 MySQL/Redis 一键部署脚本
-# 使用外部（远程）MySQL 和 Redis，仅启动应用服务（不内置 mysql/redis 容器）
+# 数据库可选远程 MySQL 或本机 SQLite；Redis 在 SQLite 模式下可关闭
 # 自动生成 docker-compose.remote.yml 与 .env.remote 并拉取镜像启动
 # 用法: bash deploy_remote.sh
 # ==========================================
@@ -40,22 +40,67 @@ else
 fi
 
 export COMPOSE_PROJECT_NAME=xianyu-auto-reply
-DC_CMD="$DC -f $COMPOSE_FILE --env-file $ENV_FILE"
+read -r -a DC_CMD <<< "$DC"
+DC_CMD+=(-f "$COMPOSE_FILE" --env-file "$ENV_FILE")
+printf -v printable_compose '%q ' "${DC_CMD[@]}"
 
 echo -e "${CYAN}[信息] Docker: $(docker --version)${NC}"
 echo -e "${CYAN}[信息] Compose: $DC${NC}"
 echo -e "${CYAN}[信息] 项目目录: $WORK_DIR${NC}"
 echo ""
 
+# Shell 环境变量优先；只读取指定配置，不执行 .env。
+read_env_setting() {
+    [ -f "$ENV_FILE" ] || return 0
+    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*(.*)$/\2/p" "$ENV_FILE" |
+        tail -n 1 |
+        sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^['\"](.*)['\"]$/\1/"
+}
+
+resolve_storage_settings() {
+    local redis_setting
+    DB_TYPE=${DB_TYPE-$(read_env_setting DB_TYPE)}
+    DB_TYPE=$(printf '%s' "$DB_TYPE" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    DB_TYPE=${DB_TYPE:-mysql}
+    case "$DB_TYPE" in
+        mysql|sqlite) ;;
+        *)
+            printf '[错误] DB_TYPE 只支持 mysql 或 sqlite，当前值：%s\n' "$DB_TYPE" >&2
+            exit 1
+            ;;
+    esac
+
+    redis_setting=${REDIS_ENABLED-$(read_env_setting REDIS_ENABLED)}
+    redis_setting=$(printf '%s' "$redis_setting" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    case "$redis_setting" in
+        '') if [ "$DB_TYPE" = mysql ]; then REDIS_ENABLED=true; else REDIS_ENABLED=false; fi ;;
+        true|t|yes|y|on|1) REDIS_ENABLED=true ;;
+        false|f|no|n|off|0) REDIS_ENABLED=false ;;
+        *)
+            printf '[错误] REDIS_ENABLED 只支持布尔值，留空时随数据库类型。\n' >&2
+            exit 1
+            ;;
+    esac
+    if [ "$DB_TYPE" = mysql ] && [ "$REDIS_ENABLED" = false ]; then
+        printf '[错误] MySQL 模式要求启用 Redis。\n' >&2
+        exit 1
+    fi
+    export DB_TYPE REDIS_ENABLED
+}
+
 # ========== 生成 .env.remote 配置文件 ==========
 if [ ! -f "$ENV_FILE" ]; then
     echo -e "${YELLOW}[提示] 首次部署，生成默认配置文件 .env.remote${NC}"
-    cat > "$ENV_FILE" << 'ENVEOF'
+    local_redis_setting=${REDIS_ENABLED-}
+    resolve_storage_settings
+    printf '# 数据库类型：默认 mysql；可选 sqlite\nDB_TYPE=%s\n' "$DB_TYPE" > "$ENV_FILE"
+    printf '# Redis 留空随数据库类型；显式设置 true 或 false。\nREDIS_ENABLED=%s\n\n' "${local_redis_setting:+$REDIS_ENABLED}" >> "$ENV_FILE"
+    cat >> "$ENV_FILE" << 'ENVEOF'
 # ==========================================
 # 闲鱼自动回复系统 - 远程 MySQL / Redis 环境变量配置
 # ==========================================
 
-# ========== 远程 MySQL 配置（必填，请改成你的远程数据库地址） ==========
+# ========== 远程 MySQL 配置（DB_TYPE=mysql 时必填） ==========
 # 注意：不要填 localhost / 127.0.0.1（容器内会指向容器自身）
 # 远程库需提前创建好 MYSQL_DATABASE，并授权 MYSQL_USER 可从部署机 IP 远程访问
 # 建议远程 MySQL 持久设置 max_connect_errors=100000；出现 1129 时需由管理员执行 FLUSH HOSTS
@@ -83,6 +128,7 @@ DB_CONNECT_TIMEOUT=10
 # 同样不要填 localhost / 127.0.0.1
 REDIS_HOST=your-remote-redis-host
 REDIS_PORT=6379
+REDIS_USERNAME=
 # 有密码时填写实际密码；无密码时填写 REDIS_PASSWORD=（保留空值）
 # 删除 REDIS_PASSWORD 整个配置项才会使用默认密码 xianyu@2026
 REDIS_PASSWORD=xianyu@2026
@@ -168,22 +214,46 @@ ENABLE_REMOTE_ANNOUNCEMENTS=true
 ENABLE_REMOTE_POPUP_ANNOUNCEMENTS=true
 ENVEOF
     echo -e "${GREEN}✓ 已生成 .env.remote 文件${NC}"
-    echo -e "${RED}[重要] 请先编辑 $ENV_FILE 填写远程 MYSQL_HOST / REDIS_HOST 等连接信息，${NC}"
+    echo -e "${RED}[重要] 请先编辑 $ENV_FILE 选择数据库类型并按所选模式填写连接信息，${NC}"
     echo -e "${RED}       填写完成后重新运行 bash deploy_remote.sh${NC}"
     exit 0
 fi
 
 # 仅补齐缺失配置，保留已有值；可信地址引用实际前端 IP，不扩大为整个容器网段。
-for proxy_setting in 'FRONTEND_BIND_ADDRESS=0.0.0.0' 'XIANYU_NETWORK_SUBNET=172.30.56.0/24' 'FRONTEND_IPV4_ADDRESS=172.30.56.10' 'TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128,${FRONTEND_IPV4_ADDRESS}/32'; do
+if ! grep -qE '^[[:space:]]*(export[[:space:]]+)?DB_TYPE[[:space:]]*=' "$ENV_FILE"; then
+    printf '\nDB_TYPE=%s\n' "${DB_TYPE:-mysql}" >> "$ENV_FILE"
+fi
+if [ "${REDIS_ENABLED+x}" = x ] && ! grep -qE '^[[:space:]]*(export[[:space:]]+)?REDIS_ENABLED[[:space:]]*=' "$ENV_FILE"; then
+    printf 'REDIS_ENABLED=%s\n' "$REDIS_ENABLED" >> "$ENV_FILE"
+fi
+for proxy_setting in 'FRONTEND_BIND_ADDRESS=0.0.0.0' 'XIANYU_NETWORK_SUBNET=172.30.56.0/24' 'FRONTEND_IPV4_ADDRESS=172.30.56.10'; do
     proxy_key=${proxy_setting%%=*}
     if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?${proxy_key}[[:space:]]*=" "$ENV_FILE"; then
         printf '\n%s\n' "$proxy_setting" >> "$ENV_FILE"
     fi
 done
 
+# Resolve the default trusted proxy against the effective frontend address before
+# Compose interpolates the generated file. Compose does not recursively expand
+# variable references contained inside another variable's default expression.
+frontend_ipv4_address=${FRONTEND_IPV4_ADDRESS-$(read_env_setting FRONTEND_IPV4_ADDRESS)}
+frontend_ipv4_address=${frontend_ipv4_address:-172.30.56.10}
+if [ "${TRUSTED_PROXY_CIDRS+x}" = x ]; then
+    trusted_proxy_cidrs=$TRUSTED_PROXY_CIDRS
+elif grep -qE '^[[:space:]]*(export[[:space:]]+)?TRUSTED_PROXY_CIDRS[[:space:]]*=' "$ENV_FILE"; then
+    trusted_proxy_cidrs=$(read_env_setting TRUSTED_PROXY_CIDRS)
+else
+    trusted_proxy_cidrs="127.0.0.1/32,::1/128,${frontend_ipv4_address}/32"
+fi
+trusted_proxy_cidrs=${trusted_proxy_cidrs//\$\{FRONTEND_IPV4_ADDRESS\}/$frontend_ipv4_address}
+export TRUSTED_PROXY_CIDRS=$trusted_proxy_cidrs
+
 # ========== 生成 docker-compose.remote.yml（远程镜像 + 远程 MySQL/Redis） ==========
 echo "[信息] 生成 docker-compose.remote.yml..."
-cat > "$COMPOSE_FILE" << 'COMPOSEEOF'
+resolve_storage_settings
+# 固定两项模式值，后续 Compose 运维命令与本次拓扑一致。
+sed -e "s/^      - DB_TYPE=.*/      - DB_TYPE=$DB_TYPE/" \
+    -e "s/^      - REDIS_ENABLED=.*/      - REDIS_ENABLED=$REDIS_ENABLED/" > "$COMPOSE_FILE" << 'COMPOSEEOF'
 # Docker Compose 配置文件 - 远程 MySQL / Redis 版
 # 闲鱼自动回复系统 - 使用外部（远程）MySQL 和 Redis，仅启动应用服务
 # 由 deploy_remote.sh 自动生成，请勿手动修改
@@ -198,7 +268,10 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
-      - MYSQL_HOST=${MYSQL_HOST}
+      - DB_TYPE=mysql
+      - REDIS_ENABLED=true
+      - SQLITE_PATH=/app/data/xianyu.db
+      - MYSQL_HOST=${MYSQL_HOST:-}
       - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
@@ -210,8 +283,9 @@ services:
       - DB_POOL_PRE_PING=${DB_POOL_PRE_PING:-true}
       - DB_POOL_USE_LIFO=${DB_POOL_USE_LIFO:-true}
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
-      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_HOST=${REDIS_HOST:-}
       - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -232,7 +306,7 @@ services:
       - ONLINE_INSTALL_TIMEOUT=${ONLINE_INSTALL_TIMEOUT:-7200}
       - ONLINE_INSTALL_RETENTION_SECONDS=${ONLINE_INSTALL_RETENTION_SECONDS:-86400}
       - HOST=0.0.0.0
-      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS-127.0.0.1/32,::1/128,${FRONTEND_IPV4_ADDRESS:-172.30.56.10}/32}
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS}
       - JWT_ALGORITHM=HS256
       - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       - REFRESH_TOKEN_EXPIRE_MINUTES=${REFRESH_TOKEN_EXPIRE_MINUTES:-10080}
@@ -272,6 +346,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/backend_web:/app/backend-web/logs
+      - ./xianyu_auto_reply/sqlite:/app/data
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/backups:/app/backups
     networks:
@@ -290,7 +365,10 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
-      - MYSQL_HOST=${MYSQL_HOST}
+      - DB_TYPE=mysql
+      - REDIS_ENABLED=true
+      - SQLITE_PATH=/app/data/xianyu.db
+      - MYSQL_HOST=${MYSQL_HOST:-}
       - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
@@ -302,8 +380,9 @@ services:
       - DB_POOL_PRE_PING=${DB_POOL_PRE_PING:-true}
       - DB_POOL_USE_LIFO=${DB_POOL_USE_LIFO:-true}
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
-      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_HOST=${REDIS_HOST:-}
       - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -337,6 +416,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/websocket:/app/websocket/logs
+      - ./xianyu_auto_reply/sqlite:/app/data
       - ./xianyu_auto_reply/static:/app/static
       - ./xianyu_auto_reply/browser_data:/app/browser_data
     networks:
@@ -358,7 +438,10 @@ services:
     restart: unless-stopped
     environment:
       - ENVIRONMENT=production
-      - MYSQL_HOST=${MYSQL_HOST}
+      - DB_TYPE=mysql
+      - REDIS_ENABLED=true
+      - SQLITE_PATH=/app/data/xianyu.db
+      - MYSQL_HOST=${MYSQL_HOST:-}
       - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-xianyu}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-xianyu@2026}
@@ -370,8 +453,9 @@ services:
       - DB_POOL_PRE_PING=${DB_POOL_PRE_PING:-true}
       - DB_POOL_USE_LIFO=${DB_POOL_USE_LIFO:-true}
       - DB_CONNECT_TIMEOUT=${DB_CONNECT_TIMEOUT:-10}
-      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_HOST=${REDIS_HOST:-}
       - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD-xianyu@2026}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_POOL_SIZE=${REDIS_POOL_SIZE:-800}
@@ -401,6 +485,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./xianyu_auto_reply/logs/scheduler:/app/scheduler/logs
+      - ./xianyu_auto_reply/sqlite:/app/data
       - ./xianyu_auto_reply/static:/app/static:ro
       - ./xianyu_auto_reply/backups:/app/backups
     networks:
@@ -441,41 +526,43 @@ networks:
       config:
         - subnet: ${XIANYU_NETWORK_SUBNET:-172.30.56.0/24}
 COMPOSEEOF
+"${DC_CMD[@]}" config --quiet
 echo -e "${GREEN}✓ docker-compose.remote.yml 已生成${NC}"
 echo ""
 
 # ========== 校验远程连接配置 ==========
-mysql_host=$(grep -E "^MYSQL_HOST=" "$ENV_FILE" 2>/dev/null | cut -d '=' -f2- | tr -d '\r' | xargs)
-redis_host=$(grep -E "^REDIS_HOST=" "$ENV_FILE" 2>/dev/null | cut -d '=' -f2- | tr -d '\r' | xargs)
+check_remote_host() {
+    local key="$1" host="$2" placeholder="$3"
+    if [ -z "$host" ] || [ "$host" = "$placeholder" ]; then
+        echo -e "${RED}错误: 请先在 $ENV_FILE 中填写真实的 $key${NC}"
+        exit 1
+    fi
+    case "$host" in
+        localhost|127.0.0.1|::1)
+            echo -e "${YELLOW}[警告] $key=$host 指向容器自身；若在宿主机，请改用容器可访问的宿主机地址。${NC}"
+            ;;
+    esac
+}
 
-if [ -z "$mysql_host" ] || [ "$mysql_host" = "your-remote-mysql-host" ]; then
-    echo -e "${RED}错误: 请先在 $ENV_FILE 中填写真实的 MYSQL_HOST（远程数据库地址）${NC}"
-    exit 1
+if [ "$DB_TYPE" = mysql ]; then
+    mysql_host=${MYSQL_HOST-$(read_env_setting MYSQL_HOST)}
+    check_remote_host MYSQL_HOST "$mysql_host" your-remote-mysql-host
+    echo -e "${CYAN}[信息] 远程 MySQL: $mysql_host${NC}"
+else
+    echo -e "${CYAN}[信息] 数据库：本机持久化 SQLite${NC}"
 fi
-if [ -z "$redis_host" ] || [ "$redis_host" = "your-remote-redis-host" ]; then
-    echo -e "${RED}错误: 请先在 $ENV_FILE 中填写真实的 REDIS_HOST（远程 Redis 地址）${NC}"
-    exit 1
+if [ "$REDIS_ENABLED" = true ]; then
+    redis_host=${REDIS_HOST-$(read_env_setting REDIS_HOST)}
+    check_remote_host REDIS_HOST "$redis_host" your-remote-redis-host
+    echo -e "${CYAN}[信息] 远程 Redis: $redis_host${NC}"
+else
+    echo -e "${CYAN}[信息] Redis 已关闭${NC}"
 fi
-
-case "$mysql_host" in
-    localhost|127.0.0.1)
-        echo -e "${YELLOW}[警告] MYSQL_HOST=$mysql_host，容器内的 localhost 指向容器自身，${NC}"
-        echo -e "${YELLOW}       若数据库在宿主机上，请改用 host.docker.internal 或宿主机内网 IP${NC}"
-        ;;
-esac
-case "$redis_host" in
-    localhost|127.0.0.1)
-        echo -e "${YELLOW}[警告] REDIS_HOST=$redis_host，容器内的 localhost 指向容器自身，${NC}"
-        echo -e "${YELLOW}       若 Redis 在宿主机上，请改用 host.docker.internal 或宿主机内网 IP${NC}"
-        ;;
-esac
-
-echo -e "${CYAN}[信息] 远程 MySQL: $mysql_host${NC}"
-echo -e "${CYAN}[信息] 远程 Redis: $redis_host${NC}"
 echo ""
 
 # ========== 创建挂载目录 ==========
 mkdir -p \
+    "$WORK_DIR/xianyu_auto_reply/sqlite" \
     "$WORK_DIR/xianyu_auto_reply/logs/backend_web" \
     "$WORK_DIR/xianyu_auto_reply/logs/websocket" \
     "$WORK_DIR/xianyu_auto_reply/logs/scheduler" \
@@ -485,23 +572,23 @@ mkdir -p \
 
 # ========== 部署 ==========
 echo -e "${YELLOW}步骤 1/3: 拉取最新镜像（旧容器保持运行，减少停机时间）...${NC}"
-$DC_CMD pull
+"${DC_CMD[@]}" pull
 echo -e "${GREEN}✓ 镜像拉取完成${NC}"
 
 echo ""
 echo -e "${YELLOW}步骤 2/3: 停止旧容器（仅本项目）...${NC}"
-$DC_CMD down 2>/dev/null || true
+"${DC_CMD[@]}" down --remove-orphans
 echo -e "${GREEN}✓ 旧容器已清理${NC}"
 
 echo ""
 echo -e "${YELLOW}步骤 3/3: 启动服务...${NC}"
-$DC_CMD up -d
+"${DC_CMD[@]}" up -d
 echo -e "${GREEN}✓ 服务已启动${NC}"
 
 echo ""
 echo "[信息] 等待服务启动..."
 sleep 15
-$DC_CMD ps
+"${DC_CMD[@]}" ps
 
 # 读取端口配置
 frontend_port=$(grep -E "^FRONTEND_PORT=" "$ENV_FILE" 2>/dev/null | cut -d '=' -f2 | tr -d '\r' || echo "9000")
@@ -525,7 +612,7 @@ echo "  后端 / WebSocket / Scheduler: 仅项目容器网络访问"
 echo "  公网直连（需对外绑定并放行端口）: http://服务器公网IP:${frontend_port}"
 echo ""
 echo "常用命令："
-echo "  查看日志: $DC_CMD logs -f"
-echo "  停止服务: $DC_CMD down"
-echo "  重启服务: $DC_CMD restart"
+echo "  查看日志: ${printable_compose}logs -f"
+echo "  停止服务: ${printable_compose}down"
+echo "  重启服务: ${printable_compose}restart"
 echo ""

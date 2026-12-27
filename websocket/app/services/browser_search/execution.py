@@ -28,12 +28,17 @@ async def search_items(payload: ItemBrowserSearchRequest) -> dict[str, Any]:
     if not payload.keyword.strip():
         raise HTTPException(400, "关键词不能为空")
     async with async_session_maker() as session:
+        cookie_length = (
+            func.length(XYAccount.cookie)
+            if session.get_bind().dialect.name == "sqlite"
+            else func.char_length(XYAccount.cookie)
+        )
         result = await session.execute(
             select(XYAccount.cookie)
             .where(
                 XYAccount.owner_id == payload.user_id,
                 XYAccount.status == "active",
-                func.char_length(XYAccount.cookie) > 50,
+                cookie_length > 50,
             )
             .order_by(XYAccount.id)
             .limit(1)

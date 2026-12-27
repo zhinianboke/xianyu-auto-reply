@@ -21,6 +21,8 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from dotenv import dotenv_values
+
 from launcher.browser_setup import ensure_playwright_browser_path
 from launcher.config_store import preserve_geetest_env
 from launcher.frontend_handler import FrontendHandler
@@ -119,23 +121,30 @@ class ServiceManager:
         # 否则 scheduler 写入的备份文件 backend-web 无法读取下载（本地源码模式各服务 cwd 不同）
         backup_dir = (self.project_root / "backups").as_posix()
         internal_api_token = config.get("internal_api_token") or secrets.token_urlsafe(32)
+        mysql_env = (
+            f"MYSQL_HOST={config.get('mysql_host') or 'localhost'}\n"
+            f"MYSQL_PORT={config.get('mysql_port') or '3306'}\n"
+            f"MYSQL_USER={config.get('mysql_user', '')}\n"
+            f"MYSQL_PASSWORD={config.get('mysql_password', '')}\n"
+            f"MYSQL_DATABASE={config.get('mysql_database', '')}\n"
+        )
+        redis_env = (
+            f"REDIS_HOST={config.get('redis_host') or 'localhost'}\n"
+            f"REDIS_PORT={config.get('redis_port') or '6379'}\n"
+            f"REDIS_USERNAME={config.get('redis_username', '')}\n"
+            f"REDIS_PASSWORD={config.get('redis_password', '')}\n"
+            f"REDIS_DB={config.get('redis_db') or '0'}\n"
+            f"{_REDIS_POOL_ENV}"
+        )
 
         # backend-web .env
         backend_env = (
             f"ENVIRONMENT=production\n"
             f"LOG_LEVEL=INFO\n"
-            f"MYSQL_HOST={config['mysql_host']}\n"
-            f"MYSQL_PORT={config['mysql_port']}\n"
-            f"MYSQL_USER={config['mysql_user']}\n"
-            f"MYSQL_PASSWORD={config['mysql_password']}\n"
-            f"MYSQL_DATABASE={config['mysql_database']}\n"
+            f"{mysql_env}"
             f"{_DB_POOL_SERVICE_ENV['backend-web']}"
             f"{_DB_POOL_COMMON_ENV}"
-            f"REDIS_HOST={config['redis_host']}\n"
-            f"REDIS_PORT={config['redis_port']}\n"
-            f"REDIS_PASSWORD={config['redis_password']}\n"
-            f"REDIS_DB={config['redis_db']}\n"
-            f"{_REDIS_POOL_ENV}"
+            f"{redis_env}"
             f"BACKEND_WEB_PORT=8089\n"
             f"ONLINE_INSTALL_CONNECT_TIMEOUT={config.get('online_install_connect_timeout', 60)}\n"
             f"ONLINE_INSTALL_TIMEOUT={config.get('online_install_timeout', 7200)}\n"
@@ -157,18 +166,10 @@ class ServiceManager:
         websocket_env = (
             f"ENVIRONMENT=production\n"
             f"LOG_LEVEL=INFO\n"
-            f"MYSQL_HOST={config['mysql_host']}\n"
-            f"MYSQL_PORT={config['mysql_port']}\n"
-            f"MYSQL_USER={config['mysql_user']}\n"
-            f"MYSQL_PASSWORD={config['mysql_password']}\n"
-            f"MYSQL_DATABASE={config['mysql_database']}\n"
+            f"{mysql_env}"
             f"{_DB_POOL_SERVICE_ENV['websocket']}"
             f"{_DB_POOL_COMMON_ENV}"
-            f"REDIS_HOST={config['redis_host']}\n"
-            f"REDIS_PORT={config['redis_port']}\n"
-            f"REDIS_PASSWORD={config['redis_password']}\n"
-            f"REDIS_DB={config['redis_db']}\n"
-            f"{_REDIS_POOL_ENV}"
+            f"{redis_env}"
             f"WEBSOCKET_PORT=8090\n"
             f"MAX_CAPTCHA_CONCURRENT=1\n"
             f"BROWSER_HEADLESS=true\n"
@@ -183,18 +184,10 @@ class ServiceManager:
         scheduler_env = (
             f"ENVIRONMENT=production\n"
             f"LOG_LEVEL=INFO\n"
-            f"MYSQL_HOST={config['mysql_host']}\n"
-            f"MYSQL_PORT={config['mysql_port']}\n"
-            f"MYSQL_USER={config['mysql_user']}\n"
-            f"MYSQL_PASSWORD={config['mysql_password']}\n"
-            f"MYSQL_DATABASE={config['mysql_database']}\n"
+            f"{mysql_env}"
             f"{_DB_POOL_SERVICE_ENV['scheduler']}"
             f"{_DB_POOL_COMMON_ENV}"
-            f"REDIS_HOST={config['redis_host']}\n"
-            f"REDIS_PORT={config['redis_port']}\n"
-            f"REDIS_PASSWORD={config['redis_password']}\n"
-            f"REDIS_DB={config['redis_db']}\n"
-            f"{_REDIS_POOL_ENV}"
+            f"{redis_env}"
             f"SCHEDULER_PORT=8091\n"
             f"REDELIVERY_INTERVAL=5\n"
             f"RATE_INTERVAL=20\n"
@@ -213,6 +206,39 @@ class ServiceManager:
         
         for service_name, env_content in env_map.items():
             env_path = self.project_root / service_name / ".env"
+            database_env = dotenv_values(env_path, encoding="utf-8") if env_path.is_file() else {}
+            db_type = str(config.get("db_type", "mysql")).strip().lower()
+            if db_type not in {"mysql", "sqlite"}:
+                raise ValueError("DB_TYPE 只支持 mysql 或 sqlite")
+            redis_enabled = config.get("redis_enabled", db_type == "mysql")
+            if isinstance(redis_enabled, str):
+                normalized = redis_enabled.strip().lower()
+                if normalized not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
+                    raise ValueError("REDIS_ENABLED 必须为有效布尔值")
+                redis_enabled = normalized in {"true", "1", "yes", "on"}
+            redis_enabled = bool(redis_enabled)
+            if db_type == "mysql" and not redis_enabled:
+                raise ValueError("MySQL 模式要求启用 Redis")
+            sqlite_path = str(config.get("sqlite_path") or database_env.get("SQLITE_PATH") or "data/xianyu.db")
+            storage_env = (
+                f"DB_TYPE={db_type}\n"
+                f"SQLITE_PATH={sqlite_path}\n"
+                f"REDIS_ENABLED={'true' if redis_enabled else 'false'}\n"
+            )
+            env_content = storage_env + env_content
+            # Missing launcher fields are filled from the existing service file instead of
+            # overwriting MySQL/Redis credentials with empty strings on a first SQLite run.
+            for key, env_name in (
+                ("mysql_host", "MYSQL_HOST"), ("mysql_port", "MYSQL_PORT"),
+                ("mysql_user", "MYSQL_USER"), ("mysql_password", "MYSQL_PASSWORD"),
+                ("mysql_database", "MYSQL_DATABASE"), ("redis_host", "REDIS_HOST"),
+                ("redis_port", "REDIS_PORT"), ("redis_username", "REDIS_USERNAME"),
+                ("redis_password", "REDIS_PASSWORD"),
+                ("redis_db", "REDIS_DB"),
+            ):
+                if key not in config and database_env.get(env_name) is not None:
+                    old_value = database_env[env_name]
+                    env_content = env_content.replace(f"{env_name}=\n", f"{env_name}={old_value}\n", 1)
             if service_name == "backend-web":
                 env_content = preserve_geetest_env(env_path, env_content)
             env_path.write_text(env_content, encoding="utf-8")

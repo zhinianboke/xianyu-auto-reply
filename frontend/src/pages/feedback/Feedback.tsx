@@ -8,6 +8,7 @@
  * 4. 支持对话形式多次回复
  */
 import { useState, useEffect, useRef } from 'react'
+import { backendApiUrl, backendMediaUrl } from '@/utils/backendAddress'
 import { motion } from 'framer-motion'
 import {
   MessageSquarePlus,
@@ -219,7 +220,7 @@ export default function Feedback() {
     try {
       const formData = new FormData()
       formData.append('image', file)
-      const response = await fetch('/api/v1/upload/upload-image', {
+      const response = await fetch(backendApiUrl('/api/v1/upload/upload-image'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
@@ -645,7 +646,7 @@ export default function Feedback() {
                 <div className="flex flex-wrap gap-2">
                   {formImages.map((img, idx) => (
                     <div key={idx} className="relative w-16 h-16 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
-                      <img src={img} alt="" className="w-full h-full object-cover" />
+                      <img src={backendMediaUrl(img)} alt="" className="w-full h-full object-cover" />
                       <button
                         type="button"
                         onClick={() => setFormImages(formImages.filter((_, i) => i !== idx))}
@@ -729,8 +730,8 @@ export default function Feedback() {
                   <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-700">
                     <div className="flex flex-wrap gap-2">
                       {detailData.images.map((img, idx) => (
-                        <a key={idx} href={img} target="_blank" rel="noopener noreferrer">
-                          <img src={img} alt="" className="w-16 h-16 object-cover rounded-lg border border-slate-200 dark:border-slate-700" />
+                        <a key={idx} href={backendMediaUrl(img)} target="_blank" rel="noopener noreferrer">
+                          <img src={backendMediaUrl(img)} alt="" className="w-16 h-16 object-cover rounded-lg border border-slate-200 dark:border-slate-700" />
                         </a>
                       ))}
                     </div>

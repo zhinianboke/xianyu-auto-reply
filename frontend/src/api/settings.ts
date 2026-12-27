@@ -1,4 +1,5 @@
 import { get, post, put } from '@/utils/request'
+import { backendApiUrl } from '@/utils/backendAddress'
 import type {
   ApiResponse,
   AuthFooterAdSettings,
@@ -359,7 +360,7 @@ export const getBackupList = async (): Promise<{ backups: Array<{ filename: stri
 // 下载数据库备份（管理员）
 export const downloadDatabaseBackup = (): string => {
   const token = localStorage.getItem('auth_token')
-  return `${ADMIN_PREFIX}/backup/download?token=${token}`
+  return backendApiUrl(`${ADMIN_PREFIX}/backup/download?token=${token}`)
 }
 
 // 上传数据库备份（管理员）

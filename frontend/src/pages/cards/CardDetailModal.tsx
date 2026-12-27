@@ -3,6 +3,7 @@
  * 
  * 功能：以只读方式展示卡券的详细信息
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { X } from 'lucide-react'
 import type { CardData } from '@/api/cards'
 
@@ -121,7 +122,7 @@ export function CardDetailModal({ card, onClose, zIndex = 60 }: CardDetailModalP
                 {card.image_urls.map((url, i) => (
                   <img
                     key={i}
-                    src={url}
+                    src={backendMediaUrl(url)}
                     alt={`图片${i + 1}`}
                     className="w-24 h-24 object-cover rounded-lg border border-gray-200 dark:border-gray-700"
                   />
@@ -134,7 +135,7 @@ export function CardDetailModal({ card, onClose, zIndex = 60 }: CardDetailModalP
               <span className="text-gray-500 dark:text-gray-400 font-medium">卡券图片：</span>
               <div className="mt-2">
                 <img
-                  src={card.image_url}
+                  src={backendMediaUrl(card.image_url)}
                   alt="卡券图片"
                   className="w-24 h-24 object-cover rounded-lg border border-gray-200 dark:border-gray-700"
                 />

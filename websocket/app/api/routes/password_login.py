@@ -22,7 +22,10 @@ from fastapi import APIRouter, Depends, Query
 from loguru import logger
 from pydantic import BaseModel
 from sqlalchemy import update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from common.core.config import get_settings
+from common.db.engines import create_database_async_engine
 from common.models.token_cache import TokenCache
 from common.utils.time_utils import get_beijing_now_naive
 from app.api.deps import require_internal_auth
@@ -315,9 +318,6 @@ def _save_login_result(
     from datetime import datetime, timedelta, timezone
     
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    
-    from common.core.config import BaseConfig
     from common.models.xy_account import XYAccount
     from common.services.account_limit_service import AccountLimitExceededError, AccountLimitService
     from common.utils.cookie_refresh import clear_cookie_refresh_snapshot
@@ -411,17 +411,7 @@ def _save_login_result(
             async def save_to_db():
                 # 一次性事件循环内的临时引擎：仅需极小连接池，并加连接超时；
                 # 用 try/finally 确保引擎及其连接池始终被释放，避免每次密码登录泄漏连接。
-                config = BaseConfig()
-                engine = create_async_engine(
-                    config.async_database_url,
-                    echo=False,
-                    pool_pre_ping=config.db_pool_pre_ping,
-                    pool_size=1,
-                    max_overflow=2,
-                    pool_timeout=config.db_pool_timeout,
-                    pool_recycle=config.db_pool_recycle,
-                    connect_args={"connect_timeout": config.db_connect_timeout},
-                )
+                engine = create_database_async_engine(get_settings(), isolated=True)
                 session_maker = async_sessionmaker(engine, expire_on_commit=False)
                 try:
                     return await _do_save(session_maker)

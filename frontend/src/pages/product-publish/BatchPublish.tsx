@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 批量发布页面
  *
  * 功能：
@@ -7,6 +7,7 @@
  * 3. 提交批量发布任务（后台异步执行）
  * 4. 轮询任务进度，展示完成状态
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { motion } from 'framer-motion'
 import { Layers, CheckCircle, XCircle, Clock, Play, Loader2 } from 'lucide-react'
@@ -291,7 +292,7 @@ export function BatchPublish() {
                       <input type="checkbox" className="w-4 h-4 text-blue-600 rounded accent-blue-500"
                         checked={checked} onChange={() => toggleMaterial(m.id)} />
                       {m.images?.[0] ? (
-                        <img src={m.images[0]} alt={m.title} className="w-10 h-10 object-cover rounded-lg flex-shrink-0" />
+                        <img src={backendMediaUrl(m.images[0])} alt={m.title} className="w-10 h-10 object-cover rounded-lg flex-shrink-0" />
                       ) : (
                         <div className="w-10 h-10 bg-slate-100 dark:bg-slate-700 rounded-lg flex items-center justify-center text-xs text-slate-400 flex-shrink-0">无图</div>
                       )}

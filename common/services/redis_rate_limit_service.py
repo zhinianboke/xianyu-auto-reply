@@ -1,11 +1,13 @@
-"""使用全局 Redis 连接池执行原子滑动窗口限流。"""
+"""执行原子滑动窗口限流，使用配置选择 Redis 或共享 SQLite 状态库。"""
 from __future__ import annotations
 
 import hashlib
 import uuid
 from dataclasses import dataclass
 
+from common.core.config import get_settings
 from common.db.redis_client import get_redis_client
+from common.db.sqlite_rate_limits import sqlite_sliding_window_limit
 
 SLIDING_WINDOW_SCRIPT = """
 local clock = redis.call('TIME')
@@ -40,11 +42,11 @@ class RateLimitResult:
 async def check_sliding_window_limit(
     namespace: str, identifier: str, *, window_seconds: int, max_requests: int,
 ) -> RateLimitResult:
-    """按业务命名空间和标识限流；Redis 不可用时抛出异常，调用方必须明确拒绝请求。
+    """按业务命名空间和标识限流；存储不可用时向调用方传播异常。
 
     Args:
-        namespace: Redis 限流键业务前缀。
-        identifier: IP、账号等限流标识，写入 Redis 前统一哈希。
+        namespace: 限流键业务前缀。
+        identifier: IP、账号等限流标识，写入状态库前统一哈希。
         window_seconds: 滑动窗口秒数。
         max_requests: 同一窗口允许的最大请求数。
     Returns:
@@ -54,11 +56,14 @@ async def check_sliding_window_limit(
         raise ValueError("限流窗口和请求上限必须大于零")
     identity_hash = hashlib.sha256(identifier.encode("utf-8", errors="surrogatepass")).hexdigest()
     key = f"rate:{namespace}:{identity_hash}"
-    client = await get_redis_client()
-    result = await client.eval(
-        SLIDING_WINDOW_SCRIPT, 1, key,
-        window_seconds * 1000, max_requests, uuid.uuid4().hex,
-    )
+    request_id = uuid.uuid4().hex
+    if get_settings().use_redis:
+        client = await get_redis_client()
+        result = await client.eval(
+            SLIDING_WINDOW_SCRIPT, 1, key, window_seconds * 1000, max_requests, request_id,
+        )
+    else:
+        result = await sqlite_sliding_window_limit(key, request_id, window_seconds * 1000, max_requests)
     return RateLimitResult(
         allowed=bool(int(result[0])), remaining=int(result[1]),
         retry_after=(int(result[2]) + 999) // 1000,

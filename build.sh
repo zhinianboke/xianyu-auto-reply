@@ -50,22 +50,24 @@ else
 fi
 
 export COMPOSE_PROJECT_NAME="$PROJECT_NAME"
-DC_CMD="$DC -f $COMPOSE_FILE"
-
-# 如果存在 .env 文件则使用
-if [ -f "$ENV_FILE" ]; then
-    DC_CMD="$DC -f $COMPOSE_FILE --env-file $ENV_FILE"
-fi
 
 echo "[信息] Docker: $(docker --version)"
 echo "[信息] Compose: $DC"
 echo "[信息] 项目目录: $WORK_DIR"
 echo ""
 
+source "$WORK_DIR/scripts/source_compose.sh"
+
 # ========== 生成 .env（首次） ==========
 generate_env() {
     if [ -f "$ENV_FILE" ]; then
         # 只补齐缺失项，保留已有网段、代理地址和用户信任配置。
+        if ! grep -qE '^[[:space:]]*(export[[:space:]]+)?DB_TYPE[[:space:]]*=' "$ENV_FILE"; then
+            printf '\nDB_TYPE=%s\n' "${DB_TYPE:-mysql}" >> "$ENV_FILE"
+        fi
+        if [ "${REDIS_ENABLED+x}" = x ] && ! grep -qE '^[[:space:]]*(export[[:space:]]+)?REDIS_ENABLED[[:space:]]*=' "$ENV_FILE"; then
+            printf 'REDIS_ENABLED=%s\n' "$REDIS_ENABLED" >> "$ENV_FILE"
+        fi
         for proxy_setting in 'FRONTEND_BIND_ADDRESS=0.0.0.0' 'XIANYU_NETWORK_SUBNET=172.30.56.0/24' 'FRONTEND_IPV4_ADDRESS=172.30.56.10' 'TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128,${FRONTEND_IPV4_ADDRESS}/32'; do
             proxy_key=${proxy_setting%%=*}
             if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?${proxy_key}[[:space:]]*=" "$ENV_FILE"; then
@@ -75,7 +77,11 @@ generate_env() {
         return
     fi
     echo -e "${YELLOW}[提示] 首次构建，生成默认 .env 配置${NC}"
-    cat > "$ENV_FILE" << 'ENVEOF'
+    local_redis_setting=${REDIS_ENABLED-}
+    resolve_storage_settings
+    printf '# 数据库类型：默认 mysql；可选 sqlite\nDB_TYPE=%s\n' "$DB_TYPE" > "$ENV_FILE"
+    printf '# Redis 留空随数据库类型；显式设置 true 或 false。\nREDIS_ENABLED=%s\n\n' "${local_redis_setting:+$REDIS_ENABLED}" >> "$ENV_FILE"
+    cat >> "$ENV_FILE" << 'ENVEOF'
 # ==========================================
 # 闲鱼自动回复系统 - 环境变量配置（本地构建）
 # ==========================================
@@ -101,6 +107,7 @@ DB_POOL_USE_LIFO=true
 DB_CONNECT_TIMEOUT=10
 
 # Redis
+REDIS_USERNAME=
 REDIS_PASSWORD=xianyu@2026
 REDIS_DB=0
 REDIS_POOL_SIZE=800
@@ -154,14 +161,12 @@ MAX_CAPTCHA_CONCURRENT=3
 ENVEOF
     echo -e "${GREEN}✓ 已生成 .env 文件，如需修改请编辑后重新运行${NC}"
     echo ""
-    # 重新设置 DC_CMD 以包含 env-file
-    DC_CMD="$DC -f $COMPOSE_FILE --env-file $ENV_FILE"
 }
 
 # ========== 停止并清理旧容器和镜像 ==========
 clean_old() {
     echo -e "${YELLOW}[步骤 1/3] 停止并删除本项目旧容器...${NC}"
-    $DC_CMD down 2>/dev/null || true
+    "${DC_CMD[@]}" down --remove-orphans 2>/dev/null || true
 
     # 删除可能残留的容器
     for c in "${CONTAINERS[@]}"; do
@@ -175,7 +180,7 @@ clean_old() {
 
     echo -e "${YELLOW}[步骤 2/3] 删除本项目旧镜像...${NC}"
     # 只删除本compose文件构建的镜像，不影响其他项目
-    $DC_CMD down --rmi local 2>/dev/null || true
+    "${DC_CMD[@]}" down --rmi local 2>/dev/null || true
     echo -e "${GREEN}✓ 旧镜像已清理${NC}"
     echo ""
 }
@@ -186,22 +191,22 @@ build_images() {
     echo ""
 
     echo -e "${CYAN}>>> 构建 Backend-Web 镜像...${NC}"
-    $DC_CMD build backend-web
+    "${DC_CMD[@]}" build backend-web
     echo -e "${GREEN}✓ Backend-Web 镜像构建完成${NC}"
     echo ""
 
     echo -e "${CYAN}>>> 构建 WebSocket 镜像（含Playwright）...${NC}"
-    $DC_CMD build websocket
+    "${DC_CMD[@]}" build websocket
     echo -e "${GREEN}✓ WebSocket 镜像构建完成${NC}"
     echo ""
 
     echo -e "${CYAN}>>> 构建 Scheduler 镜像...${NC}"
-    $DC_CMD build scheduler
+    "${DC_CMD[@]}" build scheduler
     echo -e "${GREEN}✓ Scheduler 镜像构建完成${NC}"
     echo ""
 
     echo -e "${CYAN}>>> 构建 Frontend 镜像（Node编译+Nginx）...${NC}"
-    $DC_CMD build frontend
+    "${DC_CMD[@]}" build frontend
     echo -e "${GREEN}✓ Frontend 镜像构建完成${NC}"
     echo ""
 
@@ -211,11 +216,12 @@ build_images() {
 # ========== 启动服务 ==========
 start_services() {
     echo -e "${YELLOW}启动所有服务...${NC}"
-    $DC_CMD up -d
+    "${DC_CMD[@]}" up -d --remove-orphans
+    stop_disabled_storage
     echo ""
     echo "[信息] 等待服务启动..."
     sleep 15
-    $DC_CMD ps
+    "${DC_CMD[@]}" ps
     echo ""
     echo -e "${GREEN}=========================================="
     echo "  部署完成！"
@@ -244,33 +250,44 @@ CMD="${1:-rebuild}"
 case "$CMD" in
     rebuild)
         generate_env
+        configure_compose
         clean_old
         build_images
         start_services
         ;;
     start)
         generate_env
+        configure_compose
         echo -e "${YELLOW}启动服务...${NC}"
-        $DC_CMD up -d
+        "${DC_CMD[@]}" up -d --remove-orphans
+        stop_disabled_storage
         sleep 10
-        $DC_CMD ps
+        "${DC_CMD[@]}" ps
         ;;
     stop)
+        configure_compose
         echo -e "${YELLOW}停止服务...${NC}"
-        $DC_CMD down
+        stop_disabled_storage
+        "${DC_CMD[@]}" down --remove-orphans
         echo -e "${GREEN}✓ 服务已停止${NC}"
         ;;
     restart)
+        configure_compose
         echo -e "${YELLOW}重启服务...${NC}"
-        $DC_CMD restart
+        # 强制重建以同时实现真正的重启和配置切换，既有挂载卷保留。
+        "${DC_CMD[@]}" up -d --force-recreate --remove-orphans
+        # 停掉本次模式不再使用的基础设施；不删除服务或持久化卷。
+        stop_disabled_storage
         sleep 10
-        $DC_CMD ps
+        "${DC_CMD[@]}" ps
         ;;
     logs)
-        $DC_CMD logs -f --tail=100
+        configure_compose
+        "${DC_CMD[@]}" logs -f --tail=100
         ;;
     status)
-        $DC_CMD ps
+        configure_compose
+        "${DC_CMD[@]}" ps
         ;;
     *)
         echo "用法: bash $0 [rebuild|start|stop|restart|logs|status]"

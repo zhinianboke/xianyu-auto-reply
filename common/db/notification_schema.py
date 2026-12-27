@@ -14,7 +14,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.exc import DBAPIError
 
+from common.db.idempotent_insert import insert_defaults
+from common.models.data_dictionary import XYDataDictionary
 from common.services.email_log_service import EMAIL_OPERATION_MONITOR_NOTIFICATION
+from common.utils.time_utils import get_beijing_now_naive
 
 
 NOTIFICATION_COLUMNS = (
@@ -136,6 +139,14 @@ async def ensure_monitor_email_operation(conn: AsyncConnection) -> None:
     Returns:
         无返回值；数据库写入失败时抛出异常。
     """
+    if conn.dialect.name == "sqlite":
+        now = get_beijing_now_naive()
+        await insert_defaults(conn, XYDataDictionary.__table__, {
+            "dict_type": "email_trigger_operation", "dict_value": EMAIL_OPERATION_MONITOR_NOTIFICATION,
+            "dict_label": "上新监控邮件", "sort_order": 70, "enabled": True,
+            "created_at": now, "updated_at": now,
+        }, ("dict_type", "dict_value"))
+        return
     await conn.execute(
         text(
             "INSERT INTO xy_data_dictionaries "

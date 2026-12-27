@@ -1,4 +1,5 @@
 /** 在公开首页广告下方展示与「关于」页面相同的联系方式和二维码。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useEffect, useState } from 'react'
 import { Gift, Loader2, MessageCircle, Users, X } from 'lucide-react'
 import { getQrcodeUrl } from '@/api/settings'
@@ -18,7 +19,7 @@ type ContactImage = { key: ContactKey; label: string; url: string }
 /** 将后台返回的二维码地址限制为 HTTP(S)，并允许本站相对路径。 */
 function resolveImageUrl(value: string): string | null {
   try {
-    const url = new URL(value, window.location.origin)
+    const url = new URL(backendMediaUrl(value), window.location.origin)
     return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null
   } catch {
     return null

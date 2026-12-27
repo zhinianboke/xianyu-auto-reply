@@ -12,10 +12,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, DateTime, Index, JSON, String, Text
+from sqlalchemy import BigInteger, DateTime, Index, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from common.db.base_class import Base
+from common.utils.time_utils import get_beijing_now_naive
 
 if TYPE_CHECKING:
     from common.models.xy_account import XYAccount
@@ -26,6 +27,7 @@ class XYCatalogItem(Base):
 
     __tablename__ = "xy_catalog_items"
     __table_args__ = (
+        UniqueConstraint("account_id", "item_id", name="uk_cat_account_item"),
         # 复合索引：加速与 xy_keyword_rules 的 (account_pk, item_id) JOIN 查询
         Index("idx_cat_account_item", "account_id", "item_id"),
         # 复合索引：加速商品管理列表分页查询（owner_id 过滤 + created_at 倒序）
@@ -51,8 +53,10 @@ class XYCatalogItem(Base):
     ai_prompt: Mapped[str | None] = mapped_column(Text, comment="商品AI提示词")
     is_polished: Mapped[bool | None] = mapped_column("is_polished", default=False, comment="是否擦亮")
     metadata_json: Mapped[dict | None] = mapped_column("metadata", JSON, comment="商品元数据")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), comment="创建时间")
-    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), onupdate=datetime.now, comment="更新时间")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), comment="创建时间")
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=get_beijing_now_naive, comment="更新时间",
+    )
 
     account: Mapped["XYAccount"] = relationship(
         "XYAccount",

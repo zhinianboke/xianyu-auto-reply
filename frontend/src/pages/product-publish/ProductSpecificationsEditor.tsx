@@ -2,6 +2,7 @@
  * 商品规格编辑器。
  * 支持最多两组规格、规格值图片和自动生成 SKU 价格/库存矩阵。
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Trash2, Upload, X } from 'lucide-react'
 import { useUIStore } from '@/store/uiStore'
@@ -272,7 +273,7 @@ export function ProductSpecificationsEditor({
                           className="block h-full w-full overflow-hidden rounded border border-slate-200 hover:border-blue-400 dark:border-slate-600"
                         >
                           <img
-                            src={value.image}
+                            src={backendMediaUrl(value.image)}
                             alt={`规格图片：${value.name || '未命名规格值'}`}
                             className="h-full w-full object-cover"
                           />

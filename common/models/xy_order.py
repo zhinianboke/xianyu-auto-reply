@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, JSON, Numeric, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, JSON, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from common.db.base_class import Base, TimestampMixin
@@ -21,6 +21,7 @@ class XYOrder(TimestampMixin, Base):
 
     __tablename__ = "xy_orders"
     __table_args__ = (
+        UniqueConstraint("account_id", "order_no", name="uk_order_account_no"),
         Index("idx_order_created_at", "created_at"),
         Index("idx_order_placed_status", "placed_at", "status"),
         Index("idx_order_created_status", "created_at", "status"),

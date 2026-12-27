@@ -8,6 +8,7 @@
  * 4. 显示主要功能介绍
  * 5. 显示贡献者和相关链接
  */
+import { BACKEND_BASE_URL, backendMediaUrl } from '@/utils/backendAddress'
 import { useCallback, useEffect, useState } from 'react'
 import {
   ArrowUpCircle, BarChart3, Bell, Bot, Code, Github, Gift,
@@ -101,15 +102,17 @@ export function About() {
   }, [addToast, setCurrentVersion])
 
   useEffect(() => {
-    // 获取使用人数
-    fetch('/project-stats')
-      .then(res => res.ok ? res.json() : null)
-      .then(data => {
-        if (data?.total_users) {
-          setTotalUsers(data.total_users)
-        }
-      })
-      .catch(() => {})
+    // 站点统计由网页部署提供；本地 Backend-Web 没有此路由。
+    if (!BACKEND_BASE_URL) {
+      fetch('/project-stats')
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          if (data?.total_users) {
+            setTotalUsers(data.total_users)
+          }
+        })
+        .catch(() => {})
+    }
 
     // 加载群二维码
     getQrcodeUrl('wechat').then(res => {
@@ -217,7 +220,7 @@ export function About() {
             >
               {wechatQrcode ? (
                 <img
-                  src={wechatQrcode}
+                  src={backendMediaUrl(wechatQrcode)}
                   alt="微信群二维码"
                   className="w-full h-full object-cover object-center"
                   onError={(e) => {
@@ -249,7 +252,7 @@ export function About() {
             >
               {qqQrcode ? (
                 <img
-                  src={qqQrcode}
+                  src={backendMediaUrl(qqQrcode)}
                   alt="QQ群二维码"
                   className="w-full h-full object-cover object-center"
                   onError={(e) => {
@@ -281,7 +284,7 @@ export function About() {
             >
               {wechatOfficialQrcode ? (
                 <img
-                  src={wechatOfficialQrcode}
+                  src={backendMediaUrl(wechatOfficialQrcode)}
                   alt="微信公众号二维码"
                   className="w-full h-full object-cover object-center"
                   onError={(e) => {
@@ -313,7 +316,7 @@ export function About() {
             >
               {telegramQrcode ? (
                 <img
-                  src={telegramQrcode}
+                  src={backendMediaUrl(telegramQrcode)}
                   alt="Telegram二维码"
                   className="w-full h-full object-cover object-center"
                   onError={(e) => {
@@ -345,7 +348,7 @@ export function About() {
             >
               {rewardQrcode ? (
                 <img
-                  src={rewardQrcode}
+                  src={backendMediaUrl(rewardQrcode)}
                   alt="赞赏码"
                   className="w-full h-full object-cover object-center"
                   onError={(e) => {
@@ -484,7 +487,7 @@ export function About() {
               <X className="w-6 h-6" />
             </button>
             <img
-              src={previewImage}
+              src={backendMediaUrl(previewImage)}
               alt="预览"
               className="max-w-full max-h-[85vh] rounded-lg shadow-2xl"
               onClick={(e) => e.stopPropagation()}

@@ -85,6 +85,9 @@ dmypy.json
 *.tsbuildinfo
 .vite/
 .turbo/
+frontend/src-tauri/target/
+frontend/src-tauri/resources/
+frontend/src-tauri/.offline_build_*/
 
 # ------------------------------------------
 # IDE / 编辑器
@@ -141,6 +144,14 @@ lerna-debug.log*
 *.sqlite
 *.sqlite3
 *.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 
 # ------------------------------------------
 # 浏览器自动化数据

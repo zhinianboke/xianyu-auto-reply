@@ -49,7 +49,7 @@ _DATABASE_CONNECTION_DETAIL = re.compile(
     r"Host [^\n]+? is not allowed to connect to this (?:MySQL|MariaDB) server|"
     r"数据库连接(?:失败|异常|超时)|连接数据库(?:失败|异常|超时)|"
     r"(?:MySQL|MariaDB|PostgreSQL).*?(?:connection refused|connection reset|timed? out)|"
-    r"QueuePool limit",
+    r"QueuePool limit|unable to open database file",
     re.IGNORECASE,
 )
 _DATABASE_DIAGNOSTIC = re.compile(

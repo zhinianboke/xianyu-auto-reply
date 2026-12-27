@@ -21,6 +21,7 @@ from sqlalchemy import delete as sql_delete, or_, select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.session import async_session_maker
+from common.db.redis_client import release_delivery_lock, try_acquire_delivery_lock
 from common.models.scheduled_redelivery_log import ScheduledRedeliveryLog
 from common.models.xy_account import XYAccount
 from common.models.xy_order import XYOrder
@@ -379,7 +380,7 @@ class RedeliveryTask:
         处理单个订单发货
         
         流程：
-        1. 获取Redis分布式锁（防止与自动发货并发）
+        1. 获取分布式锁（防止与自动发货并发）
         2. 调用check_can_ship检查订单是否可以发货
         3. 检查是否有匹配的卡券
         4. 通过WebSocket服务发送发货消息
@@ -393,24 +394,27 @@ class RedeliveryTask:
         
         logger.info(f"[定时补发货] 开始处理订单: {order_no}，当前状态: {order.status}")
         
-        # 获取Redis分布式锁（防止与自动发货并发，Redis失败时降级继续执行）
-        from common.db.redis_client import try_acquire_delivery_lock
+        # 非 Redis 模式必须持有跨进程锁，方可进行补发。
         
         lock_result = None
-        redis_lock_acquired = False
+        distributed_lock_acquired = False
         try:
             lock_result = await try_acquire_delivery_lock(order_no, expire=120, holder_info="scheduler", wait_timeout=5)
             if lock_result.success:
-                redis_lock_acquired = True
-                logger.debug(f"[定时补发货] 获取Redis分布式锁成功: {order_no}")
+                distributed_lock_acquired = True
             elif lock_result.is_locked_by_other:
                 # 锁被其他进程持有，跳过本次处理
-                logger.info(f"[定时补发货] 订单 {order_no} Redis分布式锁被其他进程持有（可能被自动发货处理中），跳过")
+                logger.info(f"[定时补发货] 订单 {order_no} 分布式锁被其他进程持有，跳过")
                 return False, "订单正在被其他进程处理", cookie_string
+            elif not get_settings().use_redis:
+                return False, "发货锁服务暂时不可用，请稍后再试", cookie_string
             elif lock_result.has_error:
                 # Redis连接异常，降级继续执行
                 logger.warning(f"[定时补发货] Redis连接异常，降级继续执行: {order_no}")
         except Exception as e:
+            if not get_settings().use_redis:
+                logger.opt(exception=e).error("[定时补发货] 订单锁异常，已停止: {}", order_no)
+                return False, "发货锁服务暂时不可用，请稍后再试", cookie_string
             logger.warning(f"[定时补发货] Redis分布式锁异常: {order_no}, error={e}，继续执行")
         
         try:
@@ -719,17 +723,14 @@ class RedeliveryTask:
                 return False, f"调用发货服务异常: {error_msg}", cookie_string
         
         finally:
-            # 主动释放Redis分布式锁
-            if redis_lock_acquired and lock_result:
+            # 主动释放分布式锁。
+            if distributed_lock_acquired and lock_result:
                 try:
-                    from common.db.redis_client import release_delivery_lock
                     released = await release_delivery_lock(lock_result)
-                    if released:
-                        logger.debug(f"[定时补发货] Redis分布式锁已释放: {order_no}")
-                    else:
-                        logger.warning(f"[定时补发货] Redis分布式锁释放失败: {order_no}")
+                    if not released:
+                        logger.warning(f"[定时补发货] 分布式锁释放失败: {order_no}")
                 except Exception as e:
-                    logger.warning(f"[定时补发货] Redis分布式锁释放异常: {order_no}, error={e}")
+                    logger.warning(f"[定时补发货] 分布式锁释放异常: {order_no}, error={e}")
     
     async def _ensure_chat_id(
         self,

@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { get, post } from '@/utils/request'
 import type { ApiResponse } from '@/types'
 
@@ -35,5 +36,14 @@ export const getServicesStatus = (): Promise<ApiResponse<ServicesStatusData>> =>
  * @param key 服务标识：backend-web / websocket / scheduler
  */
 export const restartService = (key: ServiceKey): Promise<ApiResponse<{ mode: string }>> => {
+  if (isTauri()) {
+    return invoke<string>('restart_local_service', { serviceKey: key })
+      .then((message) => ({ success: true, code: 200, message, data: { mode: 'tauri' } }))
+      .catch((error: unknown): ApiResponse<{ mode: string }> => ({
+        success: false,
+        code: 50001,
+        message: typeof error === 'string' ? error : '本机服务重启失败，请稍后重试',
+      }))
+  }
   return post<ApiResponse<{ mode: string }>>(`${SYSTEM_CONTROL_PREFIX}/restart/${key}`)
 }

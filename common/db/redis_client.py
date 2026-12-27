@@ -21,6 +21,8 @@ from loguru import logger
 
 from common.core.config import get_settings
 from common.db.redis_pool import HealthyRedisConnectionPool
+from common.db.sqlite_key_store import SQLiteKeyStore, sqlite_key_store
+from common.utils.async_cleanup import complete_before_cancellation
 
 settings = get_settings()
 
@@ -57,8 +59,12 @@ def _create_redis_pool() -> HealthyRedisConnectionPool:
                 settings.redis_socket_keepalive_count
             )
 
-    return HealthyRedisConnectionPool.from_url(
-        settings.redis_url,
+    return HealthyRedisConnectionPool(
+        host=settings.redis_host,
+        port=settings.redis_port,
+        username=settings.redis_username or None,
+        password=settings.redis_password or None,
+        db=settings.redis_db,
         max_connections=settings.redis_pool_size,
         decode_responses=True,
         socket_timeout=settings.redis_socket_timeout,
@@ -110,6 +116,8 @@ async def initialize_redis_client() -> redis.Redis:
     """
     global redis_pool, redis_client
 
+    if not settings.use_redis:
+        raise RuntimeError("当前模式未启用 Redis，请使用共享状态客户端")
     async with _redis_init_lock:
         if redis_client is not None:
             return redis_client
@@ -178,11 +186,16 @@ async def close_redis_client() -> None:
     logger.info("Redis连接已关闭")
 
 
+async def _get_lock_client() -> redis.Redis | SQLiteKeyStore:
+    """在原 Redis 和事务化 SQLite 锁之间按配置选择，不做失败降级。"""
+    return await get_redis_client() if settings.use_redis else sqlite_key_store
+
+
 class DistributedLock:
     """
-    Redis分布式锁
+    跨进程分布式锁
     
-    使用Redis的SETNX实现分布式锁，支持自动续期和超时释放
+    使用 Redis 或 SQLite 实现原子占用、显式续期和超时释放。
     """
     
     # 锁的默认过期时间（秒）
@@ -204,6 +217,7 @@ class DistributedLock:
         self.expire = expire
         self.lock_value = str(uuid.uuid4())  # 唯一标识，用于安全释放
         self._locked = False
+        self._delivery_renewal_task: asyncio.Task | None = None
     
     async def acquire(self, blocking: bool = True, timeout: float = 10.0) -> bool:
         """
@@ -216,7 +230,7 @@ class DistributedLock:
         Returns:
             是否成功获取锁
         """
-        client = await get_redis_client()
+        client = await _get_lock_client()
         
         if blocking:
             # 阻塞模式：循环尝试获取锁
@@ -237,8 +251,23 @@ class DistributedLock:
             # 非阻塞模式：尝试一次
             return await self._try_acquire(client)
     
-    async def _try_acquire(self, client: redis.Redis) -> bool:
-        """尝试获取锁"""
+    async def _try_acquire(self, client: redis.Redis | SQLiteKeyStore) -> bool:
+        """尝试获取锁；SQLite 写入期间被取消时，等待结果后清理自己的租约。"""
+        if isinstance(client, SQLiteKeyStore):
+            try:
+                return await complete_before_cancellation(
+                    self._set_lease(client), operation="取得 SQLite 共享锁",
+                )
+            except asyncio.CancelledError:
+                if self._locked:
+                    await complete_before_cancellation(
+                        self.release(), operation="释放已取消请求的 SQLite 共享锁",
+                    )
+                raise
+        return await self._set_lease(client)
+
+    async def _set_lease(self, client: redis.Redis | SQLiteKeyStore) -> bool:
+        """尝试原子写入租约，只有成功持有时才标记当前对象。"""
         # 使用SET NX EX原子操作
         result = await client.set(
             self.lock_key,
@@ -249,7 +278,7 @@ class DistributedLock:
         
         if result:
             self._locked = True
-            logger.info(f"获取Redis分布式锁成功: key={self.lock_key}")
+            logger.info(f"获取共享锁成功: key={self.lock_key}")
             return True
         
         return False
@@ -263,10 +292,13 @@ class DistributedLock:
         Returns:
             是否成功释放
         """
+        renewal = self._delivery_renewal_task
+        self._delivery_renewal_task = None
+        if renewal is not None and renewal is not asyncio.current_task():
+            renewal.cancel()
+            await asyncio.gather(renewal, return_exceptions=True)
         if not self._locked:
             return True
-        
-        client = await get_redis_client()
         
         # Lua脚本：只有锁的值匹配时才删除
         lua_script = """
@@ -278,11 +310,15 @@ class DistributedLock:
         """
         
         try:
-            result = await client.eval(lua_script, 1, self.lock_key, self.lock_value)
+            client = await _get_lock_client()
+            if isinstance(client, SQLiteKeyStore):
+                result = await client.delete_if_value(self.lock_key, self.lock_value)
+            else:
+                result = await client.eval(lua_script, 1, self.lock_key, self.lock_value)
             self._locked = False
             
             if result:
-                logger.info(f"释放Redis分布式锁成功: key={self.lock_key}")
+                logger.info(f"释放共享锁成功: key={self.lock_key}")
                 return True
             else:
                 logger.warning(f"释放锁失败（锁已被其他进程持有或已过期）: {self.lock_key}")
@@ -304,7 +340,6 @@ class DistributedLock:
         if not self._locked:
             return False
         
-        client = await get_redis_client()
         extend_time = additional_time or self.expire
         
         # Lua脚本：只有锁的值匹配时才延长
@@ -317,10 +352,14 @@ class DistributedLock:
         """
         
         try:
-            result = await client.eval(lua_script, 1, self.lock_key, self.lock_value, extend_time)
+            client = await _get_lock_client()
+            if isinstance(client, SQLiteKeyStore):
+                result = await client.expire_if_value(self.lock_key, self.lock_value, extend_time)
+            else:
+                result = await client.eval(lua_script, 1, self.lock_key, self.lock_value, extend_time)
             if result:
                 logger.info(
-                    f"延长Redis分布式锁成功: key={self.lock_key}, "
+                    f"延长共享锁成功: key={self.lock_key}, "
                     f"extend_seconds={extend_time}"
                 )
                 return True
@@ -408,30 +447,60 @@ async def try_acquire_delivery_lock(order_no: str, expire: int = 120, holder_inf
         
         # 先尝试非阻塞获取
         if await lock.acquire(blocking=False):
+            _start_delivery_lock_renewal(lock, order_no)
             return LockResult(lock=lock)
         
         # 非阻塞获取失败，查询当前锁持有者信息
         try:
-            client = await get_redis_client()
+            client = await _get_lock_client()
             current_holder = await client.get(lock.lock_key)
             ttl = await client.ttl(lock.lock_key)
             logger.warning(f"锁被占用，等待中: key={lock.lock_key}, 持有者={current_holder}, 剩余TTL={ttl}秒")
         except Exception as exc:
             logger.warning(
-                f"查询Redis锁持有者信息失败: key={lock.lock_key}, "
+                f"查询共享锁持有者信息失败: key={lock.lock_key}, "
                 f"error_type={type(exc).__name__}, error={exc}"
             )
         
         # 如果配置了等待时间，继续阻塞等待
         if wait_timeout > 0:
             if await lock.acquire(blocking=True, timeout=wait_timeout):
+                _start_delivery_lock_renewal(lock, order_no)
                 return LockResult(lock=lock)
         
         return LockResult(is_locked_by_other=True)
     except Exception as e:
         # Redis连接失败时记录警告
-        logger.warning(f"Redis分布式锁获取异常（将降级为本地锁）: {e}")
+        logger.exception(f"共享发货锁获取异常: {e}")
         return LockResult(has_error=True)
+
+
+def _start_delivery_lock_renewal(lock: DistributedLock, order_no: str) -> None:
+    """启动后台租约续期，归属于本次调用任务并由 lock.release() 回收。"""
+    owner = asyncio.current_task()
+    lock._delivery_renewal_task = asyncio.create_task(
+        _renew_delivery_lock(lock, owner),
+        name=f"delivery-lock-renew:{order_no}",
+    )
+
+
+async def _renew_delivery_lock(lock: DistributedLock, owner: asyncio.Task | None) -> None:
+    """自动续租长时间发货的共享锁；租约丢失时取消持锁业务，防止再次并发发货。"""
+    interval = max(0.1, min(lock.expire / 3, 30))
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            renewed = await lock.extend(lock.expire)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("发货共享锁续租异常，已停止当前处理: key={}", lock.lock_key)
+            renewed = False
+        if not renewed:
+            logger.error("发货共享锁续租失败，已停止当前处理: key={}", lock.lock_key)
+            if owner is not None and not owner.done():
+                owner.cancel()
+            return
 
 
 async def release_delivery_lock(lock_result) -> bool:
@@ -455,6 +524,6 @@ async def release_delivery_lock(lock_result) -> bool:
         try:
             return await lock.release()
         except Exception as e:
-            logger.warning(f"Redis分布式锁释放异常: {e}")
+            logger.warning(f"共享发货锁释放异常: {e}")
             return False
     return True

@@ -26,10 +26,9 @@ else
     exit 1
 fi
 
-DC_CMD="$DC -f $COMPOSE_FILE"
-if [ -f "$ENV_FILE" ]; then
-    DC_CMD="$DC -f $COMPOSE_FILE --env-file $ENV_FILE"
-fi
+source "$WORK_DIR/scripts/source_compose.sh"
+
+configure_compose
 
 echo "=========================================="
 echo "  构建并重启 Backend-Web 服务"
@@ -37,23 +36,24 @@ echo "=========================================="
 echo ""
 
 echo -e "${YELLOW}[1/3] 停止 Backend-Web 容器...${NC}"
-$DC_CMD stop backend-web 2>/dev/null || true
-$DC_CMD rm -f backend-web 2>/dev/null || true
+"${DC_CMD[@]}" stop backend-web 2>/dev/null || true
+"${DC_CMD[@]}" rm -f backend-web 2>/dev/null || true
 echo -e "${GREEN}✓ 已停止${NC}"
 echo ""
 
 echo -e "${YELLOW}[2/3] 重新构建 Backend-Web 镜像（--no-cache）...${NC}"
-$DC_CMD build --no-cache backend-web
+"${DC_CMD[@]}" build --no-cache backend-web
 echo -e "${GREEN}✓ 构建完成${NC}"
 echo ""
 
 echo -e "${YELLOW}[3/3] 启动 Backend-Web 服务...${NC}"
-$DC_CMD up -d backend-web
+"${DC_CMD[@]}" up -d backend-web
 echo ""
 
 sleep 5
-$DC_CMD ps backend-web
+"${DC_CMD[@]}" ps backend-web
 
 echo ""
 echo -e "${GREEN}✓ Backend-Web 服务已重启${NC}"
-echo "查看日志: $DC_CMD logs -f backend-web"
+printf -v compose_log '%q ' "${DC_CMD[@]}"
+echo "查看日志: ${compose_log} logs -f backend-web"

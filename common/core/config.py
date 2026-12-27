@@ -11,10 +11,14 @@ from __future__ import annotations
 
 from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, ip_network
-from urllib.parse import quote_plus
+from pathlib import Path
+from typing import Literal, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 @lru_cache(maxsize=32)
@@ -70,6 +74,8 @@ class BaseConfig(BaseSettings):
     sql_echo: bool = Field(default=True)
 
     # 数据库配置
+    db_type: Literal["mysql", "sqlite"] = Field(default="mysql")
+    sqlite_path: str = Field(default="data/xianyu.db")
     mysql_host: str = Field(default="localhost")
     mysql_port: int = Field(default=3306)
     mysql_user: str = Field(default="root")
@@ -90,8 +96,11 @@ class BaseConfig(BaseSettings):
     db_connect_timeout: int = Field(default=10)      # 建立 TCP 连接的超时秒数，避免远程库不可达时无限阻塞
     
     # Redis配置（敏感信息请通过环境变量或.env文件配置）
+    redis_enabled: bool | None = Field(default=None)
+    log_dir: str | None = Field(default=None, alias="LOG_DIR", repr=False)
     redis_host: str = Field(default="localhost")
     redis_port: int = Field(default=6379)
+    redis_username: str = Field(default="", alias="REDIS_USERNAME", repr=False)
     redis_password: str = Field(default="", repr=False)
     redis_db: int = Field(default=0)
     redis_pool_size: int = Field(default=800, alias="REDIS_POOL_SIZE", ge=600)
@@ -162,26 +171,75 @@ class BaseConfig(BaseSettings):
     # 滑块滑动方式由系统设置 captcha.slider_mode 管理，并在每次滑块任务前刷新。
     # 真实鼠标方式仅适用于有图形桌面的 Windows 环境。
 
+    @field_validator("db_type", mode="before")
+    @classmethod
+    def normalize_db_type(cls, value: object) -> object:
+        """忽略数据库类型的大小写和首尾空白，非法类型由配置校验拒绝。"""
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("redis_enabled", mode="before")
+    @classmethod
+    def normalize_redis_enabled(cls, value: object) -> object:
+        """空值随数据库类型选择，非空值必须是有效布尔值。"""
+        return (value.strip() or None) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def validate_state_backend(self) -> Self:
+        """MySQL 模式继续依赖原有 Redis。"""
+        if self.db_type == "mysql" and not self.use_redis:
+            raise ValueError("MySQL 模式要求启用 Redis，不能设置 REDIS_ENABLED=false")
+        return self
+
     @property
-    def database_url(self) -> str:
+    def use_redis(self) -> bool:
+        """返回实际使用的短期共享状态后端；SQLite 默认使用本地 SQLite 状态库。"""
+        return self.db_type == "mysql" if self.redis_enabled is None else self.redis_enabled
+
+    @property
+    def log_directory(self) -> Path | None:
+        """返回可选日志目录；相对路径相对于服务工作目录。"""
+        raw = (self.log_dir or "").strip()
+        return Path(raw).expanduser().resolve() if raw else None
+
+    @property
+    def sqlite_database_path(self) -> Path:
+        """返回 SQLite 文件绝对路径；所有服务的相对路径都以项目根目录为基准。"""
+        raw = self.sqlite_path.strip() or "data/xianyu.db"
+        if raw == ":memory:" or raw.startswith("file:"):
+            raise ValueError("SQLITE_PATH 必须指定多个服务可共享的数据库文件，不能使用内存库或 URI")
+        path = Path(raw).expanduser()
+        path = (_PROJECT_ROOT / path).resolve()
+        if path.is_dir():
+            raise ValueError("SQLITE_PATH 必须指向数据库文件，不能指向目录")
+        return path
+
+    @property
+    def database_url(self) -> URL:
         """同步数据库连接URL"""
-        password = quote_plus(self.mysql_password)
-        host = f"[{self.mysql_host}]" if ":" in self.mysql_host else self.mysql_host
-        return f"{self.sync_driver}://{self.mysql_user}:{password}@{host}:{self.mysql_port}/{self.mysql_database}"
+        if self.db_type == "sqlite":
+            return URL.create("sqlite+pysqlite", database=str(self.sqlite_database_path))
+        return self._mysql_url(self.sync_driver)
 
     @property
-    def async_database_url(self) -> str:
+    def database_description(self) -> str:
+        """返回不含账号密码的数据库启动诊断信息。"""
+        if self.db_type == "sqlite":
+            return f"SQLite ({self.sqlite_database_path})"
+        return f"MySQL ({self.mysql_host}:{self.mysql_port}/{self.mysql_database})"
+
+    @property
+    def async_database_url(self) -> URL:
         """异步数据库连接URL"""
-        password = quote_plus(self.mysql_password)
-        host = f"[{self.mysql_host}]" if ":" in self.mysql_host else self.mysql_host
-        return f"{self.async_driver}://{self.mysql_user}:{password}@{host}:{self.mysql_port}/{self.mysql_database}"
+        if self.db_type == "sqlite":
+            return URL.create("sqlite+aiosqlite", database=str(self.sqlite_database_path))
+        return self._mysql_url(self.async_driver)
 
-    @property
-    def redis_url(self) -> str:
-        """Redis连接URL"""
-        password = quote_plus(self.redis_password)
-        host = f"[{self.redis_host}]" if ":" in self.redis_host else self.redis_host
-        return f"redis://:{password}@{host}:{self.redis_port}/{self.redis_db}"
+    def _mysql_url(self, driver: str) -> URL:
+        """使用原始字段构造连接配置，保留凭据中的空格、加号及其他特殊字符。"""
+        return URL.create(
+            driver, username=self.mysql_user, password=self.mysql_password,
+            host=self.mysql_host, port=self.mysql_port, database=self.mysql_database,
+        )
 
 
 @lru_cache

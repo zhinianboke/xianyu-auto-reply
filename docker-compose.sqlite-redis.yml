@@ -1,0 +1,20 @@
+# 与 docker-compose.sqlite.yml 一起加载：显式启用 Redis 并等待 Redis 健康。
+services:
+  backend-web:
+    environment:
+      REDIS_ENABLED: "true"
+    depends_on:
+      redis:
+        required: true
+  websocket:
+    environment:
+      REDIS_ENABLED: "true"
+    depends_on:
+      redis:
+        required: true
+  scheduler:
+    environment:
+      REDIS_ENABLED: "true"
+    depends_on:
+      redis:
+        required: true

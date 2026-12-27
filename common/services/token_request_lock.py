@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 
 from loguru import logger
 
+from common.core.config import get_settings
 from common.db.redis_client import DistributedLock
+from common.utils.async_cleanup import complete_before_cancellation
 
 
 TOKEN_REQUEST_LOCK_EXPIRE_SECONDS = 600
@@ -50,8 +52,10 @@ def _build_token_request_lock_name(account_identifier: str) -> str:
 async def _extend_token_request_lock(
     lock: DistributedLock,
     account_identifier: str,
+    operation_task: asyncio.Task,
+    renewal_failure: asyncio.Future,
 ) -> None:
-    """持锁期间定时续期；Redis 异常时让当前业务无锁继续。"""
+    """持锁期间续期；续期失效时取消持锁业务并传播失败。"""
     while True:
         await asyncio.sleep(TOKEN_REQUEST_LOCK_EXTEND_INTERVAL_SECONDS)
         try:
@@ -59,14 +63,27 @@ async def _extend_token_request_lock(
                 continue
             logger.warning(
                 f"【{account_identifier}】Token请求Redis锁续期失败，"
-                "当前Token流程降级为无锁继续执行"
+                "当前Token流程将停止"
             )
+            if not get_settings().use_redis:
+                error = TokenRequestLockError("Token请求共享锁已失效，已停止本次请求")
+            else:
+                error = TokenRequestLockError("Token请求锁已失效，已停止本次请求")
         except Exception as exc:
-            logger.warning(
-                f"【{account_identifier}】Token请求Redis锁续期异常: "
-                f"{type(exc).__name__}: {exc}，当前Token流程降级为无锁继续执行"
-            )
-        return
+            if isinstance(exc, TokenRequestLockError):
+                error = exc
+            else:
+                logger.warning(
+                    f"【{account_identifier}】Token请求锁续期异常: "
+                    f"{type(exc).__name__}: {exc}，当前Token流程将停止"
+                )
+                error = TokenRequestLockError("Token请求锁续期失败，已停止本次请求")
+                error.__cause__ = exc
+        if not renewal_failure.done():
+            renewal_failure.set_result(error)
+        if not operation_task.done():
+            operation_task.cancel()
+        raise error
 
 
 @asynccontextmanager
@@ -94,6 +111,8 @@ async def token_request_lock(
     try:
         acquired = await lock.acquire(blocking=True, timeout=max(0.0, wait_timeout))
     except Exception as exc:
+        if not get_settings().use_redis:
+            raise TokenRequestLockError("Token请求共享锁不可用，请稍后重试") from exc
         logger.warning(
             f"【{clean_identifier}】Token请求Redis锁不可用: "
             f"{type(exc).__name__}: {exc}，降级为无锁并发调用"
@@ -105,20 +124,36 @@ async def token_request_lock(
             f"同账号已有Token请求正在执行，等待{wait_timeout:.0f}秒后仍未完成"
         )
 
+    operation_task = asyncio.current_task()
+    if operation_task is None:
+        await lock.release()
+        raise TokenRequestLockError("Token请求无法建立共享锁租约监控")
+    renewal_failure: asyncio.Future[TokenRequestLockError | None] = (
+        asyncio.get_running_loop().create_future()
+    )
     extend_task = asyncio.create_task(
         _extend_token_request_lock(
             lock,
             clean_identifier,
+            operation_task,
+            renewal_failure,
         )
     )
     try:
         yield
+    except asyncio.CancelledError as cancellation:
+        if renewal_failure.done():
+            renewal_error = renewal_failure.result()
+            if renewal_error is not None:
+                raise renewal_error from cancellation
+        raise
     finally:
         extend_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await extend_task
+        await asyncio.gather(extend_task, return_exceptions=True)
         try:
-            if not await lock.release():
+            if not await complete_before_cancellation(
+                lock.release(), operation=f"释放Token请求锁：{clean_identifier}"
+            ):
                 logger.warning(f"【{clean_identifier}】Token请求Redis锁释放失败")
         except Exception as exc:
             logger.warning(

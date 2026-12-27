@@ -3,7 +3,7 @@
 
 功能：
 1. 调用 mtop.taobao.idlemessage.pc.user.query 查询闲鱼用户头像
-2. 使用 Redis 缓存头像URL，过期时间24小时
+2. 使用共享缓存头像URL，过期时间24小时
 3. 支持令牌过期自动重试，并保存返回的cookies到数据库
 
 参照项目中定时补发货（freeshipping_service）和登录续期（login_renew_task）的 mtop 调用模式
@@ -19,12 +19,12 @@ from loguru import logger
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.db.redis_client import get_redis_client
+from common.db.coordination import get_state_client
 from common.models.xy_account import XYAccount
 from common.utils.rate_limit_message import normalize_rate_limit_message
 from common.utils.xianyu_utils import generate_sign, trans_cookies
 
-# Redis缓存键前缀
+# 共享缓存键前缀
 AVATAR_CACHE_PREFIX = "chat:avatar:"
 # 缓存过期时间（24小时）
 AVATAR_CACHE_TTL = 86400
@@ -54,7 +54,7 @@ async def get_user_info(
     """
     获取闲鱼对方用户信息（头像 + 昵称）
 
-    优先从 Redis 缓存获取，缓存未命中时调用 mtop API 查询
+    优先从共享缓存获取，缓存未命中时调用 mtop API 查询
 
     Args:
         account_id: 账号ID（用于日志和cookie更新）
@@ -67,11 +67,11 @@ async def get_user_info(
     Raises:
         BuyerInfoQueryError: 上游查询失败，包含限流子类型。
     """
-    # 1. 检查 Redis 缓存
+    # 1. 检查共享缓存
     cache_key = f"{AVATAR_CACHE_PREFIX}{cid}"
     try:
-        redis = await get_redis_client()
-        cached = await redis.get(cache_key)
+        state = await get_state_client()
+        cached = await state.get(cache_key)
         if cached:
             try:
                 data = json.loads(cached)
@@ -86,7 +86,7 @@ async def get_user_info(
                 # 旧格式为纯 URL 字符串，需重新查询
                 pass
     except Exception as e:
-        logger.warning(f"【{account_id}】Redis读取用户信息缓存失败: {e}")
+        logger.warning(f"【{account_id}】共享缓存读取用户信息缓存失败: {e}")
 
     # 2. 调用 mtop API 查询
     user_info = await _fetch_user_info_from_api(
@@ -97,13 +97,13 @@ async def get_user_info(
         retry_count=0,
     )
 
-    # 3. 写入 Redis 缓存
+    # 3. 写入共享缓存
     if user_info:
         try:
-            redis = await get_redis_client()
-            await redis.set(cache_key, json.dumps(user_info, ensure_ascii=False), ex=AVATAR_CACHE_TTL)
+            state = await get_state_client()
+            await state.set(cache_key, json.dumps(user_info, ensure_ascii=False), ex=AVATAR_CACHE_TTL)
         except Exception as e:
-            logger.warning(f"【{account_id}】Redis写入用户信息缓存失败: {e}")
+            logger.warning(f"【{account_id}】共享缓存写入用户信息缓存失败: {e}")
 
     return user_info
 

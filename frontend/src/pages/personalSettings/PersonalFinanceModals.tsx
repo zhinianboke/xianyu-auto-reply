@@ -1,4 +1,5 @@
 /** 个人设置的结算、提现及收款码弹窗，沿用原有操作反馈。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { RefreshCw, ArrowUpFromLine, Upload, X } from 'lucide-react'
 import { ButtonLoading } from '@/components/common/Loading'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
@@ -298,7 +299,7 @@ export function PersonalFinanceModals({ settings, finance }: PersonalFinanceModa
                 <div className="text-center">
                   <label className="input-label">当前收款码</label>
                   <img
-                    src={paymentQrcode}
+                    src={backendMediaUrl(paymentQrcode)}
                     alt="当前收款码"
                     className="mx-auto mt-2 h-40 w-40 rounded-xl border border-slate-200 object-contain dark:border-slate-700"
                   />

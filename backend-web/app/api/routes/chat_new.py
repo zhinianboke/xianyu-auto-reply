@@ -32,14 +32,14 @@ from app.services.chat_new.avatar_service import (
 )
 from app.services.chat_new.im_transport import ImRequestRejected
 from app.services.chat_new.official_blacklist_service import official_blacklist_request
-from common.db.redis_client import get_redis_client
+from common.db.coordination import get_state_client
 from common.models import User, XYAccount
 from common.schemas.common import ApiResponse
 from common.utils.auth_scope import is_admin_user
 from common.utils.rate_limit_message import normalize_rate_limit_message
 from common.utils.xianyu_utils import trans_cookies
 from common.utils.xianyu_message_parser import load_content_json, interpret_content
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -140,7 +140,7 @@ async def list_accounts(
             .where(*base_where)
             .order_by(
                 # active排前面
-                func.IF(XYAccount.status == "active", 0, 1),
+                case((XYAccount.status == "active", 0), else_=1),
                 XYAccount.id.desc(),
             )
             .offset((page - 1) * page_size)
@@ -330,15 +330,15 @@ async def get_conversations(
             if conv_info:
                 conversations.append(conv_info)
 
-        # 从 Redis 批量读取所有会话的缓存，按优先级确定昵称并回写更优数据
+        # 从共享缓存批量读取所有会话的缓存，按优先级确定昵称并回写更优数据
         try:
-            redis_client = await get_redis_client()
-            read_pipe = redis_client.pipeline()
+            state_client = await get_state_client()
+            read_pipe = state_client.pipeline()
             for c in conversations:
                 read_pipe.get(f"{AVATAR_CACHE_PREFIX}{c['cid']}")
             results = await read_pipe.execute()
 
-            write_pipe = redis_client.pipeline()
+            write_pipe = state_client.pipeline()
             need_write = False
 
             for c, cached_raw in zip(conversations, results):
@@ -383,7 +383,7 @@ async def get_conversations(
                 await write_pipe.execute()
 
         except Exception as e:
-            logger.warning(f"【{account_id}】Redis批量处理用户信息失败: {e}")
+            logger.warning(f"【{account_id}】共享缓存批量处理用户信息失败: {e}")
 
         return ApiResponse(
             success=True,
@@ -618,7 +618,7 @@ async def query_avatars(
     """
     批量查询用户头像
 
-    优先从Redis缓存获取，缓存未命中时调用mtop API查询，结果缓存24小时
+    优先从共享缓存获取，缓存未命中时调用mtop API查询，结果缓存24小时
 
     Args:
         account_id: 账号ID

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Index, Integer, JSON, String, Text
+from sqlalchemy import BigInteger, DateTime, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from common.db.base_class import Base
@@ -11,6 +11,7 @@ from common.db.base_class import Base
 class GoofishCrawlItem(Base):
     __tablename__ = "xy_goofish_crawl_items"
     __table_args__ = (
+        UniqueConstraint("job_id", "item_id", name="uk_job_item"),
         # 复合索引：加速按 (job_id, item_id) 去重检测
         Index("idx_crawl_job_item", "job_id", "item_id"),
     )

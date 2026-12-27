@@ -7,6 +7,7 @@
  * - 响应类型复用全局 ApiResponse<T>，不再另立一套。
  */
 import type { ApiResponse } from '@/types'
+import { backendApiUrl } from '@/utils/backendAddress'
 
 const PREFIX = '/api/v1/agree-pickup'
 
@@ -37,7 +38,7 @@ export async function queryPickupOrder(
   orderId: string,
 ): Promise<ApiResponse<PickupOrderView>> {
   const params = new URLSearchParams({ orderNo, orderId })
-  const response = await fetch(`${PREFIX}/order?${params.toString()}`, {
+  const response = await fetch(backendApiUrl(`${PREFIX}/order?${params.toString()}`), {
     method: 'GET',
     headers: { 'Content-Type': 'application/json' },
   })
@@ -51,7 +52,7 @@ export async function agreePickup(
   orderNo: string,
   orderId: string,
 ): Promise<ApiResponse<PickupAgreeResult>> {
-  const response = await fetch(`${PREFIX}/agree`, {
+  const response = await fetch(backendApiUrl(`${PREFIX}/agree`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ order_no: orderNo, order_id: orderId }),

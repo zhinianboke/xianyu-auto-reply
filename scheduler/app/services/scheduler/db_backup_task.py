@@ -2,9 +2,9 @@
 数据库备份定时任务
 
 功能：
-1. 默认每小时执行一次，备份数据库中所有表的结构；普通表同时备份数据，日志表仅备份结构
+1. MySQL 导出普通表结构和数据（日志表仅结构）；SQLite 生成包含日志的完整快照
 2. 使用纯 Python（异步会话）导出，不依赖容器内 mysqldump 二进制
-3. 导出内容写入 .sql.gz 压缩文件，存放到共享备份目录（由 BACKUP_DIR 环境变量管理）
+3. 输出 .sql.gz 或 .sqlite3.gz，存放到 BACKUP_DIR 指定的共享目录
 4. 每次执行写一条备份日志（成功/失败、文件名、路径、大小、表数、行数、耗时）
 
 设计要点：
@@ -20,7 +20,9 @@ import asyncio
 import gzip
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from loguru import logger
 from sqlalchemy import delete, text
@@ -32,6 +34,7 @@ from common.db.session import async_session_maker
 from common.models.db_backup_log import DbBackupLog
 from common.utils.backup_paths import ensure_backup_root, get_backup_root
 from common.utils.time_utils import get_beijing_now, get_beijing_now_naive
+from app.services.scheduler.sqlite_backup import backup_sqlite
 
 # 每批读取的数据行数，避免大表一次性载入内存
 _BATCH_SIZE = 1000
@@ -78,7 +81,12 @@ class DbBackupTaskService:
 
         backup_root = ensure_backup_root()
         now = get_beijing_now()
-        file_name = f"backup_{database}_{now.strftime('%Y%m%d_%H%M%S')}.sql.gz"
+        stamp = now.strftime("%Y%m%d_%H%M%S")
+        file_name = (
+            f"backup_sqlite_{stamp}_{uuid4().hex[:8]}.sqlite3.gz"
+            if settings.db_type == "sqlite"
+            else f"backup_{database}_{stamp}.sql.gz"
+        )
         file_path = backup_root / file_name
 
         table_count = 0
@@ -86,29 +94,14 @@ class DbBackupTaskService:
         error_messages: list[str] = []
 
         try:
-            async with async_session_maker() as session:
-                tables = await self._list_tables(session, database)
-                if not tables:
-                    logger.warning(f"【{self.task_name}】未查询到任何数据表，跳过备份")
-                else:
-                    logger.info(f"【{self.task_name}】共 {len(tables)} 张表待备份")
-
-                # 以 gzip 文本模式写入，边导出边落盘，降低内存占用
-                with gzip.open(file_path, "wt", encoding="utf-8") as fp:
-                    self._write_header(fp, database, now)
-                    for index, table in enumerate(tables, start=1):
-                        try:
-                            rows = await self._dump_table(session, fp, table)
-                            table_count += 1
-                            total_rows += rows
-                            logger.info(
-                                f"【{self.task_name}】({index}/{len(tables)}) 表 {table} 完成，{rows} 行"
-                            )
-                        except Exception as table_exc:  # 单表失败不中断整体
-                            msg = f"表 {table} 备份失败: {str(table_exc)[:200]}"
-                            logger.error(f"【{self.task_name}】{msg}")
-                            error_messages.append(msg)
-                    self._write_footer(fp)
+            if settings.db_type == "sqlite":
+                table_count, total_rows = await asyncio.to_thread(
+                    backup_sqlite, settings.sqlite_database_path, file_path
+                )
+            else:
+                table_count, total_rows = await self._backup_mysql(
+                    database, now, file_path, error_messages
+                )
 
             file_size = file_path.stat().st_size if file_path.exists() else 0
             duration_ms = int((time.monotonic() - start_time) * 1000)
@@ -136,14 +129,13 @@ class DbBackupTaskService:
         except Exception as exc:
             duration_ms = int((time.monotonic() - start_time) * 1000)
             error_text = str(exc)[:1000]
-            logger.error(f"【{self.task_name}】执行失败: {error_text}")
+            logger.exception(f"【{self.task_name}】执行失败: {error_text}")
 
             # 失败时清理可能残留的不完整文件
             try:
-                if file_path.exists():
-                    file_path.unlink()
-            except Exception:
-                pass
+                file_path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception(f"【{self.task_name}】清理不完整备份文件失败: {file_name}")
 
             await self._log_result(
                 status="failed",
@@ -158,6 +150,30 @@ class DbBackupTaskService:
         finally:
             # 无论本次备份成败，都清理过期备份（保留最近 N 天），清理失败不影响主流程
             await self._cleanup_expired_backups()
+
+    async def _backup_mysql(
+        self, database: str, now: datetime, file_path: Path, error_messages: list[str]
+    ) -> tuple[int, int]:
+        """按既有 MySQL 格式和日志表策略导出，返回成功导出的表数和行数。"""
+        table_count = total_rows = 0
+        async with async_session_maker() as session:
+            tables = await self._list_tables(session, database)
+            if not tables:
+                logger.warning(f"【{self.task_name}】未查询到任何数据表")
+            with gzip.open(file_path, "wt", encoding="utf-8") as fp:
+                self._write_header(fp, database, now)
+                for index, table in enumerate(tables, start=1):
+                    try:
+                        rows = await self._dump_table(session, fp, table)
+                        table_count += 1
+                        total_rows += rows
+                        logger.info(f"【{self.task_name}】({index}/{len(tables)}) 表 {table} 完成，{rows} 行")
+                    except Exception as exc:
+                        msg = f"表 {table} 备份失败: {str(exc)[:200]}"
+                        logger.exception(f"【{self.task_name}】{msg}")
+                        error_messages.append(msg)
+                self._write_footer(fp)
+        return table_count, total_rows
 
     async def _list_tables(self, session: AsyncSession, database: str) -> list[str]:
         """查询当前数据库下的所有基础表（不含视图）。"""
@@ -315,7 +331,8 @@ class DbBackupTaskService:
             if backup_root.is_dir():
                 cutoff_ts = cutoff.timestamp()
                 removed = 0
-                for file in backup_root.glob("backup_*.sql.gz"):
+                files = (*backup_root.glob("backup_*.sql.gz"), *backup_root.glob("backup_sqlite_*.sqlite3.gz"))
+                for file in files:
                     try:
                         if file.is_file() and file.stat().st_mtime < cutoff_ts:
                             file.unlink()

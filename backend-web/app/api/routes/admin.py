@@ -189,7 +189,7 @@ async def get_system_logs(
     _: User = Depends(deps.get_current_admin_user),
 ) -> dict:
     backend_dir = Path(__file__).resolve().parents[3]
-    log_dir = backend_dir / "logs"
+    log_dir = settings.log_directory or backend_dir / "logs"
  
     if not log_dir.exists():
         return {"success": False, "message": "日志目录不存在", "logs": [], "total": 0}
@@ -236,7 +236,7 @@ async def clear_system_logs(
 ) -> ApiResponse:
     """清空系统日志"""
     backend_dir = Path(__file__).resolve().parents[3]
-    log_dir = backend_dir / "logs"
+    log_dir = settings.log_directory or backend_dir / "logs"
     
     try:
         cleared = 0
@@ -259,7 +259,7 @@ async def export_log_file(
     from fastapi.responses import StreamingResponse
     
     backend_dir = Path(__file__).resolve().parents[3]
-    log_dir = backend_dir / "logs"
+    log_dir = settings.log_directory or backend_dir / "logs"
     
     # 安全检查：只允许导出log目录下的.log文件
     safe_name = Path(file).name
@@ -318,7 +318,7 @@ async def get_log_files(
 ) -> dict:
     """获取日志文件列表"""
     backend_dir = Path(__file__).resolve().parents[3]
-    log_dir = backend_dir / "logs"
+    log_dir = settings.log_directory or backend_dir / "logs"
     
     files = []
     if log_dir.exists():
@@ -364,10 +364,14 @@ async def list_backup_files(
 async def download_database_backup(
     _: User = Depends(deps.get_current_admin_user),
 ) -> JSONResponse:
-    """下载数据库备份（MySQL不支持直接下载）"""
+    """保留旧下载入口，不直接读取运行中的数据库文件。"""
     return JSONResponse(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        content={"success": False, "message": "MySQL数据库不支持直接下载，请使用mysqldump工具"},
+        content={"success": False, "message": (
+            "请在数据库备份日志中下载 SQLite 快照"
+            if settings.db_type == "sqlite"
+            else "MySQL数据库不支持直接下载，请使用mysqldump工具"
+        )},
     )
 
 
@@ -375,10 +379,14 @@ async def download_database_backup(
 async def upload_database_backup(
     _: User = Depends(deps.get_current_admin_user),
 ) -> JSONResponse:
-    """上传数据库备份（MySQL不支持直接上传恢复）"""
+    """保留旧入口，禁止直接覆盖运行中的数据库。"""
     return JSONResponse(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        content={"success": False, "message": "MySQL数据库不支持直接上传恢复，请使用mysql命令行工具"},
+        content={"success": False, "message": (
+            "SQLite 不支持通过此接口恢复，请在服务停止后从备份快照恢复"
+            if settings.db_type == "sqlite"
+            else "MySQL数据库不支持直接上传恢复，请使用mysql命令行工具"
+        )},
     )
 
 

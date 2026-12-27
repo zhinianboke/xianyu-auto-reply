@@ -1,4 +1,5 @@
 /** 邮件与联系方式设置 Tab。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useRef } from 'react'
 import { Copy, Heart, Mail, MessageCircle, Save, Upload, Users } from 'lucide-react'
 import { ButtonLoading, Loading } from '@/components/common/Loading'
@@ -116,7 +117,7 @@ function QrcodeItem({ label, icon: Icon, iconClass, imageUrl, uploading, onUploa
     <div className="text-center">
       <p className="mb-2 flex items-center justify-center gap-1 text-sm font-medium text-slate-700 dark:text-slate-300"><Icon className={`h-4 w-4 ${iconClass}`} />{label}</p>
       <div className="mx-auto mb-2 h-24 w-24 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
-        {imageUrl ? <img src={imageUrl} alt={label} className="h-full w-full object-cover" /> : <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">未上传</div>}
+        {imageUrl ? <img src={backendMediaUrl(imageUrl)} alt={label} className="h-full w-full object-cover" /> : <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">未上传</div>}
       </div>
       <input ref={fileRef} type="file" accept="image/*" onChange={(event) => {
         const file = event.target.files?.[0]

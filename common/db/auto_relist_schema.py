@@ -263,6 +263,11 @@ async def ensure_auto_relist_schema(conn, current_time: datetime) -> None:
                 definition = index_definition.replace("UNIQUE ", "", 1) if index_definition.startswith("UNIQUE") else index_definition
                 await conn.execute(text(f"ALTER TABLE `{table_name}` {add_clause} `{index_name}` {definition}"))
 
+    await recover_expired_publish_events(conn, current_time)
+
+
+async def recover_expired_publish_events(conn, current_time: datetime) -> None:
+    """仅恢复租约已过期或历史上没有租约的发布事件，不重复发布。"""
     # 仅恢复租约已过期（或历史记录没有租约）的发布事件，不能把仍在执行中的
     # worker 误标为未知结果。未知事件后续必须人工对账，禁止盲目再次上架。
     await conn.execute(text("""UPDATE xy_auto_relist_events

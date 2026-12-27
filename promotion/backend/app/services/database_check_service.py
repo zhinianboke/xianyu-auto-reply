@@ -16,8 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from common.db.auth_security_schema import ensure_auth_security_schema
 from common.db.base_class import Base
-from common.db.init_database import ddl_connection, init_advisory_lock
+from common.db.init_database import DatabaseInitializer, ddl_connection, init_advisory_lock
 from common.db.session import async_engine, async_session_maker
+from common.db.sqlite_schema import initialize_sqlite_database
 from common.models.fy_material import (
     PUBLISH_STATUS_FAILED,
     PUBLISH_STATUS_PUBLISHED,
@@ -47,6 +48,10 @@ async def check_database_connection() -> bool:
 
 async def init_fy_tables() -> None:
     """自检返佣系统数据库表，自动创建缺失表并补建缺失字段。"""
+    if async_engine.dialect.name == "sqlite":
+        # 返佣服务可以先启动；稳定就绪前使用同一写锁补齐共享主库与返佣表。
+        await initialize_sqlite_database(async_engine, DatabaseInitializer())
+        return
     # 推广系统可能先于主系统启动；公共设置字段和安全配置必须先独立补齐。
     # 失败直接向生命周期传播，不能被下面历史fy_迁移异常分支吞掉。
     async with init_advisory_lock(), ddl_connection() as conn:

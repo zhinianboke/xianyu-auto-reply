@@ -8,6 +8,8 @@ from loguru import logger
 
 from app.api import deps
 from app.api.routes.order_sync import router as order_sync_router
+from common.core.config import get_settings
+from common.db.redis_client import release_delivery_lock, try_acquire_delivery_lock
 from common.models.user import User
 from common.schemas.common import ApiResponse
 from common.schemas.order import OrderOut
@@ -533,9 +535,8 @@ async def manual_delivery(
         
         # 调用WebSocket服务的内部API进行发货前获取订单级分布式锁。
         # 自动发货和定时补发也使用同一把锁，避免多个入口同时消费卡券。
-        from common.db.redis_client import try_acquire_delivery_lock, release_delivery_lock
         delivery_lock = None
-        redis_lock_acquired = False
+        distributed_lock_acquired = False
         try:
             try:
                 delivery_lock = await try_acquire_delivery_lock(
@@ -545,17 +546,22 @@ async def manual_delivery(
                     wait_timeout=5,
                 )
                 if delivery_lock.success:
-                    redis_lock_acquired = True
+                    distributed_lock_acquired = True
                 elif delivery_lock.is_locked_by_other:
                     return ApiResponse(
                         success=False,
                         message="订单正在被其他发货流程处理，请稍后再试",
                     )
+                elif not get_settings().use_redis:
+                    return ApiResponse(success=False, message="发货锁服务暂时不可用，请稍后再试")
                 elif delivery_lock.has_error:
                     logger.warning(
                         f"手动发货获取Redis订单锁失败，降级继续: order_no={order.order_no}"
                     )
             except Exception as lock_err:
+                if not get_settings().use_redis:
+                    logger.opt(exception=lock_err).error("手动发货获取订单锁异常: order_no={}", order.order_no)
+                    return ApiResponse(success=False, message="发货锁服务暂时不可用，请稍后再试")
                 logger.warning(
                     f"手动发货获取Redis订单锁异常，降级继续: order_no={order.order_no}, error={lock_err}"
                 )
@@ -573,12 +579,12 @@ async def manual_delivery(
                 quantity=int(order.quantity) if order.quantity and order.quantity > 0 else 1,
             )
         finally:
-            if redis_lock_acquired and delivery_lock:
+            if distributed_lock_acquired and delivery_lock:
                 try:
                     await release_delivery_lock(delivery_lock)
                 except Exception as release_err:
                     logger.warning(
-                        f"手动发货释放Redis订单锁异常: order_no={order.order_no}, error={release_err}"
+                        f"手动发货释放订单锁异常: order_no={order.order_no}, error={release_err}"
                     )
         
         if not delivery_result.get('success'):

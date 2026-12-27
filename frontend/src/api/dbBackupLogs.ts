@@ -81,7 +81,7 @@ export const downloadDbBackupFile = async (
 
   const disposition = String(response.headers['content-disposition'] || '')
   const match = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)
-  const filename = match ? decodeURIComponent(match[1]) : `backup_${logId}.sql.gz`
+  const filename = match ? decodeURIComponent(match[1]) : undefined
   return { success: true, blob: response.data, filename }
 }
 

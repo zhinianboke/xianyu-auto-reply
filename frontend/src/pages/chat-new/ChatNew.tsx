@@ -4,6 +4,7 @@
  * 三栏布局：左侧账号列表 | 中间会话列表 | 右侧聊天记录
  * 支持多账号切换，基于WebSocket API获取数据
  */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Loader2, LogIn, LogOut, MessageCircle, RefreshCw, User, ChevronUp, X, Send, AlertCircle, Ban, ImagePlus } from 'lucide-react'
@@ -1791,7 +1792,7 @@ export function ChatNew() {
                   <div className="flex items-center gap-2">
                     {conv.otherUserAvatar ? (
                       <img
-                        src={conv.otherUserAvatar}
+                        src={backendMediaUrl(conv.otherUserAvatar)}
                         className="w-9 h-9 rounded-full flex-shrink-0 object-cover"
                         alt=""
                       />
@@ -1913,7 +1914,7 @@ export function ChatNew() {
                             {msg.images.map((url, i) => (
                               <img
                                 key={i}
-                                src={url}
+                                src={backendMediaUrl(url)}
                                 className="max-w-full rounded max-h-48 object-contain cursor-pointer hover:opacity-80 transition-opacity"
                                 alt="图片消息"
                                 onClick={() => setPreviewImage(url)}
@@ -1967,7 +1968,7 @@ export function ChatNew() {
             {pendingImage && (
               <div className="mb-2 inline-flex items-start gap-2 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700/50 p-2">
                 <img
-                  src={pendingImage.previewUrl}
+                  src={backendMediaUrl(pendingImage.previewUrl)}
                   className="h-20 w-20 rounded object-contain bg-white dark:bg-gray-800 cursor-pointer"
                   alt="待发送图片"
                   onClick={() => setPreviewImage(pendingImage.previewUrl)}
@@ -2083,7 +2084,7 @@ export function ChatNew() {
             <X className="w-8 h-8" />
           </button>
           <img
-            src={previewImage}
+            src={backendMediaUrl(previewImage)}
             className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg"
             alt="预览"
             onClick={(e) => e.stopPropagation()}

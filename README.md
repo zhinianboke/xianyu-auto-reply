@@ -78,7 +78,7 @@
 
 ## 技术栈
 
-后端采用 FastAPI、SQLAlchemy、MySQL、Redis、Playwright 和 APScheduler；网页采用 React、TypeScript、Vite 和 TailwindCSS；支持 Docker Compose 部署。
+后端采用 FastAPI、SQLAlchemy、MySQL / SQLite、Redis、Playwright 和 APScheduler；网页采用 React、TypeScript、Vite 和 TailwindCSS；支持 Docker Compose 部署。
 
 ## 快速开始
 
@@ -92,6 +92,8 @@ curl -fsSL https://xy-update.zhinianboke.com/deploy.sh | sed 's/\r$//' | bash
 
 脚本自动准备 Docker / Compose、生成 `.env` 并拉取镜像部署；已有配置保留。
 
+数据库默认使用 MySQL，必须使用 Redis。切换到 SQLite 时，在部署目录的 `.env` 中设置 `DB_TYPE=sqlite` 后重新运行部署脚本；首次部署也可将上面命令末尾的 `bash` 改为 `DB_TYPE=sqlite bash`。SQLite 默认不启动 MySQL 或 Redis；如需 Redis，另设 `REDIS_ENABLED=true`。SQLite 数据保存在 `./xianyu_auto_reply/sqlite/`。切换只改变当前使用的数据库，不会迁移或删除 MySQL、SQLite 或 Redis 的原有数据。
+
 ### 一键更新
 
 在原部署目录执行：
@@ -100,17 +102,17 @@ curl -fsSL https://xy-update.zhinianboke.com/deploy.sh | sed 's/\r$//' | bash
 curl -fsSL https://xy-update.zhinianboke.com/update.sh | sed 's/\r$//' | bash
 ```
 
-已下载脚本时也可执行 `bash update.sh`。更新会拉取最新镜像并重建应用容器，保留 MySQL / Redis 数据卷与配置。此方式对应 `deploy.sh` 部署；远程数据库部署按下一节更新，源码部署按源码章节更新。
+已下载脚本时也可执行 `bash update.sh`。更新会拉取最新镜像并重建应用容器，保留 MySQL / SQLite / Redis 数据和配置。此方式对应 `deploy.sh` 部署；远程部署按下一节更新，源码部署按源码章节更新。
 
 ### 使用远程 MySQL / Redis 部署
 
-先安装 Docker / Compose，准备好远程数据库与 Redis，再执行：
+先安装 Docker / Compose，再执行：
 
 ```bash
 curl -fsSL https://xy-update.zhinianboke.com/deploy_remote.sh | sed 's/\r$//' | bash
 ```
 
-首次运行生成 `.env.remote` 后退出。填写真实连接信息并授权部署机访问，再执行一次同样的命令完成部署；后续更新也在原目录重新执行该命令，沿用原配置。数据库或 Redis 在宿主机上时，使用容器可访问的宿主机地址，不能填写 `127.0.0.1`。远程 MySQL 的 `max_connections` 应覆盖所有服务连接池上限，单实例默认配置建议不少于 4000。
+首次运行生成 `.env.remote` 后退出。默认需要填写 `MYSQL_HOST` 和 `REDIS_HOST` 及对应连接信息；选择 `DB_TYPE=sqlite` 时两者均可留空，另设 `REDIS_ENABLED=true` 时才需要填写远程 Redis 的连接信息。配置后重新执行同一命令；后续更新也在原目录使用该命令。外部服务在宿主机时要填容器可访问的宿主机地址，不填 `127.0.0.1`。远程 MySQL 的 `max_connections` 应覆盖各服务连接池上限，单实例默认配置建议不少于 4000。
 
 ### 源码 Docker 部署
 
@@ -123,6 +125,10 @@ bash build.sh rebuild
 ```
 
 首次运行会生成 `.env` 并构建启动；自定义配置后，重新执行 `bash build.sh rebuild`。
+
+SQLite 模式需要 Docker Compose 2.20.0 或以上版本。在 `.env` 中设置 `DB_TYPE=sqlite` 后执行 `bash build.sh rebuild`（首次可运行 `DB_TYPE=sqlite bash build.sh rebuild`）。三个后端在同一宿主机上通过 `sqlite-data` 命名卷共用数据库。若直接使用 Docker Compose，运行 `docker compose -f docker-compose.yml -f docker-compose.sqlite.yml up -d --build`；若启用 Redis，在 `up` 前加 `-f docker-compose.sqlite-redis.yml --profile redis`。一键部署和更新生成的 Compose 文件记录本次选中的模式，修改数据库或 Redis 开关后需重新执行对应脚本。
+
+Windows 桌面启动器使用启动进程的环境变量：在打开启动器前设置 `DB_TYPE=sqlite`（PowerShell：`$env:DB_TYPE = "sqlite"`），再从同一终端运行启动器。可用 `SQLITE_PATH` 设置其他本地文件，SQLite 默认不需要 Redis。MySQL 和 SQLite 的运行中备份均可在「数据库备份日志」下载。
 
 源码更新在仓库目录执行：
 
@@ -147,9 +153,9 @@ bash build.sh rebuild
 
 ### 直接运行源码
 
-准备 Python 3.11+、Node.js 18+、MySQL 8 和 Redis，克隆仓库。以下命令以 Linux / macOS 为例。
+准备 Python 3.11+、Node.js 18+，克隆仓库。MySQL 模式另需 MySQL 8 和 Redis；SQLite 可不安装 Redis。以下命令以 Linux / macOS 为例。
 
-1. 分别将 [Backend-Web](backend-web/.env.example)、[WebSocket](websocket/.env.example)、[Scheduler](scheduler/.env.example) 的 `.env.example` 复制为同目录下的 `.env`，已有文件保留。填写相同的数据库及 Redis 连接信息，提前创建数据库；服务间 URL 按实际地址填写。三个服务的 `STATIC_DIR` 指向同一绝对目录，Backend-Web 与 Scheduler 的 `BACKUP_DIR` 也指向同一绝对目录。MySQL 的 `max_connections` 应覆盖所有服务连接池上限并预留管理连接，单实例默认配置建议不少于 4000。
+1. 分别将 [Backend-Web](backend-web/.env.example)、[WebSocket](websocket/.env.example)、[Scheduler](scheduler/.env.example) 的 `.env.example` 复制为同目录下的 `.env`，已有文件保留。三个服务使用相同的 `DB_TYPE` 和 `REDIS_ENABLED`。SQLite 默认使用仓库根目录的 `data/xianyu.db`；若自定义 `SQLITE_PATH`，各服务须指向同一个本地文件。`REDIS_ENABLED` 留空时，SQLite 不启用 Redis、MySQL 必须启用；使用 Redis 的服务填写相同的连接信息。MySQL 需要提前创建数据库，`max_connections` 应覆盖所有连接池上限并预留管理连接，单实例默认配置建议不少于 4000。服务间 URL 按实际地址填写，三个服务的 `STATIC_DIR` 以及 Backend-Web 与 Scheduler 的 `BACKUP_DIR` 分别指向相同的绝对目录。
 2. 为三个后端分别打开终端，进入 `backend-web`、`websocket`、`scheduler` 目录，各执行一次：
 
    ```bash
@@ -164,7 +170,6 @@ bash build.sh rebuild
 
    ```bash
    python -m playwright install chromium
-   python -m patchright install chromium
    ```
 
    Linux 缺少浏览器系统依赖时，使用 `python -m playwright install --with-deps chromium`。

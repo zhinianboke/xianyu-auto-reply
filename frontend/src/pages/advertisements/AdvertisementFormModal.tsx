@@ -1,4 +1,5 @@
 /** 广告管理与申请共享编辑弹窗，类型名称使用数据字典，扩展区由调用页面提供。 */
+import { backendMediaUrl } from '@/utils/backendAddress'
 import type { ReactNode } from 'react'
 import { Loader2, Upload, X } from 'lucide-react'
 import { Select } from '@/components/common/Select'
@@ -50,7 +51,7 @@ export function AdvertisementFormModal({ title, token, fields, typeOptions, type
         {children}
         <div className="input-group"><label className="input-label">图片</label>
           {fields.image.value ? <div className="relative w-20">
-            <img src={fields.image.value} alt="广告图片" className="w-20 h-20 object-cover rounded-lg border" />
+            <img src={backendMediaUrl(fields.image.value)} alt="广告图片" className="w-20 h-20 object-cover rounded-lg border" />
             <button type="button" onClick={() => fields.image.onChange('')} aria-label="移除图片" className="absolute -top-2 -right-2 p-0.5 bg-red-500 text-white rounded-full"><X className="w-3 h-3" /></button>
           </div> : <button type="button" onClick={() => fileInputRef.current?.click()} disabled={uploading || saving} aria-label="上传图片"
             className="w-20 h-20 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-600 flex items-center justify-center text-slate-400 hover:border-[rgb(var(--color-primary))] hover:text-[rgb(var(--color-primary))]">

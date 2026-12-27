@@ -9,12 +9,15 @@ GUI启动器界面
 5. 显示各服务运行状态
 """
 import sys
+import os
 import threading
 import tkinter as tk
 import tkinter.messagebox as messagebox
 import tkinter.ttk as ttk
 from pathlib import Path
 
+from common.core.config import BaseConfig
+from dotenv import dotenv_values
 from launcher.hardware_id import generate_machine_id
 from launcher.activation import (
     verify_activation_code,
@@ -24,7 +27,7 @@ from launcher.activation import (
     format_expire_time,
     get_remaining_text,
 )
-from launcher.db_checker import check_mysql_connection, check_redis_connection
+from launcher.db_checker import check_mysql_connection, check_redis_connection, check_sqlite_connection
 from launcher.config_store import save_connection_config, load_connection_config
 from launcher.service_manager import ServiceManager
 from launcher.gui_theme import (
@@ -36,6 +39,43 @@ from launcher.gui_theme import (
 )
 from launcher.gui_running import show_running_page
 from launcher.browser_setup import check_and_install_chromium, is_chromium_installed
+
+
+def _load_database_config(project_root: Path, saved_config: dict) -> BaseConfig:
+    """按进程环境、已有 Backend-Web .env、启动器已保存配置的优先级选择数据库。"""
+    env_path = project_root / "backend-web" / ".env"
+    file_values = dotenv_values(env_path, encoding="utf-8") if env_path.is_file() else {}
+    settings_values: dict[str, object] = {}
+    for env_name, field_name, saved_name, default in (
+        ("DB_TYPE", "db_type", "db_type", "mysql"),
+        ("SQLITE_PATH", "sqlite_path", "sqlite_path", "data/xianyu.db"),
+        ("REDIS_ENABLED", "redis_enabled", "redis_enabled", None),
+    ):
+        if env_name in os.environ:
+            value = os.environ[env_name]
+        elif env_name in file_values:
+            value = file_values[env_name]
+        elif saved_name in saved_config:
+            value = saved_config[saved_name]
+        else:
+            value = default
+        settings_values[field_name] = value
+    return BaseConfig(_env_file=None, **settings_values)
+
+
+def _load_launcher_config(project_root: Path) -> dict:
+    """保留 connection.dat 优先级，同时用已有 .env 补足第一次生成前的连接字段。"""
+    saved = load_connection_config() or {}
+    env_path = project_root / "backend-web" / ".env"
+    values = dotenv_values(env_path, encoding="utf-8") if env_path.is_file() else {}
+    for config_name in (
+        "mysql_host", "mysql_port", "mysql_user", "mysql_password", "mysql_database",
+        "redis_host", "redis_port", "redis_username", "redis_password", "redis_db",
+    ):
+        env_name = config_name.upper()
+        if config_name not in saved and values.get(env_name) is not None:
+            saved[config_name] = values[env_name]
+    return saved
 
 
 class LauncherApp:
@@ -302,7 +342,7 @@ class LauncherApp:
     # ==================== 配置页面 ====================
     
     def _show_config_page(self):
-        """显示MySQL/Redis配置页面"""
+        """显示数据库和 Redis 配置页面，SQLite 模式不要求填写 MySQL。"""
         self._clear_page()
         self._current_page = "config"
         
@@ -315,18 +355,27 @@ class LauncherApp:
         # 提示信息
         tip_frame = tk.Frame(container, bg="#E0F2FE", padx=12, pady=8)
         tip_frame.pack(fill=tk.X, padx=20, pady=(0, 10))
-        tk.Label(tip_frame, text="💡 MySQL 和 Redis 可以自己本地部署，也可以使用远程服务器的数据库",
+        tk.Label(tip_frame, text="数据库由 DB_TYPE 选择；SQLite 默认不需要 Redis，可通过 REDIS_ENABLED 启用。",
                  font=("微软雅黑", 9), fg="#0369A1", bg="#E0F2FE", wraplength=400).pack(anchor=tk.W)
         
         # 加载已保存的配置
-        saved_config = load_connection_config()
+        saved_config = _load_launcher_config(self.project_root)
         
-        # ---- MySQL 卡片 ----
+        # 环境变量随进程传给各子服务；这里使用同一配置判断是否需要 MySQL。
+        try:
+            database_config = _load_database_config(self.project_root, saved_config)
+        except ValueError:
+            tk.Label(tip_frame, text="数据库环境变量无效，请检查 DB_TYPE（mysql 或 sqlite）及相关配置。",
+                     fg=_COLORS["error"], bg="#E0F2FE", wraplength=400).pack(anchor=tk.W)
+            return
+        self._database_config = database_config
+        self._mysql_vars = {}
         mysql_card = make_card(container)
         
         mysql_title_row = tk.Frame(mysql_card, bg=_COLORS["card_bg"])
         mysql_title_row.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(mysql_title_row, text="MySQL 配置", font=("微软雅黑", 11, "bold"),
+        database_name = "SQLite" if database_config.db_type == "sqlite" else "MySQL"
+        tk.Label(mysql_title_row, text=f"{database_name} 配置", font=("微软雅黑", 11, "bold"),
                  fg=_COLORS["primary"], bg=_COLORS["card_bg"]).pack(side=tk.LEFT)
         self._mysql_test_var = tk.StringVar()
         self._mysql_test_label = tk.Label(
@@ -336,7 +385,6 @@ class LauncherApp:
         ttk.Button(mysql_title_row, text="测试连接", style="Normal.TButton",
                    command=self._test_mysql).pack(side=tk.RIGHT, padx=(0, 8))
         
-        self._mysql_vars = {}
         mysql_fields = [
             ("mysql_host", "主机地址", "localhost"),
             ("mysql_port", "端口", "3306"),
@@ -344,11 +392,33 @@ class LauncherApp:
             ("mysql_password", "密码", ""),
             ("mysql_database", "数据库名", "xianyu_auto_reply"),
         ]
-        build_form_fields(mysql_card, mysql_fields, self._mysql_vars, saved_config)
+        if database_config.db_type == "sqlite":
+            tk.Label(mysql_card, text="使用 SQLITE_PATH 指定的文件，未指定时使用 data/xianyu.db。",
+                     bg=_COLORS["card_bg"], fg=_COLORS["text_secondary"],
+                     wraplength=380, justify=tk.LEFT).pack(anchor=tk.W)
+        else:
+            build_form_fields(mysql_card, mysql_fields, self._mysql_vars, saved_config)
         
-        # ---- Redis 卡片 ----
+        self._redis_vars = {}
+        if database_config.use_redis:
+            self._show_redis_config(container, saved_config)
+        
+        # 启动按钮
+        btn_area = tk.Frame(container, bg=_COLORS["bg"])
+        btn_area.pack(fill=tk.X, padx=20, pady=(4, 0))
+        ttk.Button(btn_area, text="保存配置并启动服务", style="Primary.TButton",
+                   command=self._do_start_services).pack(fill=tk.X, ipady=2)
+
+        self._config_status_var = tk.StringVar()
+        self._config_status_label = tk.Label(
+            container, textvariable=self._config_status_var,
+            font=("微软雅黑", 10), fg=_COLORS["text_secondary"], bg=_COLORS["bg"],
+        )
+        self._config_status_label.pack(pady=(8, 0))
+
+    def _show_redis_config(self, container, saved_config: dict) -> None:
+        """仅在当前模式启用 Redis 时展示连接配置和测试按钮。"""
         redis_card = make_card(container)
-        
         redis_title_row = tk.Frame(redis_card, bg=_COLORS["card_bg"])
         redis_title_row.pack(fill=tk.X, pady=(0, 8))
         tk.Label(redis_title_row, text="Redis 配置", font=("微软雅黑", 11, "bold"),
@@ -361,62 +431,61 @@ class LauncherApp:
         ttk.Button(redis_title_row, text="测试连接", style="Normal.TButton",
                    command=self._test_redis).pack(side=tk.RIGHT, padx=(0, 8))
         
-        self._redis_vars = {}
         redis_fields = [
             ("redis_host", "主机地址", "localhost"),
             ("redis_port", "端口", "6379"),
+            ("redis_username", "用户名（ACL，可选）", ""),
             ("redis_password", "密码", ""),
             ("redis_db", "数据库编号", "0"),
         ]
         build_form_fields(redis_card, redis_fields, self._redis_vars, saved_config)
         
-        # 启动按钮
-        btn_area = tk.Frame(container, bg=_COLORS["bg"])
-        btn_area.pack(fill=tk.X, padx=20, pady=(4, 0))
-        ttk.Button(btn_area, text="保存配置并启动服务", style="Primary.TButton",
-                   command=self._do_start_services).pack(fill=tk.X, ipady=2)
-        
-        # 状态标签
-        self._config_status_var = tk.StringVar()
-        self._config_status_label = tk.Label(
-            container, textvariable=self._config_status_var,
-            font=("微软雅黑", 10), fg=_COLORS["text_secondary"], bg=_COLORS["bg"],
-        )
-        self._config_status_label.pack(pady=(8, 0))
-    
     def _get_config_dict(self) -> dict:
         """从界面获取配置字典"""
-        config = {}
+        # SQLite 模式不显示 MySQL 字段，但仍保留已有连接配置供人切换回来。
+        config = (
+            load_connection_config() or {}
+            if self._database_config.db_type == "sqlite"
+            else {}
+        )
         for key, var in self._mysql_vars.items():
             config[key] = var.get().strip()
         for key, var in self._redis_vars.items():
             config[key] = var.get().strip()
+        config.update(
+            db_type=self._database_config.db_type,
+            sqlite_path=str(self._database_config.sqlite_database_path),
+            redis_enabled=self._database_config.use_redis,
+        )
         return config
     
     def _test_mysql(self):
-        """测试MySQL连接"""
+        """测试当前所选数据库连接。"""
         self._mysql_test_var.set("正在连接...")
         self._mysql_test_label.configure(fg=_COLORS["text_secondary"])
         self.root.update()
         
-        config = self._get_config_dict()
+        result = self._check_database(self._get_config_dict())
+        self._mysql_test_var.set(result["message"])
+        self._mysql_test_label.configure(
+            fg=_COLORS["success"] if result["success"] else _COLORS["error"])
+
+    def _check_database(self, config: dict) -> dict:
+        """验证 SQLite 或 MySQL，供连接测试和启动共用。"""
+        if self._database_config.db_type == "sqlite":
+            return check_sqlite_connection(self._database_config)
         try:
             port = int(config["mysql_port"])
         except ValueError:
-            self._mysql_test_var.set("端口号必须为数字")
-            self._mysql_test_label.configure(fg=_COLORS["error"])
-            return
+            return {"success": False, "message": "MySQL 端口号必须为数字"}
         
-        result = check_mysql_connection(
+        return check_mysql_connection(
             host=config["mysql_host"],
             port=port,
             user=config["mysql_user"],
             password=config["mysql_password"],
             database=config["mysql_database"],
         )
-        self._mysql_test_var.set(result["message"])
-        self._mysql_test_label.configure(
-            fg=_COLORS["success"] if result["success"] else _COLORS["error"])
     
     def _test_redis(self):
         """测试Redis连接"""
@@ -424,70 +493,50 @@ class LauncherApp:
         self._redis_test_label.configure(fg=_COLORS["text_secondary"])
         self.root.update()
         
-        config = self._get_config_dict()
+        result = self._check_redis(self._get_config_dict())
+        self._redis_test_var.set(result["message"])
+        self._redis_test_label.configure(
+            fg=_COLORS["success"] if result["success"] else _COLORS["error"])
+
+    @staticmethod
+    def _check_redis(config: dict) -> dict:
+        """解析启用的 Redis 连接设置并执行连接测试。"""
         try:
             port = int(config["redis_port"])
             db = int(config["redis_db"])
         except ValueError:
-            self._redis_test_var.set("端口号和数据库编号必须为数字")
-            self._redis_test_label.configure(fg=_COLORS["error"])
-            return
+            return {"success": False, "message": "Redis 端口号和数据库编号必须为数字"}
         
-        result = check_redis_connection(
+        return check_redis_connection(
             host=config["redis_host"],
             port=port,
             password=config["redis_password"],
             db=db,
+            username=config.get("redis_username", ""),
         )
-        self._redis_test_var.set(result["message"])
-        self._redis_test_label.configure(
-            fg=_COLORS["success"] if result["success"] else _COLORS["error"])
-    
     def _do_start_services(self):
         """保存配置并启动服务"""
         config = self._get_config_dict()
         
         # 先验证连接
-        self._config_status_var.set("正在验证MySQL连接...")
+        self._config_status_var.set("正在验证数据库连接...")
         self._config_status_label.configure(fg=_COLORS["text_secondary"])
         self.root.update()
         
-        try:
-            mysql_port = int(config["mysql_port"])
-        except ValueError:
-            self._config_status_var.set("MySQL端口号必须为数字")
+        database_result = self._check_database(config)
+        if not database_result["success"]:
+            self._config_status_var.set(database_result["message"])
             self._config_status_label.configure(fg=_COLORS["error"])
             return
         
-        mysql_result = check_mysql_connection(
-            host=config["mysql_host"], port=mysql_port,
-            user=config["mysql_user"], password=config["mysql_password"],
-            database=config["mysql_database"],
-        )
-        if not mysql_result["success"]:
-            self._config_status_var.set(f"MySQL: {mysql_result['message']}")
-            self._config_status_label.configure(fg=_COLORS["error"])
-            return
-        
-        self._config_status_var.set("正在验证Redis连接...")
-        self.root.update()
-        
-        try:
-            redis_port = int(config["redis_port"])
-            redis_db = int(config["redis_db"])
-        except ValueError:
-            self._config_status_var.set("Redis端口号和数据库编号必须为数字")
-            self._config_status_label.configure(fg=_COLORS["error"])
-            return
-        
-        redis_result = check_redis_connection(
-            host=config["redis_host"], port=redis_port,
-            password=config["redis_password"], db=redis_db,
-        )
-        if not redis_result["success"]:
-            self._config_status_var.set(f"Redis: {redis_result['message']}")
-            self._config_status_label.configure(fg=_COLORS["error"])
-            return
+        if self._database_config.use_redis:
+            self._config_status_var.set("正在验证 Redis 连接...")
+            self.root.update()
+            redis_result = self._check_redis(config)
+            if not redis_result["success"]:
+                self._config_status_var.set(redis_result["message"])
+                self._config_status_label.configure(fg=_COLORS["error"])
+                return
         
         # 保存配置
         self._config_status_var.set("正在保存配置...")

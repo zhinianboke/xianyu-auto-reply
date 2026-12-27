@@ -1,4 +1,5 @@
 import { get, post, put } from '@/utils/request'
+import { backendApiUrl } from '@/utils/backendAddress'
 import type { Keyword, ApiResponse } from '@/types'
 
 const KEYWORD_PREFIX = '/api/v1/keywords-with-item-id'
@@ -87,7 +88,7 @@ export const deleteKeyword = async (
   const url = `${KEYWORD_PREFIX}/${cookieId}/${encodeURIComponent(keyword)}${params.toString() ? '?' + params.toString() : ''}`
   
   const token = localStorage.getItem('auth_token')
-  const response = await fetch(url, {
+  const response = await fetch(backendApiUrl(url), {
     method: 'DELETE',
     headers: { 
       Authorization: `Bearer ${token}`,
@@ -173,7 +174,7 @@ export const uploadDefaultReplyImage = async (cookieId: string, image: File): Pr
 // 导出关键词
 export const exportKeywords = async (cookieId: string): Promise<Blob> => {
   const token = localStorage.getItem('auth_token')
-  const response = await fetch(`${KEYWORD_PREFIX}/${cookieId}/export`, {
+  const response = await fetch(backendApiUrl(`${KEYWORD_PREFIX}/${cookieId}/export`), {
     headers: { Authorization: `Bearer ${token}` }
   })
   if (!response.ok) throw new Error('导出失败')
