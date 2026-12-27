@@ -23,6 +23,7 @@ services:
       - --max-connect-errors=100000
       - --max-allowed-packet=256M
       - --default-time-zone=+08:00
+      - --default-authentication-plugin=mysql_native_password
     volumes:
       - mysql_data:/var/lib/mysql
     networks:

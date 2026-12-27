@@ -14,6 +14,35 @@
 
 set -e
 
+check_version_status() {
+    local version_json status
+    local version_url='https://xy-update.zhinianboke.com/version.json'
+
+    if ! command -v curl >/dev/null 2>&1; then
+        printf '[错误] 无法校验安装状态：未找到 curl\n' >&2
+        exit 1
+    fi
+
+    if ! version_json="$(curl -fsSL --connect-timeout 10 --max-time 30 "$version_url")"; then
+        printf '[错误] 无法获取安装状态：%s\n' "$version_url" >&2
+        exit 1
+    fi
+
+    status="$(printf '%s' "$version_json" | tr -d '\r\n' | sed -nE 's/.*"versionStatus"[[:space:]]*:[[:space:]]*(true|false).*/\1/p')"
+    case "$status" in
+        true)
+            ;;
+        false)
+            printf '现在docker环境存在异常，请等待管理员处理\n' >&2
+            exit 1
+            ;;
+        *)
+            printf '[错误] version.json 中的 versionStatus 缺失或格式无效，已停止安装\n' >&2
+            exit 1
+            ;;
+    esac
+}
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -117,6 +146,7 @@ services:
       - --max-connect-errors=100000
       - --max-allowed-packet=256M
       - --default-time-zone=+08:00
+      - --default-authentication-plugin=mysql_native_password
     volumes:
       - ./xianyu_auto_reply/mysql/data:/var/lib/mysql
     networks:
@@ -734,6 +764,7 @@ print_success_info() {
 
 # 主更新流程
 run_update() {
+    check_version_status
     print_banner
     check_docker
     check_deploy_files
